@@ -7,6 +7,7 @@ from time import monotonic
 from fastapi import FastAPI
 
 from app.api.health import router as health_router
+from app.api.ws import router as ws_router
 from app.core.config import get_settings
 from app.core.errors import install_error_handlers
 from app.core.logging import setup_logging
@@ -28,7 +29,6 @@ async def lifespan(app: FastAPI):
         settings.app_env,
         settings.port,
     )
-    # Здесь позже подключается инициализация служебной БД (P0.7) и планировщик.
     yield
     logger.info("Остановка %s", settings.app_name)
 
@@ -37,7 +37,6 @@ def create_app() -> FastAPI:
     """Фабрика приложения: удобно для тестов и gunicorn."""
     setup_logging()
     settings = get_settings()
-
     app = FastAPI(
         title=settings.app_name,
         version=settings.app_version,
@@ -45,6 +44,7 @@ def create_app() -> FastAPI:
     )
     install_error_handlers(app)
     app.include_router(health_router)
+    app.include_router(ws_router)
 
     @app.get("/", tags=["service"])
     async def root() -> dict:

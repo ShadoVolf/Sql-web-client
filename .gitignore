@@ -221,3 +221,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Frontend (Node.js / Vite)
+node_modules/
+frontend/dist/
+
+# Служебная БД SQLite времени выполнения
+backend/data/
+*.db
+*.db-wal
+*.db-shm

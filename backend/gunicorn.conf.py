@@ -5,8 +5,6 @@
 перезагрузка по числу запросов (защита от утечек памяти).
 """
 
-import multiprocessing
-
 from app.core.config import get_settings
 
 settings = get_settings()
