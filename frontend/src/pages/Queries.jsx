@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import SqlEditor, { SQL_TEMPLATES } from '../components/SqlEditor.jsx';
+import QueryHistoryPanel from '../components/QueryHistoryPanel.jsx';
 import QueryResults from '../components/QueryResults.jsx';
 import {
   cancelQuery,
@@ -7,6 +8,8 @@ import {
   executeScript,
   fetchConnectionTree,
   fetchConnections,
+  fetchQueryHistory,
+  rerunQueryHistory,
 } from '../api/queries.js';
 
 function createQueryId() {
@@ -28,6 +31,8 @@ export default function Queries() {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState(null);
   const [result, setResult] = useState(null);
+  const [history, setHistory] = useState([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
   const activeQueryIdRef = useRef(null);
 
   useEffect(() => {
@@ -45,6 +50,22 @@ export default function Queries() {
     () => connections.find((item) => String(item.id) === String(connectionId)) || null,
     [connections, connectionId]
   );
+
+  const loadHistory = useCallback(async (connId) => {
+    setHistoryLoading(true);
+    try {
+      const items = await fetchQueryHistory(connId || null);
+      setHistory(items);
+    } catch {
+      // Игнорируем временную ошибку загрузки истории
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadHistory(connectionId);
+  }, [connectionId, loadHistory]);
 
   useEffect(() => {
     if (!connectionId) {
@@ -110,9 +131,45 @@ export default function Queries() {
       } finally {
         activeQueryIdRef.current = null;
         setRunning(false);
+        loadHistory(connectionId);
       }
     },
     [connectionId, database, sqlText, limit, timeoutMs]
+  );
+
+  const handleLoadFromHistory = useCallback((item) => {
+    if (item.connection_id) setConnectionId(String(item.connection_id));
+    setSqlText(item.sql_text || '');
+  }, []);
+
+  const handleRerunFromHistory = useCallback(
+    async (item) => {
+      setRunning(true);
+      setError(null);
+      try {
+        if (item.connection_id) setConnectionId(String(item.connection_id));
+        setSqlText(item.sql_text || '');
+        const rerun = await rerunQueryHistory(item.id, {
+          limit: Number(limit) || 500,
+          timeout_ms: Number(timeoutMs) || 30000,
+        });
+        if (rerun.mode === 'script' && rerun.script) {
+          setResult({ mode: 'script', data: rerun.script });
+        } else if (rerun.query) {
+          setResult({ mode: 'query', data: rerun.query });
+        }
+      } catch (err) {
+        setError({
+          message: err.message || 'Ошибка повторного запуска из истории',
+          statementIndex: err.details?.statement_index || null,
+          sql: err.details?.sql || null,
+        });
+      } finally {
+        setRunning(false);
+        loadHistory(connectionId);
+      }
+    },
+    [connectionId, limit, timeoutMs, loadHistory]
   );
 
   const handleCancel = useCallback(async () => {
@@ -243,6 +300,15 @@ export default function Queries() {
       )}
 
       <QueryResults result={result} />
+
+      <QueryHistoryPanel
+        items={history}
+        loading={historyLoading}
+        disabled={running}
+        onRefresh={() => loadHistory(connectionId)}
+        onLoadSql={handleLoadFromHistory}
+        onRerun={handleRerunFromHistory}
+      />
     </div>
   );
 }
