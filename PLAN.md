@@ -116,7 +116,7 @@ Frontend (JavaScript):
 
 ### Этап 0. Подготовка проекта
 
-- [ ] P0.1 Структура репозитория: backend/, frontend/, docs/, scripts/, tests/
+- [x] P0.1 Структура репозитория: backend/, frontend/, docs/, scripts/, tests/
 - [ ] P0.2 requirements.txt, виртуальное окружение, ruff (линтер), black (форматтер), pre-commit хуки
 - [ ] P0.3 Каркас FastAPI: main.py, конфигурация из .env, глобальный обработчик ошибок
 - [ ] P0.4 Запуск через gunicorn + UvicornWorker, Dockerfile с политикой restart: unless-stopped
