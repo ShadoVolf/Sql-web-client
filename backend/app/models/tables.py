@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from app.models.connections import ColumnItemResponse
+from app.models.connections import ColumnItemResponse, IndexItemResponse
 
 FilterOp = Literal[
     "eq",
@@ -82,3 +82,13 @@ class TableChangeResponse(BaseModel):
     inserted: int
     deleted: int
     duration_ms: int
+
+
+class TableStructureResponse(BaseModel):
+    table: str
+    database: str | None = None
+    schema_name: str | None = None
+    columns: list[ColumnItemResponse]
+    primary_key: list[str] = Field(default_factory=list)
+    indexes: list[IndexItemResponse] = Field(default_factory=list)
+    ddl: str

@@ -7,18 +7,19 @@ from dataclasses import asdict
 
 from fastapi import APIRouter, Query, Request
 
-from app.models.connections import ColumnItemResponse
+from app.models.connections import ColumnItemResponse, IndexItemResponse
 from app.models.tables import (
     SortSpec,
     TableChangeRequest,
     TableChangeResponse,
     TableReadRequest,
     TableRowsResponse,
+    TableStructureResponse,
 )
 from app.services.connections import get_connection_config
 from app.services.metrics import measure_access
 from app.services.pool import ConnectionPoolManager
-from app.services.tables import apply_changes, read_table
+from app.services.tables import apply_changes, describe_table, read_table
 
 router = APIRouter(prefix="/api/connections", tags=["tables"])
 
@@ -130,6 +131,37 @@ async def api_apply_changes(
             inserted=result.inserted,
             deleted=result.deleted,
             duration_ms=result.duration_ms,
+        )
+
+    return await asyncio.to_thread(_run)
+
+
+@router.get("/{connection_id}/structure", response_model=TableStructureResponse)
+async def api_table_structure(
+    connection_id: int,
+    request: Request,
+    table: str = Query(..., min_length=1),
+    database: str | None = Query(default=None),
+) -> TableStructureResponse:
+    def _run() -> TableStructureResponse:
+        pool_mgr = _get_pool_manager(request)
+        config = get_connection_config(connection_id)
+        with measure_access(connection_id, "table_structure"):
+            with pool_mgr.checkout(connection_id, config) as db:
+                info = describe_table(
+                    db,
+                    kind=config.kind,
+                    table=table,
+                    database=database,
+                )
+        return TableStructureResponse(
+            table=info.table,
+            database=info.database,
+            schema_name=info.schema,
+            columns=[ColumnItemResponse(**asdict(column)) for column in info.columns],
+            primary_key=list(info.primary_key),
+            indexes=[IndexItemResponse(**asdict(index)) for index in info.indexes],
+            ddl=info.ddl,
         )
 
     return await asyncio.to_thread(_run)

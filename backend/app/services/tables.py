@@ -12,6 +12,7 @@ from app.core.errors import AppError
 from app.db.adapters.base import (
     ColumnInfo,
     ConnectionAdapter,
+    IndexInfo,
     QueryExecutionError,
     ReadOnlyViolationError,
 )
@@ -434,4 +435,124 @@ def apply_changes(
         inserted=inserted,
         deleted=deleted,
         duration_ms=int((monotonic() - started) * 1000),
+    )
+
+
+@dataclass(slots=True)
+class TableStructure:
+    """Колонки, ключ, индексы и DDL таблицы."""
+
+    table: str
+    database: str | None
+    schema: str | None
+    columns: list[ColumnInfo]
+    primary_key: list[str]
+    indexes: list[IndexInfo]
+    ddl: str
+
+
+def _generated_ddl(
+    kind: str,
+    qualified: str,
+    columns: list[ColumnInfo],
+    indexes: list[IndexInfo],
+    primary_key: list[str],
+) -> str:
+    """Собирает DDL по метаданным, если СУБД не отдает исходный текст."""
+    lines: list[str] = []
+    pk_names = set(primary_key)
+    for column in columns:
+        null_sql = "NULL" if column.nullable and column.name not in pk_names else "NOT NULL"
+        default_sql = f" DEFAULT {column.default}" if column.default not in (None, "") else ""
+        data_type = column.data_type or "TEXT"
+        lines.append(f"    {quote_ident(kind, column.name)} {data_type} {null_sql}{default_sql}")
+    if primary_key:
+        pk_sql = ", ".join(quote_ident(kind, name) for name in primary_key)
+        lines.append(f"    PRIMARY KEY ({pk_sql})")
+    ddl = f"CREATE TABLE {qualified} (\n" + ",\n".join(lines) + "\n);"
+    for index in indexes:
+        if index.primary or not index.columns:
+            continue
+        unique = "UNIQUE " if index.unique else ""
+        cols = ", ".join(quote_ident(kind, name) for name in index.columns)
+        ddl += f"\nCREATE {unique}INDEX {quote_ident(kind, index.name)} ON {qualified} ({cols});"
+    return ddl
+
+
+def _native_ddl(
+    adapter: ConnectionAdapter,
+    kind: str,
+    table: str,
+    schema: str | None,
+    database: str | None,
+) -> str | None:
+    """Исходный DDL, если драйвер умеет его вернуть. Иначе None."""
+    try:
+        if kind == "sqlite":
+            schema_name = schema or database or "main"
+            master = f"{quote_ident(kind, schema_name)}.sqlite_master"
+            table_row = adapter.select(
+                f"SELECT sql FROM {master} WHERE name = ? AND type IN ('table', 'view')",
+                [table],
+            )
+            if not table_row.rows or not table_row.rows[0][0]:
+                return None
+            parts = [str(table_row.rows[0][0]).strip().rstrip(";")]
+            index_rows = adapter.select(
+                f"SELECT sql FROM {master} WHERE tbl_name = ? AND type = 'index' AND sql IS NOT NULL",
+                [table],
+            )
+            for row in index_rows.rows:
+                if row[0]:
+                    parts.append(str(row[0]).strip().rstrip(";"))
+            return ";\n".join(parts) + ";"
+        if kind == "mysql":
+            qualified = qualify_table(kind, table, database=database, schema=schema)
+            created = adapter.select(f"SHOW CREATE TABLE {qualified}")
+            if created.rows and len(created.rows[0]) > 1 and created.rows[0][1]:
+                text = str(created.rows[0][1]).strip()
+                return text if text.endswith(";") else text + ";"
+        if kind == "mssql":
+            schema_name = schema or "dbo"
+            full_name = f"{schema_name}.{table}"
+            if database:
+                full_name = f"{database}.{full_name}"
+            defined = adapter.select("SELECT OBJECT_DEFINITION(OBJECT_ID(?))", [full_name])
+            if defined.rows and defined.rows[0][0]:
+                text = str(defined.rows[0][0]).strip()
+                return text if text.endswith(";") else text + ";"
+    except QueryExecutionError:
+        return None
+    return None
+
+
+def describe_table(
+    adapter: ConnectionAdapter,
+    *,
+    kind: str,
+    table: str,
+    database: str | None = None,
+) -> TableStructure:
+    """Возвращает колонки, первичный ключ, индексы и DDL таблицы."""
+    canonical_table, schema = resolve_table(adapter, table, database)
+    columns = _load_columns(adapter, canonical_table, database)
+    indexes = adapter.get_indexes(canonical_table, database=database)
+    primary_key = [column.name for column in columns if column.primary_key]
+    if not primary_key:
+        for index in indexes:
+            if index.primary and index.columns:
+                primary_key = list(index.columns)
+                break
+    qualified = qualify_table(kind, canonical_table, database=database, schema=schema)
+    ddl = _native_ddl(adapter, kind, canonical_table, schema, database) or _generated_ddl(
+        kind, qualified, columns, indexes, primary_key
+    )
+    return TableStructure(
+        table=canonical_table,
+        database=database,
+        schema=schema,
+        columns=columns,
+        primary_key=primary_key,
+        indexes=indexes,
+        ddl=ddl,
     )
