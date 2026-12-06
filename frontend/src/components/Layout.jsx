@@ -1,5 +1,7 @@
-import { NavLink, Outlet } from 'react-router-dom';
+import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import ConnectionStatus from './ConnectionStatus.jsx';
+import ConnectionTree from './ConnectionTree.jsx';
+import { TableSelectionProvider } from '../state/table-selection.jsx';
 
 const sections = [
   { to: '/', label: 'Дашборд', end: true },
@@ -10,26 +12,33 @@ const sections = [
   { to: '/logs', label: 'Журналы' },
 ];
 
-// Макет: сайдбар слева, верхняя панель сверху, содержимое в центре.
-export default function Layout() {
+function LayoutFrame() {
+  const onTables = useLocation().pathname.startsWith('/tables');
+
   return (
     <div className="d-flex vh-100">
-      <nav className="d-flex flex-column bg-dark text-white p-3" style={{ width: 230 }}>
-        <span className="h5 mb-4">Sql-web-client</span>
+      <nav
+        className="d-flex flex-column bg-dark text-white p-3"
+        style={{ width: onTables ? 300 : 230, minWidth: onTables ? 300 : 230 }}
+      >
+        <span className="h5 mb-3">Sql-web-client</span>
         {sections.map((item) => (
           <NavLink
             key={item.to}
             to={item.to}
             end={item.end}
-            className={({ isActive }) =>
-              'nav-link text-white' + (isActive ? ' active fw-bold' : '')
-            }
+            className={({ isActive }) => 'nav-link text-white' + (isActive ? ' active fw-bold' : '')}
           >
             {item.label}
           </NavLink>
         ))}
+        {onTables && (
+          <div className="mt-3 pt-3 border-top border-secondary flex-grow-1 overflow-auto">
+            <ConnectionTree />
+          </div>
+        )}
       </nav>
-      <div className="flex-grow-1 d-flex flex-column">
+      <div className="flex-grow-1 d-flex flex-column min-w-0">
         <header className="d-flex justify-content-between align-items-center border-bottom px-4 py-2 bg-light">
           <span className="fw-semibold">Sql-web-client</span>
           <ConnectionStatus />
@@ -39,5 +48,14 @@ export default function Layout() {
         </main>
       </div>
     </div>
+  );
+}
+
+// Макет: сайдбар слева, верхняя панель сверху, содержимое в центре.
+export default function Layout() {
+  return (
+    <TableSelectionProvider>
+      <LayoutFrame />
+    </TableSelectionProvider>
   );
 }
