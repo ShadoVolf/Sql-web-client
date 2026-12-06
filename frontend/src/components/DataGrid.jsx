@@ -1,10 +1,7 @@
 import { useMemo } from 'react';
-import { AllCommunityModule, ModuleRegistry } from 'ag-grid-community';
 import { AgGridReact } from 'ag-grid-react';
 import 'ag-grid-community/styles/ag-grid.css';
 import 'ag-grid-community/styles/ag-theme-quartz.css';
-
-ModuleRegistry.registerModules([AllCommunityModule]);
 
 // Обертка над AG Grid Community (P2.6).
 // Виртуальная прокрутка у AG Grid включена по умолчанию и работает

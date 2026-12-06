@@ -33,12 +33,14 @@ function buildChangeKey(originalRow, primaryKey, columns) {
   return Object.fromEntries(columns.map((column) => [column.name, originalRow[column.name]]));
 }
 
-function insertValues(row, columns) {
-  // Пустые значения не отправляются: СУБД подставит DEFAULT.
+function insertValues(row, columns, primaryKey) {
+  // Пустые значения (и null у первичного ключа) не отправляются: СУБД подставит DEFAULT/IDENTITY.
+  const pkNames = new Set(primaryKey);
   const values = {};
   for (const column of columns) {
     const value = row[column.name];
     if (value === '' || value === undefined) continue;
+    if (value === null && pkNames.has(column.name)) continue;
     values[column.name] = value;
   }
   return values;
@@ -52,9 +54,9 @@ function isBoolType(dataType) {
   return /bool|bit/i.test(dataType || '');
 }
 
-function buildColumnDefs(columns, primaryKey) {
+function buildColumnDefs(columns, primaryKey, editable) {
   const pkNames = new Set(primaryKey);
-  return columns.map((column) => {
+  const defs = columns.map((column) => {
     const def = {
       field: column.name,
       headerName: column.name,
@@ -80,6 +82,24 @@ function buildColumnDefs(columns, primaryKey) {
     }
     return def;
   });
+  if (editable && defs.length > 0) {
+    defs.unshift({
+      headerName: '',
+      colId: '__select',
+      width: 48,
+      maxWidth: 48,
+      minWidth: 48,
+      flex: 0,
+      editable: false,
+      resizable: false,
+      sortable: false,
+      filter: false,
+      checkboxSelection: true,
+      headerCheckboxSelection: true,
+      pinned: 'left',
+    });
+  }
+  return defs;
 }
 
 const cloneRows = (rows) => rows.map((row) => ({ ...row }));
@@ -260,7 +280,7 @@ export default function Tables() {
       for (const row of rows) {
         const original = serverByKey.get(row.__key);
         if (!original) {
-          inserts.push({ values: insertValues(row, columns) });
+          inserts.push({ values: insertValues(row, columns, primaryKey) });
           continue;
         }
         if (!rowDiffers(row, original)) continue;
@@ -315,7 +335,7 @@ export default function Tables() {
     await loadPages(pagesLoaded + 1, { silent: true });
   }, [loadPages, pagesLoaded, unsavedCount]);
 
-  const columnDefs = useMemo(() => buildColumnDefs(columns, primaryKey), [columns, primaryKey]);
+  const columnDefs = useMemo(() => buildColumnDefs(columns, primaryKey, editable), [columns, primaryKey, editable]);
 
   if (!selection) {
     return (
