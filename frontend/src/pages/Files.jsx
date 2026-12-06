@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   createDbfConnection,
   fetchConnections,
+  importDbfToStaging,
   inspectDbfFolder,
   testDbfConnection,
 } from '../api/files.js';
@@ -22,7 +23,7 @@ export default function Files() {
   const loadFileConnections = useCallback(async () => {
     try {
       const items = await fetchConnections();
-      setConnections(items.filter((item) => item.kind === 'dbf' || item.kind === 'mdb'));
+      setConnections(items.filter((item) => item.kind === 'dbf' || item.kind === 'mdb' || item.params?.staging));
     } catch {
       // Игнорируем временную ошибку загрузки
     }
@@ -211,6 +212,7 @@ export default function Files() {
                   <th>Тип</th>
                   <th>Путь / параметры</th>
                   <th>Режим</th>
+                  <th className="text-end">Действия</th>
                 </tr>
               </thead>
               <tbody>
@@ -225,7 +227,36 @@ export default function Files() {
                       {conn.params?.folder_path || conn.params?.file_path || '—'}{' '}
                       {conn.params?.encoding ? `(${conn.params.encoding})` : ''}
                     </td>
-                    <td className="small">{conn.read_only ? 'Только чтение' : 'Чтение/запись'}</td>
+                    <td className="small">
+                      {conn.params?.staging ? 'Staging SQLite' : conn.read_only ? 'Только чтение' : 'Чтение/запись'}
+                    </td>
+                    <td className="text-end">
+                      {conn.kind === 'dbf' && (
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-primary py-0"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            setError(null);
+                            setStatusMsg(null);
+                            try {
+                              const res = await importDbfToStaging(conn.id);
+                              setStatusMsg(
+                                `Импортировано таблиц: ${res.tables.length}, строк: ${res.total_rows} -> "${res.staging_connection_name}"`
+                              );
+                              await loadFileConnections();
+                            } catch (err) {
+                              setError(err.message || 'Ошибка импорта DBF в staging SQLite');
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          В staging SQLite
+                        </button>
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>

@@ -37,3 +37,10 @@ export async function testDbfConnection(folderPath, encoding = 'cp866') {
   });
   return response.data;
 }
+
+export async function importDbfToStaging(connectionId, payload = {}) {
+  const response = await api.post('/files/dbf/' + connectionId + '/import-staging', payload, {
+    timeout: 120000,
+  });
+  return response.data;
+}

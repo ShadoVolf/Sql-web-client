@@ -45,6 +45,10 @@ class Settings(BaseSettings):
     query_default_timeout_ms: int = 30000
     query_max_timeout_ms: int = 120000
 
+    # Файловые источники и staging SQLite (Этап 4)
+    staging_dir: Path = BASE_DIR / "data" / "staging"
+    staging_ttl_hours: int = 24
+
     # Фоновый мониторинг статусов подключений (P1.8)
     monitor_enabled: bool = True
     monitor_interval_seconds: int = 30

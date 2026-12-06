@@ -7,13 +7,21 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
+from pydantic import BaseModel, Field
 
 from app.core.errors import AppError
 from app.db.adapters.base import ConnectionConfig
 from app.db.adapters.dbf_adapter import ALLOWED_DBF_ENCODINGS, DbfAdapter, normalize_dbf_encoding
+from app.services.audit import log_error, log_operation, resolve_request_user
+from app.services.staging import import_dbf_to_staging
 
 router = APIRouter(prefix="/api/files", tags=["files"])
+
+
+class DbfStagingImportRequest(BaseModel):
+    tables: list[str] | None = None
+    name: str | None = Field(default=None, max_length=120)
 
 
 @router.get("/dbf/inspect")
@@ -60,5 +68,49 @@ async def api_inspect_dbf_folder(
             }
         finally:
             adapter.close()
+
+    return await asyncio.to_thread(_run)
+
+
+@router.post("/dbf/{connection_id}/import-staging")
+async def api_import_dbf_staging(
+    connection_id: int,
+    request: Request,
+    payload: DbfStagingImportRequest | None = None,
+) -> dict[str, Any]:
+    """Импортирует таблицы DBF-подключения в staging SQLite (P4.3)."""
+    actor = resolve_request_user(request)
+    opts = payload or DbfStagingImportRequest()
+
+    def _run() -> dict[str, Any]:
+        try:
+            res = import_dbf_to_staging(
+                connection_id,
+                tables=opts.tables,
+                staging_name=opts.name,
+            )
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="dbf_staging_import",
+                object_name=str(res["staging_connection_name"]),
+                details={
+                    "staging_connection_id": res["staging_connection_id"],
+                    "tables": res["tables"],
+                },
+                rows_affected=int(res["total_rows"]),
+                duration_ms=int(res["duration_ms"]),
+            )
+            return res
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="files.dbf_staging",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+            )
+            raise
 
     return await asyncio.to_thread(_run)
