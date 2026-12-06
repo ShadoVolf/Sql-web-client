@@ -13,10 +13,17 @@ logger = logging.getLogger(__name__)
 class AppError(Exception):
     """Ошибку приложения с понятным текстом возвращает как есть."""
 
-    def __init__(self, code: str, message: str, http_status: int = 400) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        http_status: int = 400,
+        details: dict[str, object] | None = None,
+    ) -> None:
         self.code = code
         self.message = message
         self.http_status = http_status
+        self.details = details
         super().__init__(message)
 
 
@@ -25,9 +32,12 @@ def install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(AppError)
     async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
+        payload: dict[str, object] = {"code": exc.code, "message": exc.message}
+        if exc.details is not None:
+            payload["details"] = exc.details
         return JSONResponse(
             status_code=exc.http_status,
-            content=jsonable_encoder({"error": {"code": exc.code, "message": exc.message}}),
+            content=jsonable_encoder({"error": payload}),
         )
 
     @app.exception_handler(RequestValidationError)
