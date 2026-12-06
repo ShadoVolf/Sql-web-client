@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     # Файловые источники и staging SQLite (Этап 4)
     staging_dir: Path = BASE_DIR / "data" / "staging"
     staging_ttl_hours: int = 24
+    upload_dir: Path = BASE_DIR / "data" / "uploads"
+    mdb_max_upload_mb: int = 200
+    mdb_min_free_space_mb: int = 100
 
     # Фоновый мониторинг статусов подключений (P1.8)
     monitor_enabled: bool = True

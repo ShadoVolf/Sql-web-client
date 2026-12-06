@@ -3,7 +3,9 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   createDbfConnection,
   fetchConnections,
+  fetchMdbLimits,
   importDbfToStaging,
+  uploadMdbFile,
   inspectDbfFolder,
   testDbfConnection,
 } from '../api/files.js';
@@ -19,6 +21,10 @@ export default function Files() {
   const [statusMsg, setStatusMsg] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [mdbLimits, setMdbLimits] = useState(null);
+  const [mdbFile, setMdbFile] = useState(null);
+  const [mdbName, setMdbName] = useState('');
+  const [mdbReadOnly, setMdbReadOnly] = useState(true);
 
   const loadFileConnections = useCallback(async () => {
     try {
@@ -31,6 +37,7 @@ export default function Files() {
 
   useEffect(() => {
     loadFileConnections();
+    fetchMdbLimits().then(setMdbLimits).catch(() => {});
   }, [loadFileConnections]);
 
   async function handleInspectFolder() {
@@ -195,6 +202,84 @@ export default function Files() {
               )}
             </div>
           )}
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-header d-flex justify-content-between align-items-center">
+          <span className="fw-semibold">Загрузка файла Microsoft Access (.mdb / .accdb)</span>
+          {mdbLimits && (
+            <span className="small text-muted">
+              Лимит: {mdbLimits.max_upload_mb} МБ · Свободно: {mdbLimits.free_space_mb} МБ
+            </span>
+          )}
+        </div>
+        <div className="card-body">
+          <form
+            className="row g-3 align-items-end"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!mdbFile) return;
+              setBusy(true);
+              setError(null);
+              setStatusMsg(null);
+              try {
+                const res = await uploadMdbFile(mdbFile, {
+                  name: mdbName,
+                  readOnly: mdbReadOnly,
+                });
+                setStatusMsg(
+                  `Файл ${res.filename} (${Math.round(res.size_bytes / 1024)} КБ) загружен как "${res.connection_name}"`
+                );
+                setMdbName('');
+                setMdbFile(null);
+                await loadFileConnections();
+                fetchMdbLimits().then(setMdbLimits).catch(() => {});
+              } catch (err) {
+                setError(err.message || 'Ошибка загрузки файла .mdb');
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <div className="col-md-4">
+              <label className="form-label form-label-sm">Файл .mdb / .accdb</label>
+              <input
+                type="file"
+                accept=".mdb,.accdb"
+                className="form-control form-control-sm"
+                onChange={(e) => setMdbFile(e.target.files?.[0] || null)}
+                required
+              />
+            </div>
+            <div className="col-md-4">
+              <label className="form-label form-label-sm">Имя подключения (необязательно)</label>
+              <input
+                type="text"
+                className="form-control form-control-sm"
+                placeholder="По имени файла"
+                value={mdbName}
+                onChange={(e) => setMdbName(e.target.value)}
+              />
+            </div>
+            <div className="col-md-4 d-flex flex-wrap gap-2 align-items-center">
+              <div className="form-check me-2">
+                <input
+                  id="mdb-ro"
+                  type="checkbox"
+                  className="form-check-input"
+                  checked={mdbReadOnly}
+                  onChange={(e) => setMdbReadOnly(e.target.checked)}
+                />
+                <label className="form-check-label small" htmlFor="mdb-ro">
+                  Только чтение
+                </label>
+              </div>
+              <button type="submit" className="btn btn-sm btn-primary" disabled={busy || !mdbFile}>
+                Загрузить .mdb
+              </button>
+            </div>
+          </form>
         </div>
       </div>
 

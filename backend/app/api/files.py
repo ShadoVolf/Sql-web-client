@@ -5,15 +5,16 @@ from __future__ import annotations
 import asyncio
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 
 from app.core.errors import AppError
 from app.db.adapters.base import ConnectionConfig
 from app.db.adapters.dbf_adapter import ALLOWED_DBF_ENCODINGS, DbfAdapter, normalize_dbf_encoding
 from app.services.audit import log_error, log_operation, resolve_request_user
+from app.services.mdb_upload import get_mdb_upload_limits, save_mdb_upload
 from app.services.staging import import_dbf_to_staging
 
 router = APIRouter(prefix="/api/files", tags=["files"])
@@ -114,3 +115,60 @@ async def api_import_dbf_staging(
             raise
 
     return await asyncio.to_thread(_run)
+
+
+@router.get("/mdb/limits")
+async def api_mdb_upload_limits() -> dict[str, Any]:
+    """Возвращает лимит размера загрузки .mdb и свободное место на диске (P4.4)."""
+    return await asyncio.to_thread(get_mdb_upload_limits)
+
+
+@router.post("/mdb/upload")
+async def api_upload_mdb(
+    request: Request,
+    file: Annotated[UploadFile, File()],
+    name: Annotated[str | None, Form()] = None,
+    read_only: Annotated[bool, Form()] = True,
+) -> dict[str, Any]:
+    """Загружает файл .mdb/.accdb на сервер и регистрирует подключение mdb (P4.4)."""
+    actor = resolve_request_user(request)
+    content_length_raw = request.headers.get("content-length")
+    content_length = (
+        int(content_length_raw) if content_length_raw and content_length_raw.isdigit() else None
+    )
+
+    def _run() -> dict[str, Any]:
+        try:
+            res = save_mdb_upload(
+                filename=file.filename or "database.mdb",
+                stream=file.file,
+                content_length=content_length,
+                connection_name=name,
+                read_only=read_only,
+            )
+            log_operation(
+                user=actor,
+                connection_id=int(res["connection_id"]),
+                action="mdb_upload",
+                object_name=str(res["filename"]),
+                details={"size_bytes": res["size_bytes"], "file_path": res["file_path"]},
+                rows_affected=0,
+                duration_ms=int(res["duration_ms"]),
+            )
+            return res
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=None,
+                source="files.mdb_upload",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"filename": file.filename},
+            )
+            raise
+
+    try:
+        return await asyncio.to_thread(_run)
+    finally:
+        await file.close()

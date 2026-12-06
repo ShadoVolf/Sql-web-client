@@ -11,6 +11,7 @@ SQLAlchemy>=2.0
 PyMySQL>=1.1
 cryptography>=42.0
 openpyxl>=3.1
+python-multipart>=0.0.9
 
 # Адаптеры следующих этапов подключаются по мере реализации:
 # pyodbc>=5.0        (MSSQL, P1.4; требует Microsoft ODBC Driver 18)

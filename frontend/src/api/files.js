@@ -44,3 +44,20 @@ export async function importDbfToStaging(connectionId, payload = {}) {
   });
   return response.data;
 }
+
+export async function fetchMdbLimits() {
+  const response = await api.get('/files/mdb/limits');
+  return response.data;
+}
+
+export async function uploadMdbFile(file, { name = '', readOnly = true } = {}) {
+  const formData = new FormData();
+  formData.append('file', file);
+  if (name.trim()) formData.append('name', name.trim());
+  formData.append('read_only', String(Boolean(readOnly)));
+  const response = await api.post('/files/mdb/upload', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 120000,
+  });
+  return response.data;
+}
