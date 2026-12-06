@@ -73,3 +73,16 @@ export async function fetchMdbCapabilities() {
   const response = await api.get('/files/mdb/capabilities');
   return response.data;
 }
+
+export async function fetchStagingInfo() {
+  const response = await api.get('/files/staging');
+  return response.data;
+}
+
+export async function cleanupStaging({ connectionId = null, expiredOnly = false } = {}) {
+  const response = await api.post('/files/staging/cleanup', {
+    connection_id: connectionId,
+    expired_only: Boolean(expiredOnly),
+  });
+  return response.data;
+}

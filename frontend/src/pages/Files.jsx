@@ -2,10 +2,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import {
+  cleanupStaging,
   createDbfConnection,
   fetchConnections,
   fetchMdbCapabilities,
   fetchMdbLimits,
+  fetchStagingInfo,
   importDbfToStaging,
   importMdbToStaging,
   uploadMdbFile,
@@ -26,6 +28,7 @@ export default function Files() {
   const [busy, setBusy] = useState(false);
   const [mdbLimits, setMdbLimits] = useState(null);
   const [mdbCaps, setMdbCaps] = useState(null);
+  const [stagingInfo, setStagingInfo] = useState(null);
   const [mdbFile, setMdbFile] = useState(null);
   const [mdbName, setMdbName] = useState('');
   const [mdbReadOnly, setMdbReadOnly] = useState(true);
@@ -34,6 +37,8 @@ export default function Files() {
     try {
       const items = await fetchConnections();
       setConnections(items.filter((item) => item.kind === 'dbf' || item.kind === 'mdb' || item.params?.staging));
+      const stg = await fetchStagingInfo();
+      setStagingInfo(stg);
     } catch {
       // Игнорируем временную ошибку загрузки
     }
@@ -296,7 +301,65 @@ export default function Files() {
       </div>
 
       <div className="card">
-        <div className="card-header fw-semibold">Подключенные файловые источники</div>
+        <div className="card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+          <div>
+            <span className="fw-semibold">Подключенные файловые источники</span>
+            {stagingInfo && (
+              <span className="small text-muted ms-2">
+                (Staging TTL: {stagingInfo.ttl_hours} ч, автоочистка каждые{' '}
+                {Math.round(stagingInfo.cleanup_interval_seconds / 60)} мин)
+              </span>
+            )}
+          </div>
+          <div className="d-flex gap-2">
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-secondary py-0"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setError(null);
+                setStatusMsg(null);
+                try {
+                  const res = await cleanupStaging({ expiredOnly: true });
+                  setStatusMsg(
+                    `Удалено устаревших staging-подключений: ${res.deleted_count} (освобождено ${Math.round(res.freed_bytes / 1024)} КБ)`
+                  );
+                  await loadFileConnections();
+                } catch (err) {
+                  setError(err.message || 'Ошибка очистки устаревшего staging');
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Очистить устаревшие
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-danger py-0"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                setError(null);
+                setStatusMsg(null);
+                try {
+                  const res = await cleanupStaging({ expiredOnly: false });
+                  setStatusMsg(
+                    `Очищено staging-подключений: ${res.deleted_count} (освобождено ${Math.round(res.freed_bytes / 1024)} КБ)`
+                  );
+                  await loadFileConnections();
+                } catch (err) {
+                  setError(err.message || 'Ошибка очистки staging');
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              Очистить весь staging
+            </button>
+          </div>
+        </div>
         <div className="card-body p-0">
           {connections.length === 0 ? (
             <div className="p-3 small text-muted">Файловых подключений пока нет.</div>
@@ -357,9 +420,34 @@ export default function Files() {
                           </button>
                         )}
                         {conn.params?.staging && (
-                          <Link to="/tables" className="btn btn-sm btn-outline-secondary py-0">
-                            Открыть в гриде
-                          </Link>
+                          <>
+                            <Link to="/tables" className="btn btn-sm btn-outline-secondary py-0">
+                              Открыть в гриде
+                            </Link>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline-danger py-0"
+                              disabled={busy}
+                              onClick={async () => {
+                                setBusy(true);
+                                setError(null);
+                                setStatusMsg(null);
+                                try {
+                                  const res = await cleanupStaging({ connectionId: conn.id });
+                                  setStatusMsg(
+                                    `Staging "${conn.name}" удален (освобождено ${Math.round(res.freed_bytes / 1024)} КБ)`
+                                  );
+                                  await loadFileConnections();
+                                } catch (err) {
+                                  setError(err.message || 'Ошибка удаления staging');
+                                } finally {
+                                  setBusy(false);
+                                }
+                              }}
+                            >
+                              Удалить
+                            </button>
+                          </>
                         )}
                       </div>
                     </td>

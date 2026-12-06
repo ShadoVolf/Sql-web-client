@@ -10,13 +10,19 @@ from typing import Annotated, Any
 from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 
+from app.core.config import get_settings
 from app.core.errors import AppError
 from app.db.adapters.base import ConnectionConfig
 from app.db.adapters.dbf_adapter import ALLOWED_DBF_ENCODINGS, DbfAdapter, normalize_dbf_encoding
 from app.db.adapters.mdb_adapter import get_mdb_capabilities
 from app.services.audit import log_error, log_operation, resolve_request_user
 from app.services.mdb_upload import get_mdb_upload_limits, save_mdb_upload
-from app.services.staging import import_dbf_to_staging, import_mdb_to_staging
+from app.services.staging import (
+    cleanup_staging,
+    import_dbf_to_staging,
+    import_mdb_to_staging,
+    list_staging_connections,
+)
 
 router = APIRouter(prefix="/api/files", tags=["files"])
 
@@ -223,3 +229,67 @@ async def api_import_mdb_staging(
 async def api_mdb_capabilities() -> dict[str, Any]:
     """Определяет платформу сервера и доступный режим работы с .mdb (mdbtools / Windows pyodbc) (P4.7)."""
     return await asyncio.to_thread(get_mdb_capabilities)
+
+
+class StagingCleanupRequest(BaseModel):
+    connection_id: int | None = None
+    expired_only: bool = False
+
+
+@router.get("/staging")
+async def api_list_staging() -> dict[str, Any]:
+    """Возвращает список staging-подключений из таблицы connections и настройки TTL (P4.8)."""
+    settings = get_settings()
+    items = await asyncio.to_thread(list_staging_connections)
+    return {
+        "items": items,
+        "ttl_hours": settings.staging_ttl_hours,
+        "cleanup_interval_seconds": settings.staging_cleanup_interval_seconds,
+    }
+
+
+@router.post("/staging/cleanup")
+async def api_cleanup_staging(
+    request: Request,
+    payload: StagingCleanupRequest | None = None,
+) -> dict[str, Any]:
+    """Очищает выбранный, устаревший или весь staging по кнопке и удаляет записи из connections (P4.8)."""
+    actor = resolve_request_user(request)
+    opts = payload or StagingCleanupRequest()
+    pool_mgr = getattr(request.app.state, "pool_manager", None)
+    settings = get_settings()
+
+    def _run() -> dict[str, Any]:
+        try:
+            older = settings.staging_ttl_hours if opts.expired_only else 0
+            res = cleanup_staging(
+                connection_id=opts.connection_id,
+                older_than_hours=None if opts.connection_id is not None else older,
+                pool_manager=pool_mgr,
+            )
+            log_operation(
+                user=actor,
+                connection_id=opts.connection_id,
+                action="staging_cleanup",
+                object_name="staging",
+                details={
+                    "expired_only": opts.expired_only,
+                    "deleted_count": res["deleted_count"],
+                    "freed_bytes": res["freed_bytes"],
+                },
+                rows_affected=int(res["deleted_count"]),
+                duration_ms=0,
+            )
+            return res
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=opts.connection_id,
+                source="files.staging_cleanup",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+            )
+            raise
+
+    return await asyncio.to_thread(_run)

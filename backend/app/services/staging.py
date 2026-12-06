@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import logging
 import sqlite3
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from time import monotonic
@@ -23,8 +26,10 @@ from app.db.adapters.dbf_adapter import (
 from app.services.connections import (
     StoredConnection,
     create_connection,
+    delete_connection,
     get_connection,
     get_connection_config,
+    list_connections,
 )
 
 
@@ -381,3 +386,198 @@ def import_mdb_to_staging(
         "total_rows": total_rows,
         "duration_ms": duration_ms,
     }
+
+
+_logger = logging.getLogger(__name__)
+
+
+def _parse_created_at(raw: Any, file_path: Path) -> datetime:
+    if isinstance(raw, str) and raw.strip():
+        try:
+            dt = datetime.fromisoformat(raw.strip())
+            return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+        except ValueError:
+            pass
+    if file_path.exists():
+        return datetime.fromtimestamp(file_path.stat().st_mtime, tz=UTC)
+    return datetime.now(UTC)
+
+
+def _unlink_sqlite_with_sidecars(db_file: Path) -> int:
+    freed = 0
+    for suffix in ("", "-wal", "-shm"):
+        candidate = Path(str(db_file) + suffix)
+        if candidate.exists() and candidate.is_file():
+            try:
+                freed += candidate.stat().st_size
+                candidate.unlink()
+            except OSError:
+                pass
+    return freed
+
+
+def list_staging_connections(db_path: Path | None = None) -> list[dict[str, Any]]:
+    """Возвращает все staging SQLite подключения, хранящиеся в таблице connections (P4.8)."""
+    items: list[dict[str, Any]] = []
+    for conn in list_connections(db_path=db_path):
+        if not conn.params.get("staging"):
+            continue
+        fpath = Path(str(conn.params.get("file_path") or ""))
+        exists = fpath.exists() and fpath.is_file()
+        size_bytes = fpath.stat().st_size if exists else 0
+        items.append(
+            {
+                "id": conn.id,
+                "name": conn.name,
+                "source_kind": conn.params.get("source_kind"),
+                "source_connection_id": conn.params.get("source_connection_id"),
+                "file_path": str(fpath),
+                "exists": exists,
+                "size_bytes": size_bytes,
+                "created_at": conn.params.get("created_at") or conn.created_at,
+            }
+        )
+    return items
+
+
+def cleanup_staging(
+    *,
+    connection_id: int | None = None,
+    older_than_hours: int | None = None,
+    pool_manager: Any | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Удаляет одно, устаревшие или все staging-подключения и их файлы SQLite (P4.8)."""
+    now = datetime.now(UTC)
+    deleted_connections: list[dict[str, Any]] = []
+    deleted_files: list[str] = []
+    freed_bytes = 0
+
+    all_staging = [c for c in list_connections(db_path=db_path) if bool(c.params.get("staging"))]
+
+    if connection_id is not None:
+        target = get_connection(connection_id, db_path=db_path)
+        if not target.params.get("staging"):
+            raise AppError(
+                code="not_staging_connection",
+                message=f"Подключение id={connection_id} не является staging-подключением",
+                http_status=400,
+            )
+        targets = [target]
+    elif older_than_hours is not None and older_than_hours > 0:
+        cutoff = now - timedelta(hours=older_than_hours)
+        targets = []
+        for conn in all_staging:
+            fpath = Path(str(conn.params.get("file_path") or ""))
+            created_dt = _parse_created_at(conn.params.get("created_at"), fpath)
+            if created_dt <= cutoff:
+                targets.append(conn)
+    else:
+        targets = all_staging
+
+    for conn in targets:
+        if pool_manager is not None:
+            pool_manager.invalidate(conn.id)
+        fpath = Path(str(conn.params.get("file_path") or ""))
+        if str(fpath):
+            freed = _unlink_sqlite_with_sidecars(fpath)
+            freed_bytes += freed
+            if freed > 0 or fpath.name:
+                deleted_files.append(str(fpath))
+        delete_connection(conn.id, db_path=db_path)
+        deleted_connections.append({"id": conn.id, "name": conn.name})
+
+    # Удаляем осиротевшие staging-файлы без записи в connections при общей/возрастной очистке
+    if connection_id is None:
+        staging_dir = get_settings().staging_dir
+        if staging_dir.exists() and staging_dir.is_dir():
+            referenced = {
+                Path(str(c.params.get("file_path") or "")).resolve()
+                for c in list_connections(db_path=db_path)
+                if c.params.get("staging") and c.params.get("file_path")
+            }
+            cutoff = (
+                now - timedelta(hours=older_than_hours)
+                if (older_than_hours is not None and older_than_hours > 0)
+                else None
+            )
+            for entry in staging_dir.iterdir():
+                if not entry.is_file() or entry.suffix.lower() != ".db":
+                    continue
+                if entry.resolve() in referenced:
+                    continue
+                if cutoff is not None:
+                    mtime = datetime.fromtimestamp(entry.stat().st_mtime, tz=UTC)
+                    if mtime > cutoff:
+                        continue
+                freed = _unlink_sqlite_with_sidecars(entry)
+                freed_bytes += freed
+                deleted_files.append(str(entry))
+
+    remaining = len(list_staging_connections(db_path=db_path))
+    return {
+        "deleted_connections": deleted_connections,
+        "deleted_count": len(deleted_connections),
+        "deleted_files": deleted_files,
+        "freed_bytes": freed_bytes,
+        "remaining_count": remaining,
+    }
+
+
+class StagingCleanupScheduler:
+    """Фоновая периодическая очистка устаревших staging SQLite по расписанию (P4.8)."""
+
+    def __init__(
+        self,
+        *,
+        interval_seconds: int = 3600,
+        ttl_hours: int = 24,
+        pool_manager: Any | None = None,
+    ) -> None:
+        self.interval_seconds = max(10, interval_seconds)
+        self.ttl_hours = max(1, ttl_hours)
+        self.pool_manager = pool_manager
+        self._task: asyncio.Task[None] | None = None
+        self._stop_event = asyncio.Event()
+
+    async def run_once(self) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            cleanup_staging,
+            older_than_hours=self.ttl_hours,
+            pool_manager=self.pool_manager,
+        )
+
+    async def _run_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                res = await self.run_once()
+                if res["deleted_count"] > 0:
+                    _logger.info(
+                        "Плановая очистка staging: удалено подключений=%s, освобождено=%s Б",
+                        res["deleted_count"],
+                        res["freed_bytes"],
+                    )
+            except Exception:
+                _logger.exception("Ошибка плановой очистки staging")
+            try:
+                await asyncio.wait_for(
+                    self._stop_event.wait(),
+                    timeout=self.interval_seconds,
+                )
+            except TimeoutError:
+                continue
+
+    def start(self) -> None:
+        if self._task is not None and not self._task.done():
+            return
+        self._stop_event.clear()
+        self._task = asyncio.create_task(self._run_loop())
+
+    async def stop(self) -> None:
+        if self._task is None:
+            return
+        self._stop_event.set()
+        self._task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await self._task
+        self._task = None

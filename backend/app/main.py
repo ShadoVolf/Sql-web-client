@@ -18,6 +18,7 @@ from app.core.logging import setup_logging
 from app.db.init_db import init_db
 from app.services.monitor import StatusMonitor
 from app.services.pool import ConnectionPoolManager, PoolSettings
+from app.services.staging import StagingCleanupScheduler
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +42,15 @@ async def lifespan(app: FastAPI):
 
     monitor = StatusMonitor(interval_seconds=settings.monitor_interval_seconds)
     app.state.status_monitor = monitor
+    staging_cleanup = StagingCleanupScheduler(
+        interval_seconds=settings.staging_cleanup_interval_seconds,
+        ttl_hours=settings.staging_ttl_hours,
+        pool_manager=pool_manager,
+    )
+    app.state.staging_cleanup = staging_cleanup
     if settings.monitor_enabled:
         monitor.start()
+        staging_cleanup.start()
 
     logger.info(
         "Старт %s v%s (env=%s, port=%s)",
@@ -54,6 +62,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        await staging_cleanup.stop()
         await monitor.stop()
         pool_manager.close_all()
         logger.info("Остановка %s", settings.app_name)

@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     # Файловые источники и staging SQLite (Этап 4)
     staging_dir: Path = BASE_DIR / "data" / "staging"
     staging_ttl_hours: int = 24
+    staging_cleanup_interval_seconds: int = 3600
     upload_dir: Path = BASE_DIR / "data" / "uploads"
     mdb_max_upload_mb: int = 200
     mdb_min_free_space_mb: int = 100
