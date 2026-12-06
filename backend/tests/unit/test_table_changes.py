@@ -106,7 +106,9 @@ def test_failed_batch_rolls_back(client: TestClient) -> None:
             ],
         },
     )
-    assert response.status_code == 400
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "constraint_violation"
+    assert "уникальн" in response.json()["error"]["message"]
     assert _titles(client, conn_id) == [
         (1, "a@example.com", "alpha"),
         (2, "b@example.com", "beta"),

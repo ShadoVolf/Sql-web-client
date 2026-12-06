@@ -9,7 +9,12 @@ from time import monotonic
 from typing import Any
 
 from app.core.errors import AppError
-from app.db.adapters.base import ColumnInfo, ConnectionAdapter, ReadOnlyViolationError
+from app.db.adapters.base import (
+    ColumnInfo,
+    ConnectionAdapter,
+    QueryExecutionError,
+    ReadOnlyViolationError,
+)
 from app.models.tables import ColumnFilter, RowDelete, RowInsert, RowUpdate, SortSpec
 from app.services.sql_dialect import (
     build_count_sql,
@@ -25,6 +30,7 @@ from app.services.sql_dialect import (
     quote_ident,
     text_expr,
 )
+from app.services.values import coerce_value, humanize_query_error
 
 
 @dataclass(slots=True)
@@ -291,6 +297,36 @@ def _count_where(
     return int(result.rows[0][0])
 
 
+def _coerce_mapping(
+    columns: list[ColumnInfo],
+    mapping: dict[str, Any],
+    *,
+    for_insert: bool,
+    allow_null: bool,
+) -> dict[str, Any]:
+    """Проверяет имена и типы значений до обращения к СУБД."""
+    prepared: dict[str, Any] = {}
+    problems: list[str] = []
+    for name, value in mapping.items():
+        column = _canonical_column(columns, name)
+        try:
+            prepared[column.name] = coerce_value(
+                column,
+                value,
+                for_insert=for_insert,
+                allow_null=allow_null,
+            )
+        except AppError as exc:
+            problems.append(exc.message)
+    if problems:
+        raise AppError(
+            code="value_validation",
+            message="; ".join(problems),
+            http_status=400,
+        )
+    return prepared
+
+
 def apply_changes(
     adapter: ConnectionAdapter,
     *,
@@ -326,10 +362,25 @@ def apply_changes(
     updated = 0
     inserted = 0
     deleted = 0
+    prepared_deletes = [
+        _coerce_mapping(columns, item.key, for_insert=False, allow_null=True)
+        for item in delete_items
+    ]
+    prepared_updates = [
+        (
+            _coerce_mapping(columns, item.key, for_insert=False, allow_null=True),
+            _coerce_mapping(columns, item.values, for_insert=False, allow_null=False),
+        )
+        for item in update_items
+    ]
+    prepared_inserts = [
+        _coerce_mapping(columns, item.values, for_insert=True, allow_null=False)
+        for item in insert_items
+    ]
     adapter.begin()
     try:
-        for item in delete_items:
-            where_sql, where_params = _key_clause(kind, columns, item.key, primary_key)
+        for key in prepared_deletes:
+            where_sql, where_params = _key_clause(kind, columns, key, primary_key)
             matched = _count_where(adapter, qualified, where_sql, where_params)
             if matched == 0:
                 raise AppError(
@@ -340,20 +391,15 @@ def apply_changes(
             adapter.execute(build_delete_sql(kind, qualified, where_sql), where_params)
             deleted += matched
 
-        for item in update_items:
-            if not item.values:
+        for key, values in prepared_updates:
+            if not values:
                 raise AppError(
                     code="empty_update",
                     message="В обновлении строки нет изменяемых колонок",
                     http_status=400,
                 )
-            assignments: list[str] = []
-            values: list[Any] = []
-            for name, value in item.values.items():
-                column = _canonical_column(columns, name)
-                assignments.append(column.name)
-                values.append(value)
-            where_sql, where_params = _key_clause(kind, columns, item.key, primary_key)
+            assignments = list(values)
+            where_sql, where_params = _key_clause(kind, columns, key, primary_key)
             matched = _count_where(adapter, qualified, where_sql, where_params)
             if matched == 0:
                 raise AppError(
@@ -363,21 +409,21 @@ def apply_changes(
                 )
             adapter.execute(
                 build_update_sql(kind, qualified, assignments, where_sql),
-                [*values, *where_params],
+                [*values.values(), *where_params],
             )
             updated += matched
 
-        for item in insert_items:
-            names: list[str] = []
-            values = []
-            for name, value in item.values.items():
-                column = _canonical_column(columns, name)
-                names.append(column.name)
-                values.append(value)
-            adapter.execute(build_insert_sql(kind, qualified, names), values)
+        for values in prepared_inserts:
+            adapter.execute(build_insert_sql(kind, qualified, list(values)), list(values.values()))
             inserted += 1
 
         adapter.commit()
+    except QueryExecutionError as exc:
+        adapter.rollback()
+        translated = humanize_query_error(exc)
+        if translated is exc:
+            raise
+        raise translated from exc
     except Exception:
         adapter.rollback()
         raise
