@@ -33,6 +33,12 @@ class Settings(BaseSettings):
     secret_key: str = "change-me-jwt"
     fernet_key: str = "change-me-fernet"
 
+    # Пул соединений к целевым БД (P1.6)
+    pool_max_size: int = 5
+    pool_acquire_timeout: float = 5.0
+    pool_idle_timeout: float = 300.0
+    pool_query_timeout: float = 30.0
+
     # Плановая перезагрузка воркеров gunicorn (P0.4)
     workers: int = 2
     max_requests: int = 10000
