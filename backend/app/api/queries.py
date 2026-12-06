@@ -1,17 +1,22 @@
-"""REST API режима SQL-запросов и сценариев (Этап 3)."""
+"""REST API режима SQL-запросов, сценариев, отмены и истории (Этап 3)."""
 
 from __future__ import annotations
 
 import asyncio
 from dataclasses import asdict
+from time import monotonic
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 
+from app.core.errors import AppError
 from app.models.queries import (
     ActiveQueryInfo,
     QueryCancelResponse,
     QueryExecuteRequest,
     QueryExecuteResponse,
+    QueryHistoryItem,
+    QueryRerunRequest,
+    QueryRerunResponse,
     ScriptExecuteRequest,
     ScriptExecuteResponse,
     ScriptStatementResult,
@@ -21,7 +26,12 @@ from app.services.connections import get_connection_config
 from app.services.metrics import measure_access
 from app.services.permissions import ensure_sql_allowed, resolve_request_role
 from app.services.pool import ConnectionPoolManager
-from app.services.queries import execute_query, execute_script
+from app.services.queries import execute_query, execute_script, split_script_statements
+from app.services.query_history import (
+    get_query_history_entry,
+    list_query_history,
+    record_query_history,
+)
 
 router = APIRouter(tags=["queries"])
 
@@ -32,6 +42,147 @@ def _get_pool_manager(request: Request) -> ConnectionPoolManager:
         mgr = ConnectionPoolManager()
         request.app.state.pool_manager = mgr
     return mgr
+
+
+def _execute_query_sync(
+    pool_mgr: ConnectionPoolManager,
+    connection_id: int,
+    payload: QueryExecuteRequest,
+    actor: str,
+    role: str,
+) -> QueryExecuteResponse:
+    started = monotonic()
+    try:
+        ensure_sql_allowed(role, payload.sql, allow_multiple=False)
+        config = get_connection_config(connection_id)
+        if payload.database:
+            config.database = payload.database
+        with measure_access(connection_id, "query_execute"):
+            executed = execute_query(
+                pool_manager=pool_mgr,
+                connection_id=connection_id,
+                config=config,
+                sql=payload.sql,
+                limit=payload.limit,
+                timeout_ms=payload.timeout_ms,
+                query_id=payload.query_id,
+            )
+        record_query_history(
+            user=actor,
+            connection_id=connection_id,
+            sql_text=payload.sql,
+            duration_ms=executed.duration_ms,
+            row_count=executed.row_count,
+            status=executed.status,
+        )
+        if executed.status == "ok":
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="query_execute",
+                object_name=format_object_name("sql", payload.database),
+                details={"query_id": executed.query_id, "kind": executed.kind},
+                rows_affected=executed.row_count,
+                duration_ms=executed.duration_ms,
+            )
+        return QueryExecuteResponse(**asdict(executed))
+    except Exception as exc:
+        duration_ms = int((monotonic() - started) * 1000)
+        record_query_history(
+            user=actor,
+            connection_id=connection_id,
+            sql_text=payload.sql,
+            duration_ms=duration_ms,
+            row_count=0,
+            status="error",
+        )
+        log_error(
+            user=actor,
+            connection_id=connection_id,
+            source="queries.execute",
+            message=str(exc),
+            error_code=getattr(exc, "code", None),
+            exc=exc,
+            context={"sql_preview": payload.sql[:200]},
+        )
+        raise
+
+
+def _execute_script_sync(
+    pool_mgr: ConnectionPoolManager,
+    connection_id: int,
+    payload: ScriptExecuteRequest,
+    actor: str,
+    role: str,
+) -> ScriptExecuteResponse:
+    started = monotonic()
+    try:
+        ensure_sql_allowed(role, payload.sql, allow_multiple=True)
+        config = get_connection_config(connection_id)
+        if payload.database:
+            config.database = payload.database
+        with measure_access(connection_id, "script_execute"):
+            executed = execute_script(
+                pool_manager=pool_mgr,
+                connection_id=connection_id,
+                config=config,
+                sql=payload.sql,
+                limit=payload.limit,
+                timeout_ms=payload.timeout_ms,
+                query_id=payload.query_id,
+                stop_on_error=payload.stop_on_error,
+            )
+        total_rows = sum(item.row_count for item in executed.results)
+        record_query_history(
+            user=actor,
+            connection_id=connection_id,
+            sql_text=payload.sql,
+            duration_ms=executed.duration_ms,
+            row_count=total_rows,
+            status=executed.status,
+        )
+        if executed.status == "ok":
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="script_execute",
+                object_name=format_object_name("script", payload.database),
+                details={
+                    "query_id": executed.query_id,
+                    "statements": executed.executed_statements,
+                },
+                rows_affected=total_rows,
+                duration_ms=executed.duration_ms,
+            )
+        return ScriptExecuteResponse(
+            query_id=executed.query_id,
+            status=executed.status,  # type: ignore[arg-type]
+            results=[ScriptStatementResult(**asdict(item)) for item in executed.results],
+            total_statements=executed.total_statements,
+            executed_statements=executed.executed_statements,
+            duration_ms=executed.duration_ms,
+            warning=executed.warning,
+        )
+    except Exception as exc:
+        duration_ms = int((monotonic() - started) * 1000)
+        record_query_history(
+            user=actor,
+            connection_id=connection_id,
+            sql_text=payload.sql,
+            duration_ms=duration_ms,
+            row_count=0,
+            status="error",
+        )
+        log_error(
+            user=actor,
+            connection_id=connection_id,
+            source="queries.script",
+            message=str(exc),
+            error_code=getattr(exc, "code", None),
+            exc=exc,
+            context={"sql_preview": payload.sql[:200]},
+        )
+        raise
 
 
 @router.post(
@@ -46,46 +197,26 @@ async def api_execute_query(
     actor = resolve_request_user(request)
     role = resolve_request_role(request)
     pool_mgr = _get_pool_manager(request)
+    return await asyncio.to_thread(
+        _execute_query_sync, pool_mgr, connection_id, payload, actor, role
+    )
 
-    def _run() -> QueryExecuteResponse:
-        try:
-            ensure_sql_allowed(role, payload.sql, allow_multiple=False)
-            config = get_connection_config(connection_id)
-            if payload.database:
-                config.database = payload.database
-            with measure_access(connection_id, "query_execute"):
-                executed = execute_query(
-                    pool_manager=pool_mgr,
-                    connection_id=connection_id,
-                    config=config,
-                    sql=payload.sql,
-                    limit=payload.limit,
-                    timeout_ms=payload.timeout_ms,
-                    query_id=payload.query_id,
-                )
-            log_operation(
-                user=actor,
-                connection_id=connection_id,
-                action="query_execute",
-                object_name=format_object_name("sql", payload.database),
-                details={"query_id": executed.query_id, "kind": executed.kind},
-                rows_affected=executed.row_count,
-                duration_ms=executed.duration_ms,
-            )
-            return QueryExecuteResponse(**asdict(executed))
-        except Exception as exc:
-            log_error(
-                user=actor,
-                connection_id=connection_id,
-                source="queries.execute",
-                message=str(exc),
-                error_code=getattr(exc, "code", None),
-                exc=exc,
-                context={"sql_preview": payload.sql[:200]},
-            )
-            raise
 
-    return await asyncio.to_thread(_run)
+@router.post(
+    "/api/connections/{connection_id}/script",
+    response_model=ScriptExecuteResponse,
+)
+async def api_execute_script(
+    connection_id: int,
+    payload: ScriptExecuteRequest,
+    request: Request,
+) -> ScriptExecuteResponse:
+    actor = resolve_request_user(request)
+    role = resolve_request_role(request)
+    pool_mgr = _get_pool_manager(request)
+    return await asyncio.to_thread(
+        _execute_script_sync, pool_mgr, connection_id, payload, actor, role
+    )
 
 
 @router.post("/api/queries/{query_id}/cancel", response_model=QueryCancelResponse)
@@ -102,68 +233,70 @@ async def api_list_active_queries(request: Request) -> list[ActiveQueryInfo]:
     return [ActiveQueryInfo(**item) for item in items]
 
 
-@router.post(
-    "/api/connections/{connection_id}/script",
-    response_model=ScriptExecuteResponse,
-)
-async def api_execute_script(
-    connection_id: int,
-    payload: ScriptExecuteRequest,
+@router.get("/api/queries/history", response_model=list[QueryHistoryItem])
+async def api_list_query_history(
+    connection_id: int | None = Query(default=None),
+    status: str | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> list[QueryHistoryItem]:
+    items = await asyncio.to_thread(
+        list_query_history,
+        connection_id=connection_id,
+        status=status,
+        limit=limit,
+    )
+    return [QueryHistoryItem(**item) for item in items]
+
+
+@router.post("/api/queries/history/{history_id}/rerun", response_model=QueryRerunResponse)
+async def api_rerun_query_history(
+    history_id: int,
     request: Request,
-) -> ScriptExecuteResponse:
+    payload: QueryRerunRequest | None = None,
+) -> QueryRerunResponse:
     actor = resolve_request_user(request)
     role = resolve_request_role(request)
     pool_mgr = _get_pool_manager(request)
+    opts = payload or QueryRerunRequest()
 
-    def _run() -> ScriptExecuteResponse:
-        try:
-            ensure_sql_allowed(role, payload.sql, allow_multiple=True)
-            config = get_connection_config(connection_id)
-            if payload.database:
-                config.database = payload.database
-            with measure_access(connection_id, "script_execute"):
-                executed = execute_script(
-                    pool_manager=pool_mgr,
-                    connection_id=connection_id,
-                    config=config,
-                    sql=payload.sql,
-                    limit=payload.limit,
-                    timeout_ms=payload.timeout_ms,
-                    query_id=payload.query_id,
-                    stop_on_error=payload.stop_on_error,
-                )
-            total_rows = sum(item.row_count for item in executed.results)
-            log_operation(
-                user=actor,
-                connection_id=connection_id,
-                action="script_execute",
-                object_name=format_object_name("script", payload.database),
-                details={
-                    "query_id": executed.query_id,
-                    "statements": executed.executed_statements,
-                },
-                rows_affected=total_rows,
-                duration_ms=executed.duration_ms,
+    def _run() -> QueryRerunResponse:
+        entry = get_query_history_entry(history_id)
+        conn_id = entry.get("connection_id")
+        if conn_id is None:
+            raise AppError(
+                code="connection_missing",
+                message="Подключение для этой записи истории уже удалено",
+                http_status=400,
             )
-            return ScriptExecuteResponse(
-                query_id=executed.query_id,
-                status=executed.status,  # type: ignore[arg-type]
-                results=[ScriptStatementResult(**asdict(item)) for item in executed.results],
-                total_statements=executed.total_statements,
-                executed_statements=executed.executed_statements,
-                duration_ms=executed.duration_ms,
-                warning=executed.warning,
+        sql_text = str(entry["sql_text"])
+        statements = split_script_statements(sql_text)
+        if len(statements) > 1:
+            res_script = _execute_script_sync(
+                pool_mgr,
+                int(conn_id),
+                ScriptExecuteRequest(
+                    sql=sql_text,
+                    limit=opts.limit,
+                    timeout_ms=opts.timeout_ms,
+                    confirm_no_where=opts.confirm_no_where,
+                ),
+                actor,
+                role,
             )
-        except Exception as exc:
-            log_error(
-                user=actor,
-                connection_id=connection_id,
-                source="queries.script",
-                message=str(exc),
-                error_code=getattr(exc, "code", None),
-                exc=exc,
-                context={"sql_preview": payload.sql[:200]},
-            )
-            raise
+            return QueryRerunResponse(mode="script", script=res_script)
+
+        res_query = _execute_query_sync(
+            pool_mgr,
+            int(conn_id),
+            QueryExecuteRequest(
+                sql=sql_text,
+                limit=opts.limit,
+                timeout_ms=opts.timeout_ms,
+                confirm_no_where=opts.confirm_no_where,
+            ),
+            actor,
+            role,
+        )
+        return QueryRerunResponse(mode="query", query=res_query)
 
     return await asyncio.to_thread(_run)

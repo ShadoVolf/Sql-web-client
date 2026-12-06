@@ -74,3 +74,27 @@ class ScriptExecuteResponse(BaseModel):
     executed_statements: int = 0
     duration_ms: int = 0
     warning: str | None = None
+
+
+class QueryHistoryItem(BaseModel):
+    id: int
+    ts: str
+    user: str | None = None
+    connection_id: int | None = None
+    connection_name: str | None = None
+    sql_text: str
+    duration_ms: int | None = None
+    row_count: int | None = None
+    status: Literal["ok", "error", "cancelled"]
+
+
+class QueryRerunRequest(BaseModel):
+    limit: int = Field(default=500, ge=1)
+    timeout_ms: int = Field(default=30000, ge=100)
+    confirm_no_where: bool = False
+
+
+class QueryRerunResponse(BaseModel):
+    mode: Literal["query", "script"]
+    query: QueryExecuteResponse | None = None
+    script: ScriptExecuteResponse | None = None
