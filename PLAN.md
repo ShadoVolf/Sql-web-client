@@ -133,7 +133,7 @@ Frontend (JavaScript):
 - [x] P1.1 Интерфейс ConnectionAdapter: connect, close, test_connection, list_databases, list_tables, list_columns, get_indexes, select, execute, execute_script, транзакции (begin, commit, rollback)
 - [x] P1.2 Адаптер SQLite (sqlite3)
 - [x] P1.3 Адаптер MySQL (PyMySQL)
-- [ ] P1.4 Адаптер MSSQL (pyodbc + Microsoft ODBC Driver 18)
+- [x] P1.4 Адаптер MSSQL (pyodbc + Microsoft ODBC Driver 18)
 - [ ] P1.5 Адаптер IBM Db2 (ibm_db)
 - [ ] P1.6 Пул соединений: лимиты на подключение, таймауты, pre_ping, авто-переподключение, контроль зависших запросов
 - [ ] P1.7 Метрики: время каждого обращения к БД пишется в access_metrics (операция, latency_ms)
