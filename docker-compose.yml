@@ -1,0 +1,59 @@
+# Sql-web-client: сервер + фронтенд + тестовый MySQL.
+# Запуск: docker compose up -d --build
+# Политика restart: unless-stopped для длительной круглосуточной работы.
+
+services:
+  server:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    environment:
+      APP_ENV: production
+      HOST: 0.0.0.0
+      PORT: "8000"
+      LOG_LEVEL: INFO
+      DATABASE_PATH: /srv/data/sqlweb.db
+      SECRET_KEY: ${SECRET_KEY:-change-me-jwt}
+      FERNET_KEY: ${FERNET_KEY:-change-me-fernet}
+    volumes:
+      - server-data:/srv/data
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      - server
+
+  # Тестовый MySQL для разработки и интеграционных тестов (Этапы 1 и 9).
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: root-secret
+      MYSQL_DATABASE: sqlweb_test
+      MYSQL_USER: sqlweb
+      MYSQL_PASSWORD: sqlweb-secret
+    command: --mysql-native-password=ON
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-proot-secret"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    # Раскомментируйте, чтобы доступ к MySQL был с хоста:
+    # ports:
+    #   - "3306:3306"
+
+volumes:
+  server-data:
+  mysql-data:
