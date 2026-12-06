@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from time import monotonic
 from typing import Any
 
 from app.core.errors import AppError
-from app.db.adapters.base import ConnectionAdapter, ExecuteResult, QueryExecutionError, QueryResult
+from app.db.adapters.base import (
+    AdapterError,
+    ConnectionAdapter,
+    ExecuteResult,
+    QueryExecutionError,
+    QueryResult,
+)
+from app.db.adapters.sqlite import _split_sql_statements
 from app.services.pool import ConnectionPoolManager
 from app.services.tables import json_safe
 
@@ -172,4 +179,156 @@ def execute_query(
         truncated=False,
         duration_ms=raw.duration_ms,
         message=raw.message or f"Затронуто строк: {raw.row_count}",
+    )
+
+
+_GO_LINE_RE = re.compile(r"^\s*GO(?:\s+\d+)?\s*;?\s*$", re.IGNORECASE)
+
+
+def split_script_statements(script: str) -> list[str]:
+    """Разбивает SQL-сценарий по разделителям GO (строка целиком) и ;."""
+    batches: list[list[str]] = [[]]
+    for line in script.splitlines():
+        if _GO_LINE_RE.match(line):
+            batches.append([])
+        else:
+            batches[-1].append(line)
+
+    statements: list[str] = []
+    for batch_lines in batches:
+        batch_text = "\n".join(batch_lines).strip()
+        if not batch_text:
+            continue
+        for stmt in _split_sql_statements(batch_text):
+            if strip_leading_sql_comments(stmt):
+                statements.append(stmt)
+    return statements
+
+
+@dataclass(slots=True)
+class ExecutedStatementItem:
+    statement_index: int
+    sql: str
+    status: str
+    kind: str
+    columns: list[str] = field(default_factory=list)
+    rows: list[list[Any]] = field(default_factory=list)
+    row_count: int = 0
+    truncated: bool = False
+    duration_ms: int = 0
+    message: str = ""
+    error: str | None = None
+
+
+@dataclass(slots=True)
+class ExecutedScript:
+    query_id: str
+    status: str
+    results: list[ExecutedStatementItem]
+    total_statements: int
+    executed_statements: int
+    duration_ms: int
+    warning: str | None = None
+
+
+def execute_script(
+    *,
+    pool_manager: ConnectionPoolManager,
+    connection_id: int,
+    config: Any,
+    sql: str,
+    limit: int = 500,
+    timeout_ms: int = 30000,
+    query_id: str | None = None,
+    stop_on_error: bool = True,
+) -> ExecutedScript:
+    """Выполняет сценарий из нескольких SQL-операторов."""
+    statements = split_script_statements(sql)
+    if not statements:
+        raise AppError(
+            code="empty_sql", message="Сценарий не содержит SQL-операторов", http_status=400
+        )
+
+    qid = (query_id or "").strip() or uuid.uuid4().hex
+    timeout_s = max(0.1, timeout_ms / 1000.0)
+    started = monotonic()
+    results: list[ExecutedStatementItem] = []
+    cancelled = False
+
+    with pool_manager.checkout(connection_id, config) as adapter:
+        with pool_manager.track_query(
+            qid,
+            connection_id,
+            adapter,
+            timeout_s=timeout_s,
+            sql_preview=statements[0],
+        ):
+            for idx, stmt in enumerate(statements, start=1):
+                if pool_manager.was_cancelled(qid):
+                    cancelled = True
+                    break
+                stmt_kind = "select" if is_row_returning_sql(stmt) else "execute"
+                try:
+                    stmt_kind, raw = _run_statement_on_adapter(
+                        adapter,
+                        stmt,
+                        limit=limit,
+                        timeout_ms=timeout_ms,
+                    )
+                    if stmt_kind == "select":
+                        assert isinstance(raw, QueryResult)
+                        results.append(
+                            ExecutedStatementItem(
+                                statement_index=idx,
+                                sql=stmt,
+                                status="ok",
+                                kind="select",
+                                columns=raw.columns,
+                                rows=[[json_safe(cell) for cell in row] for row in raw.rows],
+                                row_count=raw.row_count,
+                                truncated=raw.truncated,
+                                duration_ms=raw.duration_ms,
+                            )
+                        )
+                    else:
+                        assert isinstance(raw, ExecuteResult)
+                        results.append(
+                            ExecutedStatementItem(
+                                statement_index=idx,
+                                sql=stmt,
+                                status="ok",
+                                kind="execute",
+                                row_count=raw.row_count,
+                                duration_ms=raw.duration_ms,
+                                message=raw.message or f"Затронуто строк: {raw.row_count}",
+                            )
+                        )
+                except AdapterError as exc:
+                    if pool_manager.was_cancelled(qid):
+                        cancelled = True
+                        break
+                    if stop_on_error:
+                        raise AppError(
+                            code="script_execution_error",
+                            message=f"Ошибка в операторе #{idx}: {exc.message}",
+                            http_status=exc.http_status,
+                            details={"statement_index": idx, "sql": stmt},
+                        ) from exc
+                    results.append(
+                        ExecutedStatementItem(
+                            statement_index=idx,
+                            sql=stmt,
+                            status="error",
+                            kind=stmt_kind,
+                            error=exc.message,
+                        )
+                    )
+
+    return ExecutedScript(
+        query_id=qid,
+        status="cancelled" if cancelled else "ok",
+        results=results,
+        total_statements=len(statements),
+        executed_statements=len(results),
+        duration_ms=int((monotonic() - started) * 1000),
     )

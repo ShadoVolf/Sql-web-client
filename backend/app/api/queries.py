@@ -12,12 +12,15 @@ from app.models.queries import (
     QueryCancelResponse,
     QueryExecuteRequest,
     QueryExecuteResponse,
+    ScriptExecuteRequest,
+    ScriptExecuteResponse,
+    ScriptStatementResult,
 )
 from app.services.audit import format_object_name, log_error, log_operation, resolve_request_user
 from app.services.connections import get_connection_config
 from app.services.metrics import measure_access
 from app.services.pool import ConnectionPoolManager
-from app.services.queries import execute_query
+from app.services.queries import execute_query, execute_script
 
 router = APIRouter(tags=["queries"])
 
@@ -94,3 +97,68 @@ async def api_list_active_queries(request: Request) -> list[ActiveQueryInfo]:
     pool_mgr = _get_pool_manager(request)
     items = pool_mgr.list_active_queries()
     return [ActiveQueryInfo(**item) for item in items]
+
+
+@router.post(
+    "/api/connections/{connection_id}/script",
+    response_model=ScriptExecuteResponse,
+)
+async def api_execute_script(
+    connection_id: int,
+    payload: ScriptExecuteRequest,
+    request: Request,
+) -> ScriptExecuteResponse:
+    actor = resolve_request_user(request)
+    pool_mgr = _get_pool_manager(request)
+
+    def _run() -> ScriptExecuteResponse:
+        try:
+            config = get_connection_config(connection_id)
+            if payload.database:
+                config.database = payload.database
+            with measure_access(connection_id, "script_execute"):
+                executed = execute_script(
+                    pool_manager=pool_mgr,
+                    connection_id=connection_id,
+                    config=config,
+                    sql=payload.sql,
+                    limit=payload.limit,
+                    timeout_ms=payload.timeout_ms,
+                    query_id=payload.query_id,
+                    stop_on_error=payload.stop_on_error,
+                )
+            total_rows = sum(item.row_count for item in executed.results)
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="script_execute",
+                object_name=format_object_name("script", payload.database),
+                details={
+                    "query_id": executed.query_id,
+                    "statements": executed.executed_statements,
+                },
+                rows_affected=total_rows,
+                duration_ms=executed.duration_ms,
+            )
+            return ScriptExecuteResponse(
+                query_id=executed.query_id,
+                status=executed.status,  # type: ignore[arg-type]
+                results=[ScriptStatementResult(**asdict(item)) for item in executed.results],
+                total_statements=executed.total_statements,
+                executed_statements=executed.executed_statements,
+                duration_ms=executed.duration_ms,
+                warning=executed.warning,
+            )
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="queries.script",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"sql_preview": payload.sql[:200]},
+            )
+            raise
+
+    return await asyncio.to_thread(_run)

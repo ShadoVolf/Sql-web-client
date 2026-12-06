@@ -40,3 +40,37 @@ class ActiveQueryInfo(BaseModel):
     elapsed_ms: int
     timeout_ms: int
     sql_preview: str
+
+
+class ScriptExecuteRequest(BaseModel):
+    database: str | None = None
+    sql: str = Field(..., min_length=1)
+    limit: int = Field(default=500, ge=1)
+    timeout_ms: int = Field(default=30000, ge=100)
+    query_id: str | None = Field(default=None, max_length=64)
+    stop_on_error: bool = True
+    confirm_no_where: bool = False
+
+
+class ScriptStatementResult(BaseModel):
+    statement_index: int
+    sql: str
+    status: Literal["ok", "error"] = "ok"
+    kind: Literal["select", "execute"]
+    columns: list[str] = Field(default_factory=list)
+    rows: list[list[Any]] = Field(default_factory=list)
+    row_count: int = 0
+    truncated: bool = False
+    duration_ms: int = 0
+    message: str = ""
+    error: str | None = None
+
+
+class ScriptExecuteResponse(BaseModel):
+    query_id: str
+    status: Literal["ok", "cancelled"] = "ok"
+    results: list[ScriptStatementResult] = Field(default_factory=list)
+    total_statements: int = 0
+    executed_statements: int = 0
+    duration_ms: int = 0
+    warning: str | None = None
