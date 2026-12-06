@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import DataGrid from './DataGrid.jsx';
+import { exportQueryResult } from '../api/queries.js';
 
 function toGridModel(columns, rows) {
   const cols = columns || [];
@@ -69,7 +70,7 @@ function SingleResultView({ item }) {
 }
 
 // Панель результатов одиночного запроса и многооператорного сценария (P3.7).
-export default function QueryResults({ result }) {
+export default function QueryResults({ result, connectionId }) {
   const [activeTab, setActiveTab] = useState(0);
 
   useEffect(() => {
@@ -77,6 +78,43 @@ export default function QueryResults({ result }) {
   }, [result]);
 
   if (!result) return null;
+
+  function renderExportButtons(item, suffix = '') {
+    if (!item || item.kind !== 'select' || !item.columns?.length) return null;
+    const baseName = suffix ? `script_${suffix}` : 'query_result';
+    return (
+      <div className="d-flex gap-1 ms-auto">
+        <button
+          type="button"
+          className="btn btn-sm btn-outline-success py-0"
+          onClick={() =>
+            exportQueryResult('csv', {
+              columns: item.columns,
+              rows: item.rows,
+              filename: baseName,
+              connectionId,
+            })
+          }
+        >
+          CSV
+        </button>
+        <button
+          type="button"
+          className="btn btn-sm btn-outline-success py-0"
+          onClick={() =>
+            exportQueryResult('xlsx', {
+              columns: item.columns,
+              rows: item.rows,
+              filename: baseName,
+              connectionId,
+            })
+          }
+        >
+          XLSX
+        </button>
+      </div>
+    );
+  }
 
   if (result.mode === 'query') {
     const data = result.data;
@@ -92,6 +130,7 @@ export default function QueryResults({ result }) {
             <span className="badge bg-info text-dark">Достигнут лимит строк</span>
           )}
           {data.warning && <span className="text-warning fw-semibold">{data.warning}</span>}
+          {renderExportButtons(data)}
         </div>
         <SingleResultView item={data} />
       </div>
@@ -112,6 +151,7 @@ export default function QueryResults({ result }) {
           Операторов: {script.executed_statements} из {script.total_statements}
         </span>
         <span>Общее время: {script.duration_ms} мс</span>
+        {renderExportButtons(current, current ? `stmt_${current.statement_index}` : '')}
       </div>
 
       {items.length > 0 && (

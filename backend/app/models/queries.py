@@ -112,3 +112,11 @@ class QueryExplainResponse(BaseModel):
     rows: list[list[Any]]
     row_count: int
     duration_ms: int
+
+
+class QueryResultExportRequest(BaseModel):
+    format: Literal["csv", "xlsx"] = "csv"
+    columns: list[str] = Field(default_factory=list)
+    rows: list[list[Any]] = Field(default_factory=list)
+    filename: str = Field(default="query_result", max_length=120)
+    connection_id: int | None = None

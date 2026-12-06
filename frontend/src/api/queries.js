@@ -47,3 +47,30 @@ export async function explainQuery(connectionId, payload) {
   const response = await api.post('/connections/' + connectionId + '/explain', payload);
   return response.data;
 }
+
+export async function exportQueryResult(format, payload) {
+  const response = await api.post(
+    '/queries/export',
+    {
+      format,
+      columns: payload.columns || [],
+      rows: payload.rows || [],
+      filename: payload.filename || 'query_result',
+      connection_id: payload.connectionId ? Number(payload.connectionId) : null,
+    },
+    { responseType: 'blob' }
+  );
+  const mime =
+    format === 'xlsx'
+      ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+      : 'text/csv;charset=utf-8;';
+  const blob = new Blob([response.data], { type: mime });
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = (payload.filename || 'query_result') + '.' + format;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.URL.revokeObjectURL(url);
+}

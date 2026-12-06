@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import asdict
 from time import monotonic
 
 from fastapi import APIRouter, Query, Request
+from fastapi.responses import Response
 
 from app.core.errors import AppError
 from app.models.queries import (
@@ -19,6 +21,7 @@ from app.models.queries import (
     QueryHistoryItem,
     QueryRerunRequest,
     QueryRerunResponse,
+    QueryResultExportRequest,
     ScriptExecuteRequest,
     ScriptExecuteResponse,
     ScriptStatementResult,
@@ -26,6 +29,7 @@ from app.models.queries import (
 from app.services.audit import format_object_name, log_error, log_operation, resolve_request_user
 from app.services.connections import get_connection_config
 from app.services.explain import explain_query
+from app.services.export import export_rows_to_csv, export_rows_to_xlsx
 from app.services.metrics import measure_access
 from app.services.permissions import ensure_sql_allowed, resolve_request_role
 from app.services.pool import ConnectionPoolManager
@@ -354,3 +358,46 @@ async def api_explain_query(
             raise
 
     return await asyncio.to_thread(_run)
+
+
+@router.post("/api/queries/export")
+async def api_export_query_result(
+    payload: QueryResultExportRequest,
+    request: Request,
+) -> Response:
+    if not payload.columns:
+        raise AppError(
+            code="empty_export",
+            message="Нет колонок для экспорта результата",
+            http_status=400,
+        )
+    actor = resolve_request_user(request)
+    started = monotonic()
+
+    def _build() -> tuple[bytes, str, str]:
+        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", payload.filename).strip("_") or "query_result"
+        if payload.format == "xlsx":
+            data = export_rows_to_xlsx(payload.columns, payload.rows)
+            media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            ext = "xlsx"
+        else:
+            data = export_rows_to_csv(payload.columns, payload.rows)
+            media = "text/csv; charset=utf-8"
+            ext = "csv"
+        return data, media, f"{safe_name}.{ext}"
+
+    content, media_type, out_filename = await asyncio.to_thread(_build)
+    duration_ms = int((monotonic() - started) * 1000)
+    log_operation(
+        user=actor,
+        connection_id=payload.connection_id,
+        action=f"query_export_{payload.format}",
+        object_name=out_filename,
+        rows_affected=len(payload.rows),
+        duration_ms=duration_ms,
+    )
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{out_filename}"'},
+    )

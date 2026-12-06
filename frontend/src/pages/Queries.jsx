@@ -338,7 +338,7 @@ export default function Queries() {
         </div>
       )}
 
-      <QueryResults result={result} />
+      <QueryResults result={result} connectionId={connectionId} />
 
       <QueryHistoryPanel
         items={history}
