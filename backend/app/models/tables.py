@@ -92,3 +92,12 @@ class TableStructureResponse(BaseModel):
     primary_key: list[str] = Field(default_factory=list)
     indexes: list[IndexItemResponse] = Field(default_factory=list)
     ddl: str
+
+
+class TableExportRequest(BaseModel):
+    database: str | None = None
+    table: str = Field(..., min_length=1, max_length=256)
+    sort: list[SortSpec] = Field(default_factory=list)
+    filters: list[ColumnFilter] = Field(default_factory=list)
+    search: str = ""
+    max_rows: int = Field(default=50000, ge=1, le=200000)

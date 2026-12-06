@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from dataclasses import asdict
 from time import monotonic
 
 from fastapi import APIRouter, Query, Request
+from fastapi.responses import Response
 
 from app.models.connections import ColumnItemResponse, IndexItemResponse
 from app.models.tables import (
     SortSpec,
     TableChangeRequest,
     TableChangeResponse,
+    TableExportRequest,
     TableReadRequest,
     TableRowsResponse,
     TableStructureResponse,
@@ -21,7 +24,7 @@ from app.services.audit import format_object_name, log_error, log_operation, res
 from app.services.connections import get_connection_config
 from app.services.metrics import measure_access
 from app.services.pool import ConnectionPoolManager
-from app.services.tables import apply_changes, describe_table, read_table
+from app.services.tables import apply_changes, describe_table, export_table_csv, read_table
 
 router = APIRouter(prefix="/api/connections", tags=["tables"])
 
@@ -247,6 +250,63 @@ async def api_table_structure(
                 user=actor,
                 connection_id=connection_id,
                 source="tables.structure",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"object": object_name},
+            )
+            raise
+
+    return await asyncio.to_thread(_run)
+
+
+@router.post("/{connection_id}/export/csv")
+async def api_export_table_csv(
+    connection_id: int,
+    payload: TableExportRequest,
+    request: Request,
+) -> Response:
+    actor = resolve_request_user(request)
+    object_name = format_object_name(payload.table, payload.database)
+
+    def _run() -> Response:
+        pool_mgr = _get_pool_manager(request)
+        try:
+            config = get_connection_config(connection_id)
+            with measure_access(connection_id, "export_csv"):
+                with pool_mgr.checkout(connection_id, config) as db:
+                    exported = export_table_csv(
+                        db,
+                        kind=config.kind,
+                        table=payload.table,
+                        database=payload.database,
+                        sorts=payload.sort,
+                        filters=payload.filters,
+                        search=payload.search,
+                        max_rows=payload.max_rows,
+                    )
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="table_export_csv",
+                object_name=format_object_name(exported.table, exported.database),
+                details={"filters": len(payload.filters), "search": payload.search},
+                rows_affected=exported.row_count,
+                duration_ms=exported.duration_ms,
+            )
+            safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", exported.table).strip("_") or "export"
+            return Response(
+                content=exported.content,
+                media_type="text/csv; charset=utf-8",
+                headers={
+                    "Content-Disposition": f'attachment; filename="{safe_name}.csv"',
+                },
+            )
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="tables.export_csv",
                 message=str(exc),
                 error_code=getattr(exc, "code", None),
                 exc=exc,

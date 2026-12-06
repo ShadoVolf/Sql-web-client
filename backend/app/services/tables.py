@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from decimal import Decimal
@@ -555,4 +557,62 @@ def describe_table(
         primary_key=primary_key,
         indexes=indexes,
         ddl=ddl,
+    )
+
+
+@dataclass(slots=True)
+class CsvExportResult:
+    """Результат выгрузки текущей выборки таблицы в CSV."""
+
+    table: str
+    database: str | None
+    row_count: int
+    duration_ms: int
+    content: bytes
+
+
+def export_table_csv(
+    adapter: ConnectionAdapter,
+    *,
+    kind: str,
+    table: str,
+    database: str | None = None,
+    sorts: list[SortSpec] | None = None,
+    filters: list[ColumnFilter] | None = None,
+    search: str = "",
+    max_rows: int = 50000,
+) -> CsvExportResult:
+    """Формирует CSV (UTF-8 с BOM) для текущей выборки с учетом сортировки, фильтров и поиска."""
+    started = monotonic()
+    canonical_table, schema = resolve_table(adapter, table, database)
+    columns = _load_columns(adapter, canonical_table, database)
+    where_parts, where_params = _compile_where(kind, columns, filters or [], search)
+    order = _compile_sorts(columns, sorts or [])
+    qualified = qualify_table(kind, canonical_table, database=database, schema=schema)
+    select_stmt = build_select_sql(
+        kind,
+        qualified,
+        [column.name for column in columns],
+        where_parts,
+        where_params,
+        order,
+        limit=max_rows,
+        offset=0,
+    )
+    result = adapter.select(select_stmt.sql, select_stmt.params)
+    headers = result.columns or [column.name for column in columns]
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\r\n")
+    writer.writerow(headers)
+    for row in result.rows:
+        writer.writerow(["" if value is None else json_safe(value) for value in row])
+
+    duration_ms = int((monotonic() - started) * 1000)
+    return CsvExportResult(
+        table=canonical_table,
+        database=database,
+        row_count=len(result.rows),
+        duration_ms=max(duration_ms, result.duration_ms),
+        content=buffer.getvalue().encode("utf-8-sig"),
     )

@@ -24,6 +24,18 @@ from app.db.adapters.base import (
 )
 
 
+def _unicode_lower(value: Any) -> str | None:
+    if value is None:
+        return None
+    return str(value).lower()
+
+
+def _unicode_upper(value: Any) -> str | None:
+    if value is None:
+        return None
+    return str(value).upper()
+
+
 def _quote_ident(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
@@ -186,6 +198,8 @@ class SQLiteAdapter(ConnectionAdapter):
                     check_same_thread=False,
                 )
             conn.execute("PRAGMA foreign_keys = ON")
+            conn.create_function("LOWER", 1, _unicode_lower)
+            conn.create_function("UPPER", 1, _unicode_upper)
             self._conn = conn
             self._in_transaction = False
         except ConnectionFailedError:

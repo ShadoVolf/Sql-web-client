@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import DataGrid from '../components/DataGrid.jsx';
 import TableToolbar from '../components/TableToolbar.jsx';
-import { fetchRows, saveChanges } from '../api/tables.js';
+import { exportTableCsv, fetchRows, saveChanges } from '../api/tables.js';
 import { useTableSelection } from '../state/table-selection.jsx';
 
 // Грид данных таблицы (P2.6): виртуальная прокрутка, редактирование ячеек,
@@ -119,6 +119,7 @@ export default function Tables() {
   const [pagesLoaded, setPagesLoaded] = useState(0);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [search, setSearch] = useState('');
@@ -361,6 +362,26 @@ export default function Tables() {
     applyQuery({ search: '', sort: [], filters: [] });
   }, [applyQuery]);
 
+  const handleExportCsv = useCallback(async () => {
+    if (!selection) return;
+    setExporting(true);
+    setError(null);
+    try {
+      await exportTableCsv(selection.connectionId, {
+        database: selection.database,
+        table: selection.table,
+        sort,
+        filters,
+        search,
+      });
+      setNotice('Экспорт в CSV выполнен');
+    } catch (err) {
+      setError(err.message || 'Не удалось экспортировать данные в CSV');
+    } finally {
+      setExporting(false);
+    }
+  }, [selection, sort, filters, search]);
+
   const loadMore = useCallback(async () => {
     if (unsavedCount > 0) return;
     await loadPages(pagesLoaded + 1, { silent: true });
@@ -409,34 +430,46 @@ export default function Tables() {
           onReset={resetQuery}
         />
       )}
-      {editable && (
-        <div className="d-flex gap-2 mb-2">
-          <button type="button" className="btn btn-sm btn-outline-primary" onClick={addRow}>
-            Добавить строку
-          </button>
+      {columns.length > 0 && (
+        <div className="d-flex flex-wrap gap-2 mb-2">
+          {editable && (
+            <>
+              <button type="button" className="btn btn-sm btn-outline-primary" onClick={addRow}>
+                Добавить строку
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-danger"
+                onClick={deleteSelected}
+                disabled={selectedKeys.size === 0}
+              >
+                Удалить выбранные
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={save}
+                disabled={unsavedCount === 0 || saving}
+              >
+                {saving ? 'Сохранение...' : 'Сохранить'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary"
+                onClick={rollback}
+                disabled={unsavedCount === 0 || saving}
+              >
+                Откатить изменения
+              </button>
+            </>
+          )}
           <button
             type="button"
-            className="btn btn-sm btn-outline-danger"
-            onClick={deleteSelected}
-            disabled={selectedKeys.size === 0}
+            className="btn btn-sm btn-outline-success ms-auto"
+            onClick={handleExportCsv}
+            disabled={loading || exporting}
           >
-            Удалить выбранные
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-primary"
-            onClick={save}
-            disabled={unsavedCount === 0 || saving}
-          >
-            {saving ? 'Сохранение...' : 'Сохранить'}
-          </button>
-          <button
-            type="button"
-            className="btn btn-sm btn-outline-secondary"
-            onClick={rollback}
-            disabled={unsavedCount === 0 || saving}
-          >
-            Откатить изменения
+            {exporting ? 'Экспорт...' : 'Экспорт в CSV'}
           </button>
         </div>
       )}

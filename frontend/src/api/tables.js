@@ -37,3 +37,26 @@ export async function fetchTableStructure(connectionId, params) {
   });
   return response.data;
 }
+
+export async function exportTableCsv(connectionId, params) {
+  const response = await api.post(
+    '/connections/' + connectionId + '/export/csv',
+    {
+      database: params.database || null,
+      table: params.table,
+      sort: params.sort || [],
+      filters: params.filters || [],
+      search: params.search || '',
+    },
+    { responseType: 'blob' }
+  );
+  const blob = new Blob([response.data], { type: 'text/csv;charset=utf-8;' });
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = (params.table || 'export') + '.csv';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.URL.revokeObjectURL(url);
+}
