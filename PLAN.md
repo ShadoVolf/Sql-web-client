@@ -124,7 +124,7 @@ Frontend (JavaScript):
 - [x] P0.6 docker-compose: сервер, фронтенд, тестовый MySQL
 - [x] P0.7 docs/schema.sql: DDL служебных таблиц, автоинициализация при первом старте
 - [x] P0.8 CI GitHub Actions: ruff, black --check, pytest на каждый push
-- [ ] P0.9 Эндпоинт /api/health: версия, состояние, время работы
+- [x] P0.9 Эндпоинт /api/health: версия, состояние, время работы
 
 Критерии готовности: docker-compose поднимает сервер и страницу-заглушку, /api/health отвечает, CI зеленый.
 

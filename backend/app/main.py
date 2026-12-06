@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from app.core.config import get_settings
 from app.core.errors import install_error_handlers
 from app.core.logging import setup_logging
+from app.api.health import router as health_router
 from app.db.init_db import init_db
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     install_error_handlers(app)
+    app.include_router(health_router)
 
     @app.get("/", tags=["service"])
     async def root() -> dict:
