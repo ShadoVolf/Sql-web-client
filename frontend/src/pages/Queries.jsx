@@ -1,14 +1,22 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import SqlEditor, { SQL_TEMPLATES } from '../components/SqlEditor.jsx';
-import DataGrid from '../components/DataGrid.jsx';
+import QueryResults from '../components/QueryResults.jsx';
 import {
+  cancelQuery,
   executeQuery,
   executeScript,
   fetchConnectionTree,
   fetchConnections,
 } from '../api/queries.js';
 
-// Страница SQL-запросов и сценариев (P3.6+).
+function createQueryId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID().replace(/-/g, '');
+  }
+  return 'q_' + Date.now() + '_' + Math.random().toString(16).slice(2);
+}
+
+// Страница SQL-запросов и сценариев (P3.6, P3.7).
 export default function Queries() {
   const [connections, setConnections] = useState([]);
   const [connectionId, setConnectionId] = useState('');
@@ -20,6 +28,7 @@ export default function Queries() {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState(null);
   const [result, setResult] = useState(null);
+  const activeQueryIdRef = useRef(null);
 
   useEffect(() => {
     fetchConnections()
@@ -29,7 +38,7 @@ export default function Queries() {
           setConnectionId(String(items[0].id));
         }
       })
-      .catch((err) => setError(err.message || 'Не удалось загрузить подключения'));
+      .catch((err) => setError({ message: err.message || 'Не удалось загрузить подключения' }));
   }, []);
 
   const selectedConn = useMemo(
@@ -73,6 +82,8 @@ export default function Queries() {
   const runSql = useCallback(
     async (mode = 'query') => {
       if (!connectionId || !sqlText.trim()) return;
+      const queryId = createQueryId();
+      activeQueryIdRef.current = queryId;
       setRunning(true);
       setError(null);
       try {
@@ -81,6 +92,7 @@ export default function Queries() {
           sql: sqlText,
           limit: Number(limit) || 500,
           timeout_ms: Number(timeoutMs) || 30000,
+          query_id: queryId,
         };
         if (mode === 'script') {
           const data = await executeScript(connectionId, payload);
@@ -90,27 +102,27 @@ export default function Queries() {
           setResult({ mode: 'query', data });
         }
       } catch (err) {
-        setError(err.message || 'Ошибка выполнения SQL');
+        setError({
+          message: err.message || 'Ошибка выполнения SQL',
+          statementIndex: err.details?.statement_index || null,
+          sql: err.details?.sql || null,
+        });
       } finally {
+        activeQueryIdRef.current = null;
         setRunning(false);
       }
     },
     [connectionId, database, sqlText, limit, timeoutMs]
   );
 
-  const singleGrid = useMemo(() => {
-    if (!result || result.mode !== 'query' || result.data.kind !== 'select') return null;
-    const cols = result.data.columns || [];
-    const columnDefs = cols.map((name) => ({ field: name, headerName: name, editable: false }));
-    const rowData = (result.data.rows || []).map((row, idx) => {
-      const obj = { __idx: idx };
-      cols.forEach((col, i) => {
-        obj[col] = row[i];
-      });
-      return obj;
-    });
-    return { columnDefs, rowData };
-  }, [result]);
+  const handleCancel = useCallback(async () => {
+    if (!activeQueryIdRef.current) return;
+    try {
+      await cancelQuery(activeQueryIdRef.current);
+    } catch {
+      // Игнорируем ошибку отмены, если запрос уже завершился
+    }
+  }, []);
 
   return (
     <div className="d-flex flex-column gap-3">
@@ -188,6 +200,11 @@ export default function Queries() {
         >
           Выполнить сценарий
         </button>
+        {running && (
+          <button type="button" className="btn btn-sm btn-danger" onClick={handleCancel}>
+            Отменить
+          </button>
+        )}
         <div className="input-group input-group-sm" style={{ width: 160 }}>
           <span className="input-group-text">Лимит</span>
           <input
@@ -211,18 +228,21 @@ export default function Queries() {
         </div>
       </div>
 
-      {error && <div className="alert alert-danger py-2 mb-0">{error}</div>}
-
-      {singleGrid && (
-        <div style={{ height: 340 }}>
-          <DataGrid
-            columnDefs={singleGrid.columnDefs}
-            rowData={singleGrid.rowData}
-            getRowId={(params) => String(params.data.__idx)}
-            readOnly={true}
-          />
+      {error && (
+        <div className="alert alert-danger py-2 mb-0">
+          {error.statementIndex && (
+            <div className="fw-semibold">Ошибка на операторе #{error.statementIndex}</div>
+          )}
+          <div>{error.message}</div>
+          {error.sql && (
+            <pre className="small bg-white text-dark border rounded p-2 mt-2 mb-0">
+              {error.sql}
+            </pre>
+          )}
         </div>
       )}
+
+      <QueryResults result={result} />
     </div>
   );
 }
