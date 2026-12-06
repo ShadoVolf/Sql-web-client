@@ -12,6 +12,8 @@ from app.core.config import get_settings
 from app.core.errors import install_error_handlers
 from app.core.logging import setup_logging
 from app.db.init_db import init_db
+from app.services.monitor import StatusMonitor
+from app.services.pool import ConnectionPoolManager, PoolSettings
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +24,22 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     app.state.started_at = monotonic()
     init_db()  # автоинициализация служебной БД при первом старте (P0.7)
+
+    pool_manager = ConnectionPoolManager(
+        PoolSettings(
+            max_size=settings.pool_max_size,
+            acquire_timeout=settings.pool_acquire_timeout,
+            idle_timeout=settings.pool_idle_timeout,
+            query_timeout=settings.pool_query_timeout,
+        )
+    )
+    app.state.pool_manager = pool_manager
+
+    monitor = StatusMonitor(interval_seconds=settings.monitor_interval_seconds)
+    app.state.status_monitor = monitor
+    if settings.monitor_enabled:
+        monitor.start()
+
     logger.info(
         "Старт %s v%s (env=%s, port=%s)",
         settings.app_name,
@@ -29,8 +47,12 @@ async def lifespan(app: FastAPI):
         settings.app_env,
         settings.port,
     )
-    yield
-    logger.info("Остановка %s", settings.app_name)
+    try:
+        yield
+    finally:
+        await monitor.stop()
+        pool_manager.close_all()
+        logger.info("Остановка %s", settings.app_name)
 
 
 def create_app() -> FastAPI:

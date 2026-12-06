@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     pool_idle_timeout: float = 300.0
     pool_query_timeout: float = 30.0
 
+    # Фоновый мониторинг статусов подключений (P1.8)
+    monitor_enabled: bool = True
+    monitor_interval_seconds: int = 30
+
     # Плановая перезагрузка воркеров gunicorn (P0.4)
     workers: int = 2
     max_requests: int = 10000
