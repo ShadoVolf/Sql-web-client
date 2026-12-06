@@ -1,5 +1,6 @@
 """Адаптеры подключений к СУБД."""
 
+from app.db.adapters import db2 as _db2  # noqa: F401
 from app.db.adapters import mssql as _mssql  # noqa: F401
 from app.db.adapters import mysql as _mysql  # noqa: F401
 from app.db.adapters import sqlite as _sqlite  # noqa: F401
