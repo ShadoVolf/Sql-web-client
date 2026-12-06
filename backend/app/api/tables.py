@@ -1,9 +1,10 @@
-"""REST API чтения таблиц: пагинация, сортировка, фильтры, поиск (P2.1)."""
+"""REST API чтения, изменения и структуры таблиц с журналированием (P2.1-P2.4, P2.8)."""
 
 from __future__ import annotations
 
 import asyncio
 from dataclasses import asdict
+from time import monotonic
 
 from fastapi import APIRouter, Query, Request
 
@@ -16,6 +17,7 @@ from app.models.tables import (
     TableRowsResponse,
     TableStructureResponse,
 )
+from app.services.audit import format_object_name, log_error, log_operation, resolve_request_user
 from app.services.connections import get_connection_config
 from app.services.metrics import measure_access
 from app.services.pool import ConnectionPoolManager
@@ -46,25 +48,57 @@ def _to_response(page: object) -> TableRowsResponse:
     )
 
 
-def _read(request: Request, connection_id: int, payload: TableReadRequest) -> TableRowsResponse:
+def _read(
+    request: Request,
+    connection_id: int,
+    payload: TableReadRequest,
+    actor: str,
+) -> TableRowsResponse:
     pool_mgr = _get_pool_manager(request)
+    object_name = format_object_name(payload.table, payload.database)
 
     def _run() -> TableRowsResponse:
-        config = get_connection_config(connection_id)
-        with measure_access(connection_id, "read_table"):
-            with pool_mgr.checkout(connection_id, config) as db:
-                page = read_table(
-                    db,
-                    kind=config.kind,
-                    table=payload.table,
-                    database=payload.database,
-                    page=payload.page,
-                    page_size=payload.page_size,
-                    sorts=payload.sort,
-                    filters=payload.filters,
-                    search=payload.search,
-                )
-        return _to_response(page)
+        try:
+            config = get_connection_config(connection_id)
+            with measure_access(connection_id, "read_table"):
+                with pool_mgr.checkout(connection_id, config) as db:
+                    page = read_table(
+                        db,
+                        kind=config.kind,
+                        table=payload.table,
+                        database=payload.database,
+                        page=payload.page,
+                        page_size=payload.page_size,
+                        sorts=payload.sort,
+                        filters=payload.filters,
+                        search=payload.search,
+                    )
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="table_read",
+                object_name=format_object_name(page.table, page.database),
+                details={
+                    "page": page.page,
+                    "page_size": page.page_size,
+                    "filters": len(payload.filters),
+                    "search": payload.search,
+                },
+                rows_affected=len(page.rows),
+                duration_ms=page.duration_ms,
+            )
+            return _to_response(page)
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="tables.read",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"object": object_name, "page": payload.page},
+            )
+            raise
 
     return _run()
 
@@ -75,7 +109,8 @@ async def api_read_rows(
     payload: TableReadRequest,
     request: Request,
 ) -> TableRowsResponse:
-    return await asyncio.to_thread(_read, request, connection_id, payload)
+    actor = resolve_request_user(request)
+    return await asyncio.to_thread(_read, request, connection_id, payload, actor)
 
 
 @router.get("/{connection_id}/rows", response_model=TableRowsResponse)
@@ -102,7 +137,8 @@ async def api_read_rows_get(
         filters=[],
         search=search,
     )
-    return await asyncio.to_thread(_read, request, connection_id, payload)
+    actor = resolve_request_user(request)
+    return await asyncio.to_thread(_read, request, connection_id, payload, actor)
 
 
 @router.post("/{connection_id}/changes", response_model=TableChangeResponse)
@@ -111,27 +147,56 @@ async def api_apply_changes(
     payload: TableChangeRequest,
     request: Request,
 ) -> TableChangeResponse:
+    actor = resolve_request_user(request)
+    object_name = format_object_name(payload.table, payload.database)
+
     def _run() -> TableChangeResponse:
         pool_mgr = _get_pool_manager(request)
-        config = get_connection_config(connection_id)
-        with measure_access(connection_id, "change_table"):
-            with pool_mgr.checkout(connection_id, config) as db:
-                result = apply_changes(
-                    db,
-                    kind=config.kind,
-                    table=payload.table,
-                    database=payload.database,
-                    updates=payload.updates,
-                    inserts=payload.inserts,
-                    deletes=payload.deletes,
-                )
-        return TableChangeResponse(
-            table=result.table,
-            updated=result.updated,
-            inserted=result.inserted,
-            deleted=result.deleted,
-            duration_ms=result.duration_ms,
-        )
+        try:
+            config = get_connection_config(connection_id)
+            with measure_access(connection_id, "change_table"):
+                with pool_mgr.checkout(connection_id, config) as db:
+                    result = apply_changes(
+                        db,
+                        kind=config.kind,
+                        table=payload.table,
+                        database=payload.database,
+                        updates=payload.updates,
+                        inserts=payload.inserts,
+                        deletes=payload.deletes,
+                    )
+            total_affected = result.updated + result.inserted + result.deleted
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="table_write",
+                object_name=format_object_name(result.table, payload.database),
+                details={
+                    "updated": result.updated,
+                    "inserted": result.inserted,
+                    "deleted": result.deleted,
+                },
+                rows_affected=total_affected,
+                duration_ms=result.duration_ms,
+            )
+            return TableChangeResponse(
+                table=result.table,
+                updated=result.updated,
+                inserted=result.inserted,
+                deleted=result.deleted,
+                duration_ms=result.duration_ms,
+            )
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="tables.changes",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"object": object_name},
+            )
+            raise
 
     return await asyncio.to_thread(_run)
 
@@ -143,25 +208,50 @@ async def api_table_structure(
     table: str = Query(..., min_length=1),
     database: str | None = Query(default=None),
 ) -> TableStructureResponse:
+    actor = resolve_request_user(request)
+    object_name = format_object_name(table, database)
+
     def _run() -> TableStructureResponse:
         pool_mgr = _get_pool_manager(request)
-        config = get_connection_config(connection_id)
-        with measure_access(connection_id, "table_structure"):
-            with pool_mgr.checkout(connection_id, config) as db:
-                info = describe_table(
-                    db,
-                    kind=config.kind,
-                    table=table,
-                    database=database,
-                )
-        return TableStructureResponse(
-            table=info.table,
-            database=info.database,
-            schema_name=info.schema,
-            columns=[ColumnItemResponse(**asdict(column)) for column in info.columns],
-            primary_key=list(info.primary_key),
-            indexes=[IndexItemResponse(**asdict(index)) for index in info.indexes],
-            ddl=info.ddl,
-        )
+        started = monotonic()
+        try:
+            config = get_connection_config(connection_id)
+            with measure_access(connection_id, "table_structure"):
+                with pool_mgr.checkout(connection_id, config) as db:
+                    info = describe_table(
+                        db,
+                        kind=config.kind,
+                        table=table,
+                        database=database,
+                    )
+            duration_ms = int((monotonic() - started) * 1000)
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="table_structure",
+                object_name=format_object_name(info.table, info.database),
+                rows_affected=len(info.columns),
+                duration_ms=duration_ms,
+            )
+            return TableStructureResponse(
+                table=info.table,
+                database=info.database,
+                schema_name=info.schema,
+                columns=[ColumnItemResponse(**asdict(column)) for column in info.columns],
+                primary_key=list(info.primary_key),
+                indexes=[IndexItemResponse(**asdict(index)) for index in info.indexes],
+                ddl=info.ddl,
+            )
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="tables.structure",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"object": object_name},
+            )
+            raise
 
     return await asyncio.to_thread(_run)
