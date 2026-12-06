@@ -9,6 +9,7 @@ from fastapi import FastAPI
 from app.core.config import get_settings
 from app.core.errors import install_error_handlers
 from app.core.logging import setup_logging
+from app.db.init_db import init_db
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +19,7 @@ async def lifespan(app: FastAPI):
     """Старт и остановка приложения."""
     settings = get_settings()
     app.state.started_at = monotonic()
+    init_db()  # автоинициализация служебной БД при первом старте (P0.7)
     logger.info(
         "Старт %s v%s (env=%s, port=%s)",
         settings.app_name,

@@ -26,6 +26,8 @@ class Settings(BaseSettings):
 
     # Служебная БД SQLite (пользователи, подключения, задания, журналы)
     database_path: Path = BASE_DIR / "data" / "sqlweb.db"
+    # DDL служебных таблиц (P0.7)
+    schema_path: Path = BASE_DIR.parent / "docs" / "schema.sql"
 
     # Ключи безопасности (заполняются до релиза; разные по назначению)
     secret_key: str = "change-me-jwt"
