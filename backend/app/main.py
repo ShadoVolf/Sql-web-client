@@ -7,6 +7,7 @@ from time import monotonic
 from fastapi import FastAPI
 
 from app.api.connections import router as connections_router
+from app.api.files import router as files_router
 from app.api.health import router as health_router
 from app.api.queries import router as queries_router
 from app.api.tables import router as tables_router
@@ -71,6 +72,7 @@ def create_app() -> FastAPI:
     app.include_router(health_router)
     app.include_router(queries_router)
     app.include_router(connections_router)
+    app.include_router(files_router)
     app.include_router(tables_router)
     app.include_router(ws_router)
 

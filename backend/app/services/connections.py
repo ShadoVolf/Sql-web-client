@@ -11,6 +11,7 @@ from typing import Any
 from app.core.errors import AppError
 from app.core.security import decrypt_secret, encrypt_secret
 from app.db.adapters.base import ConnectionConfig
+from app.db.adapters.dbf_adapter import normalize_dbf_encoding
 from app.db.service_db import service_db_session
 
 ALLOWED_KINDS = ("mysql", "mssql", "sqlite", "db2", "mdb", "dbf")
@@ -74,6 +75,13 @@ def build_connection_config(
     database = str(extra.pop("database", "") or "")
     username = str(extra.pop("username", "") or "")
     file_path = str(extra.pop("file_path", "") or "")
+    if normalized_kind == "dbf":
+        folder = str(extra.get("folder_path") or file_path or "").strip()
+        if folder:
+            extra["folder_path"] = folder
+            if not file_path:
+                file_path = folder
+        extra["encoding"] = normalize_dbf_encoding(str(extra.get("encoding") or "cp866"))
     connect_timeout = float(extra.pop("connect_timeout", 10.0))
     query_timeout = float(extra.pop("query_timeout", 30.0))
     return ConnectionConfig(
@@ -107,8 +115,23 @@ def create_connection(
             message="Имя подключения не может быть пустым",
             http_status=400,
         )
+    normalized_params = dict(params or {})
+    if normalized_kind == "dbf":
+        folder = str(
+            normalized_params.get("folder_path") or normalized_params.get("file_path") or ""
+        ).strip()
+        if not folder:
+            raise AppError(
+                code="invalid_dbf_folder",
+                message="Для подключения DBF нужно указать папку с файлами .dbf",
+                http_status=400,
+            )
+        normalized_params["folder_path"] = folder
+        normalized_params["encoding"] = normalize_dbf_encoding(
+            str(normalized_params.get("encoding") or "cp866")
+        )
     encrypted = encrypt_secret(password) if password else None
-    params_json = json.dumps(params or {}, ensure_ascii=False)
+    params_json = json.dumps(normalized_params, ensure_ascii=False)
     try:
         with service_db_session(db_path) as conn:
             cur = conn.execute(

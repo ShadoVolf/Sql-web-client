@@ -7,6 +7,7 @@ const sections = [
   { to: '/', label: 'Дашборд', end: true },
   { to: '/tables', label: 'Таблицы' },
   { to: '/queries', label: 'SQL-запросы' },
+  { to: '/files', label: 'Файлы (.dbf / .mdb)' },
   { to: '/jobs', label: 'Задания' },
   { to: '/sync', label: 'Синхронизации' },
   { to: '/logs', label: 'Журналы' },
