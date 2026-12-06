@@ -19,6 +19,7 @@ from app.models.queries import (
 from app.services.audit import format_object_name, log_error, log_operation, resolve_request_user
 from app.services.connections import get_connection_config
 from app.services.metrics import measure_access
+from app.services.permissions import ensure_sql_allowed, resolve_request_role
 from app.services.pool import ConnectionPoolManager
 from app.services.queries import execute_query, execute_script
 
@@ -43,10 +44,12 @@ async def api_execute_query(
     request: Request,
 ) -> QueryExecuteResponse:
     actor = resolve_request_user(request)
+    role = resolve_request_role(request)
     pool_mgr = _get_pool_manager(request)
 
     def _run() -> QueryExecuteResponse:
         try:
+            ensure_sql_allowed(role, payload.sql, allow_multiple=False)
             config = get_connection_config(connection_id)
             if payload.database:
                 config.database = payload.database
@@ -109,10 +112,12 @@ async def api_execute_script(
     request: Request,
 ) -> ScriptExecuteResponse:
     actor = resolve_request_user(request)
+    role = resolve_request_role(request)
     pool_mgr = _get_pool_manager(request)
 
     def _run() -> ScriptExecuteResponse:
         try:
+            ensure_sql_allowed(role, payload.sql, allow_multiple=True)
             config = get_connection_config(connection_id)
             if payload.database:
                 config.database = payload.database
