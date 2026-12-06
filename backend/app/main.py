@@ -6,10 +6,10 @@ from time import monotonic
 
 from fastapi import FastAPI
 
+from app.api.health import router as health_router
 from app.core.config import get_settings
 from app.core.errors import install_error_handlers
 from app.core.logging import setup_logging
-from app.api.health import router as health_router
 from app.db.init_db import init_db
 
 logger = logging.getLogger(__name__)
