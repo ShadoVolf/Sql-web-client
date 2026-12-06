@@ -6,6 +6,7 @@ import {
   cancelQuery,
   executeQuery,
   executeScript,
+  explainQuery,
   fetchConnectionTree,
   fetchConnections,
   fetchQueryHistory,
@@ -172,6 +173,36 @@ export default function Queries() {
     [connectionId, limit, timeoutMs, loadHistory]
   );
 
+  const handleExplain = useCallback(async () => {
+    if (!connectionId || !sqlText.trim()) return;
+    setRunning(true);
+    setError(null);
+    try {
+      const data = await explainQuery(connectionId, {
+        database: database || null,
+        sql: sqlText,
+        timeout_ms: Number(timeoutMs) || 30000,
+      });
+      setResult({
+        mode: 'query',
+        data: {
+          query_id: 'explain',
+          status: 'ok',
+          kind: 'select',
+          columns: data.columns,
+          rows: data.rows,
+          row_count: data.row_count,
+          truncated: false,
+          duration_ms: data.duration_ms,
+        },
+      });
+    } catch (err) {
+      setError({ message: err.message || 'Не удалось построить план запроса (EXPLAIN)' });
+    } finally {
+      setRunning(false);
+    }
+  }, [connectionId, database, sqlText, timeoutMs]);
+
   const handleCancel = useCallback(async () => {
     if (!activeQueryIdRef.current) return;
     try {
@@ -256,6 +287,14 @@ export default function Queries() {
           disabled={!connectionId || running}
         >
           Выполнить сценарий
+        </button>
+        <button
+          type="button"
+          className="btn btn-sm btn-outline-secondary"
+          onClick={handleExplain}
+          disabled={!connectionId || running}
+        >
+          План (EXPLAIN)
         </button>
         {running && (
           <button type="button" className="btn btn-sm btn-danger" onClick={handleCancel}>

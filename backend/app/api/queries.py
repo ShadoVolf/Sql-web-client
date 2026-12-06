@@ -14,6 +14,8 @@ from app.models.queries import (
     QueryCancelResponse,
     QueryExecuteRequest,
     QueryExecuteResponse,
+    QueryExplainRequest,
+    QueryExplainResponse,
     QueryHistoryItem,
     QueryRerunRequest,
     QueryRerunResponse,
@@ -23,6 +25,7 @@ from app.models.queries import (
 )
 from app.services.audit import format_object_name, log_error, log_operation, resolve_request_user
 from app.services.connections import get_connection_config
+from app.services.explain import explain_query
 from app.services.metrics import measure_access
 from app.services.permissions import ensure_sql_allowed, resolve_request_role
 from app.services.pool import ConnectionPoolManager
@@ -298,5 +301,56 @@ async def api_rerun_query_history(
             role,
         )
         return QueryRerunResponse(mode="query", query=res_query)
+
+    return await asyncio.to_thread(_run)
+
+
+@router.post(
+    "/api/connections/{connection_id}/explain",
+    response_model=QueryExplainResponse,
+)
+async def api_explain_query(
+    connection_id: int,
+    payload: QueryExplainRequest,
+    request: Request,
+) -> QueryExplainResponse:
+    actor = resolve_request_user(request)
+    role = resolve_request_role(request)
+    pool_mgr = _get_pool_manager(request)
+
+    def _run() -> QueryExplainResponse:
+        try:
+            ensure_sql_allowed(role, payload.sql, allow_multiple=False)
+            config = get_connection_config(connection_id)
+            if payload.database:
+                config.database = payload.database
+            with measure_access(connection_id, "query_explain"):
+                with pool_mgr.checkout(connection_id, config) as db:
+                    res = explain_query(
+                        db,
+                        kind=config.kind,
+                        sql=payload.sql,
+                        timeout_ms=payload.timeout_ms,
+                    )
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="query_explain",
+                object_name=format_object_name("explain", payload.database),
+                rows_affected=res.row_count,
+                duration_ms=res.duration_ms,
+            )
+            return QueryExplainResponse(**asdict(res))
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="queries.explain",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"sql_preview": payload.sql[:200]},
+            )
+            raise
 
     return await asyncio.to_thread(_run)

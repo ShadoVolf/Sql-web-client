@@ -98,3 +98,17 @@ class QueryRerunResponse(BaseModel):
     mode: Literal["query", "script"]
     query: QueryExecuteResponse | None = None
     script: ScriptExecuteResponse | None = None
+
+
+class QueryExplainRequest(BaseModel):
+    database: str | None = None
+    sql: str = Field(..., min_length=1)
+    timeout_ms: int = Field(default=30000, ge=100)
+
+
+class QueryExplainResponse(BaseModel):
+    dialect: str
+    columns: list[str]
+    rows: list[list[Any]]
+    row_count: int
+    duration_ms: int

@@ -42,3 +42,8 @@ export async function rerunQueryHistory(historyId, payload = {}) {
   const response = await api.post('/queries/history/' + historyId + '/rerun', payload);
   return response.data;
 }
+
+export async function explainQuery(connectionId, payload) {
+  const response = await api.post('/connections/' + connectionId + '/explain', payload);
+  return response.data;
+}
