@@ -9,12 +9,15 @@ from time import monotonic
 from typing import Any
 
 from app.core.errors import AppError
-from app.db.adapters.base import ColumnInfo, ConnectionAdapter
-from app.models.tables import ColumnFilter, SortSpec
+from app.db.adapters.base import ColumnInfo, ConnectionAdapter, ReadOnlyViolationError
+from app.models.tables import ColumnFilter, RowDelete, RowInsert, RowUpdate, SortSpec
 from app.services.sql_dialect import (
     build_count_sql,
+    build_delete_sql,
     build_filter_clause,
+    build_insert_sql,
     build_select_sql,
+    build_update_sql,
     escape_like,
     like_escape_clause,
     placeholder,
@@ -227,4 +230,162 @@ def read_table(
         page=page,
         page_size=page_size,
         duration_ms=max(duration_ms, page_result.duration_ms),
+    )
+
+
+@dataclass(slots=True)
+class ChangeBatchResult:
+    """Итог пакетного изменения таблицы в одной транзакции."""
+
+    table: str
+    updated: int
+    inserted: int
+    deleted: int
+    duration_ms: int
+
+
+def _key_clause(
+    kind: str,
+    columns: list[ColumnInfo],
+    key: dict[str, Any],
+    primary_key: list[str],
+) -> tuple[str, list[Any]]:
+    if not key:
+        raise AppError(
+            code="invalid_key",
+            message="Не указан ключ строки",
+            http_status=400,
+        )
+    canonical: dict[str, Any] = {}
+    for name, value in key.items():
+        column = _canonical_column(columns, name)
+        canonical[column.name] = value
+    if primary_key:
+        missing = [name for name in primary_key if name not in canonical]
+        if missing:
+            joined = ", ".join(missing)
+            raise AppError(
+                code="invalid_key",
+                message=f"Для изменения строки нужны колонки первичного ключа: {joined}",
+                http_status=400,
+            )
+    parts: list[str] = []
+    params: list[Any] = []
+    ph = placeholder(kind)
+    for name, value in canonical.items():
+        quoted = quote_ident(kind, name)
+        if value is None:
+            parts.append(f"{quoted} IS NULL")
+        else:
+            parts.append(f"{quoted} = {ph}")
+            params.append(value)
+    return " AND ".join(parts), params
+
+
+def _count_where(
+    adapter: ConnectionAdapter, qualified: str, where_sql: str, params: list[Any]
+) -> int:
+    result = adapter.select(f"SELECT COUNT(*) FROM {qualified} WHERE {where_sql}", params)
+    if not result.rows:
+        return 0
+    return int(result.rows[0][0])
+
+
+def apply_changes(
+    adapter: ConnectionAdapter,
+    *,
+    kind: str,
+    table: str,
+    database: str | None = None,
+    updates: list[RowUpdate] | None = None,
+    inserts: list[RowInsert] | None = None,
+    deletes: list[RowDelete] | None = None,
+) -> ChangeBatchResult:
+    """Применяет удаления, обновления и вставки одним коммитом. Ошибка откатывает пакет."""
+    if adapter.config.read_only:
+        raise ReadOnlyViolationError()
+
+    started = monotonic()
+    canonical_table, schema = resolve_table(adapter, table, database)
+    columns = _load_columns(adapter, canonical_table, database)
+    primary_key = [column.name for column in columns if column.primary_key]
+    qualified = qualify_table(kind, canonical_table, database=database, schema=schema)
+    update_items = list(updates or [])
+    insert_items = list(inserts or [])
+    delete_items = list(deletes or [])
+
+    if not update_items and not insert_items and not delete_items:
+        return ChangeBatchResult(
+            table=canonical_table,
+            updated=0,
+            inserted=0,
+            deleted=0,
+            duration_ms=int((monotonic() - started) * 1000),
+        )
+
+    updated = 0
+    inserted = 0
+    deleted = 0
+    adapter.begin()
+    try:
+        for item in delete_items:
+            where_sql, where_params = _key_clause(kind, columns, item.key, primary_key)
+            matched = _count_where(adapter, qualified, where_sql, where_params)
+            if matched == 0:
+                raise AppError(
+                    code="row_not_found",
+                    message="Строка для удаления не найдена",
+                    http_status=404,
+                )
+            adapter.execute(build_delete_sql(kind, qualified, where_sql), where_params)
+            deleted += matched
+
+        for item in update_items:
+            if not item.values:
+                raise AppError(
+                    code="empty_update",
+                    message="В обновлении строки нет изменяемых колонок",
+                    http_status=400,
+                )
+            assignments: list[str] = []
+            values: list[Any] = []
+            for name, value in item.values.items():
+                column = _canonical_column(columns, name)
+                assignments.append(column.name)
+                values.append(value)
+            where_sql, where_params = _key_clause(kind, columns, item.key, primary_key)
+            matched = _count_where(adapter, qualified, where_sql, where_params)
+            if matched == 0:
+                raise AppError(
+                    code="row_not_found",
+                    message="Строка для обновления не найдена",
+                    http_status=404,
+                )
+            adapter.execute(
+                build_update_sql(kind, qualified, assignments, where_sql),
+                [*values, *where_params],
+            )
+            updated += matched
+
+        for item in insert_items:
+            names: list[str] = []
+            values = []
+            for name, value in item.values.items():
+                column = _canonical_column(columns, name)
+                names.append(column.name)
+                values.append(value)
+            adapter.execute(build_insert_sql(kind, qualified, names), values)
+            inserted += 1
+
+        adapter.commit()
+    except Exception:
+        adapter.rollback()
+        raise
+
+    return ChangeBatchResult(
+        table=canonical_table,
+        updated=updated,
+        inserted=inserted,
+        deleted=deleted,
+        duration_ms=int((monotonic() - started) * 1000),
     )

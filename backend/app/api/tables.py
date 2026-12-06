@@ -8,11 +8,17 @@ from dataclasses import asdict
 from fastapi import APIRouter, Query, Request
 
 from app.models.connections import ColumnItemResponse
-from app.models.tables import SortSpec, TableReadRequest, TableRowsResponse
+from app.models.tables import (
+    SortSpec,
+    TableChangeRequest,
+    TableChangeResponse,
+    TableReadRequest,
+    TableRowsResponse,
+)
 from app.services.connections import get_connection_config
 from app.services.metrics import measure_access
 from app.services.pool import ConnectionPoolManager
-from app.services.tables import read_table
+from app.services.tables import apply_changes, read_table
 
 router = APIRouter(prefix="/api/connections", tags=["tables"])
 
@@ -96,3 +102,34 @@ async def api_read_rows_get(
         search=search,
     )
     return await asyncio.to_thread(_read, request, connection_id, payload)
+
+
+@router.post("/{connection_id}/changes", response_model=TableChangeResponse)
+async def api_apply_changes(
+    connection_id: int,
+    payload: TableChangeRequest,
+    request: Request,
+) -> TableChangeResponse:
+    def _run() -> TableChangeResponse:
+        pool_mgr = _get_pool_manager(request)
+        config = get_connection_config(connection_id)
+        with measure_access(connection_id, "change_table"):
+            with pool_mgr.checkout(connection_id, config) as db:
+                result = apply_changes(
+                    db,
+                    kind=config.kind,
+                    table=payload.table,
+                    database=payload.database,
+                    updates=payload.updates,
+                    inserts=payload.inserts,
+                    deletes=payload.deletes,
+                )
+        return TableChangeResponse(
+            table=result.table,
+            updated=result.updated,
+            inserted=result.inserted,
+            deleted=result.deleted,
+            duration_ms=result.duration_ms,
+        )
+
+    return await asyncio.to_thread(_run)

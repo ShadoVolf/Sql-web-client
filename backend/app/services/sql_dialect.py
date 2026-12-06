@@ -181,3 +181,29 @@ def build_select_sql(
         f"{_where(kind, where_parts)}{order}{limit_sql}"
     )
     return SqlStatement(sql=sql, params=[*where_params, *limit_params])
+
+
+def build_insert_sql(
+    kind: str,
+    qualified_table: str,
+    columns: list[str],
+) -> str:
+    """INSERT одной строки. Пустой список колонок вставляет значения по умолчанию."""
+    if not columns:
+        if kind == "mysql":
+            return f"INSERT INTO {qualified_table} () VALUES ()"
+        return f"INSERT INTO {qualified_table} DEFAULT VALUES"
+    col_sql = ", ".join(quote_ident(kind, name) for name in columns)
+    values_sql = ", ".join(placeholder(kind) for _ in columns)
+    return f"INSERT INTO {qualified_table} ({col_sql}) VALUES ({values_sql})"
+
+
+def build_update_sql(kind: str, qualified_table: str, columns: list[str], where_sql: str) -> str:
+    """UPDATE с уже собранным условием ключа."""
+    assignments = ", ".join(f"{quote_ident(kind, name)} = {placeholder(kind)}" for name in columns)
+    return f"UPDATE {qualified_table} SET {assignments} WHERE {where_sql}"
+
+
+def build_delete_sql(kind: str, qualified_table: str, where_sql: str) -> str:
+    """DELETE по условию ключа."""
+    return f"DELETE FROM {qualified_table} WHERE {where_sql}"

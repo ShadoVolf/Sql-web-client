@@ -53,3 +53,32 @@ class TableRowsResponse(BaseModel):
     page: int
     page_size: int
     duration_ms: int
+
+
+class RowUpdate(BaseModel):
+    key: dict[str, Any]
+    values: dict[str, Any]
+
+
+class RowInsert(BaseModel):
+    values: dict[str, Any] = Field(default_factory=dict)
+
+
+class RowDelete(BaseModel):
+    key: dict[str, Any]
+
+
+class TableChangeRequest(BaseModel):
+    database: str | None = None
+    table: str = Field(..., min_length=1, max_length=256)
+    updates: list[RowUpdate] = Field(default_factory=list)
+    inserts: list[RowInsert] = Field(default_factory=list)
+    deletes: list[RowDelete] = Field(default_factory=list)
+
+
+class TableChangeResponse(BaseModel):
+    table: str
+    updated: int
+    inserted: int
+    deleted: int
+    duration_ms: int
