@@ -1,0 +1,41 @@
+"""Адаптеры подключений к СУБД."""
+
+from app.db.adapters.base import (
+    AdapterError,
+    ColumnInfo,
+    ConnectionAdapter,
+    ConnectionConfig,
+    ConnectionFailedError,
+    ExecuteResult,
+    IndexInfo,
+    QueryExecutionError,
+    QueryResult,
+    ReadOnlyViolationError,
+    TableInfo,
+    TestConnectionResult,
+    UnsupportedDriverError,
+    create_adapter,
+    get_adapter_class,
+    list_supported_kinds,
+    register_adapter,
+)
+
+__all__ = [
+    "AdapterError",
+    "ColumnInfo",
+    "ConnectionAdapter",
+    "ConnectionConfig",
+    "ConnectionFailedError",
+    "ExecuteResult",
+    "IndexInfo",
+    "QueryExecutionError",
+    "QueryResult",
+    "ReadOnlyViolationError",
+    "TableInfo",
+    "TestConnectionResult",
+    "UnsupportedDriverError",
+    "create_adapter",
+    "get_adapter_class",
+    "list_supported_kinds",
+    "register_adapter",
+]

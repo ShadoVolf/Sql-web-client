@@ -130,7 +130,7 @@ Frontend (JavaScript):
 
 ### Этап 1. Ядро: подключения и адаптеры СУБД
 
-- [ ] P1.1 Интерфейс ConnectionAdapter: connect, close, test_connection, list_databases, list_tables, list_columns, get_indexes, select, execute, execute_script, транзакции (begin, commit, rollback)
+- [x] P1.1 Интерфейс ConnectionAdapter: connect, close, test_connection, list_databases, list_tables, list_columns, get_indexes, select, execute, execute_script, транзакции (begin, commit, rollback)
 - [ ] P1.2 Адаптер SQLite (sqlite3)
 - [ ] P1.3 Адаптер MySQL (PyMySQL)
 - [ ] P1.4 Адаптер MSSQL (pyodbc + Microsoft ODBC Driver 18)
