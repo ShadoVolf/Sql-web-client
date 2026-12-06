@@ -15,6 +15,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY backend/pyproject.toml ./
 COPY backend/app ./app
 COPY backend/gunicorn.conf.py ./
+# DDL служебной БД для автоинициализации при первом старте (P0.7)
+COPY docs/schema.sql ./docs/schema.sql
 
 # Непривилегированный пользователь
 RUN useradd --create-home --shell /bin/bash appuser \
