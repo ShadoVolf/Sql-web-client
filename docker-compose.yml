@@ -1,5 +1,6 @@
-# Sql-web-client: сервер + фронтенд + тестовый MySQL.
+# Sql-web-client: сервер + фронтенд + тестовые СУБД (MySQL по умолчанию, MSSQL/Db2 по профилю integration).
 # Запуск: docker compose up -d --build
+# Интеграционные СУБД: docker compose --profile integration up -d mysql mssql db2
 # Политика restart: unless-stopped для длительной круглосуточной работы.
 
 services:
@@ -51,9 +52,43 @@ services:
       timeout: 5s
       retries: 10
       start_period: 30s
-    # Раскомментируйте, чтобы доступ к MySQL был с хоста:
+    # Раскомментируйте или используйте -p 3306:3306 для тестов с хоста:
     # ports:
     #   - "3306:3306"
+
+  # Тестовый MSSQL для интеграционных тестов (профиль integration)
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    profiles: ["integration"]
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "SqlWeb!Password123"
+      MSSQL_PID: "Developer"
+    ports:
+      - "1433:1433"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'SqlWeb!Password123' -C -Q 'SELECT 1' || exit 1",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+
+  # Тестовый IBM Db2 для интеграционных тестов (профиль integration)
+  db2:
+    image: icr.io/db2_community/db2:11.5.9.0
+    profiles: ["integration"]
+    privileged: true
+    environment:
+      LICENSE: "accept"
+      DB2INSTANCE: "db2inst1"
+      DB2INST1_PASSWORD: "SqlWebPassword123"
+      DBNAME: "SQLWEB"
+    ports:
+      - "50000:50000"
 
 volumes:
   server-data:
