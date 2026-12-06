@@ -120,7 +120,7 @@ Frontend (JavaScript):
 - [x] P0.2 requirements.txt, виртуальное окружение, ruff (линтер), black (форматтер), pre-commit хуки
 - [x] P0.3 Каркас FastAPI: main.py, конфигурация из .env, глобальный обработчик ошибок
 - [x] P0.4 Запуск через gunicorn + UvicornWorker, Dockerfile с политикой restart: unless-stopped
-- [ ] P0.5 Каркас фронтенда: Vite + React, роутинг, макет (сайдбар, верхняя панель), автопереподключение WebSocket
+- [x] P0.5 Каркас фронтенда: Vite + React, роутинг, макет (сайдбар, верхняя панель), автопереподключение WebSocket
 - [ ] P0.6 docker-compose: сервер, фронтенд, тестовый MySQL
 - [ ] P0.7 docs/schema.sql: DDL служебных таблиц, автоинициализация при первом старте
 - [ ] P0.8 CI GitHub Actions: ruff, black --check, pytest на каждый push
