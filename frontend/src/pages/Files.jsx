@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 
 import {
   createDbfConnection,
   fetchConnections,
   fetchMdbLimits,
   importDbfToStaging,
+  importMdbToStaging,
   uploadMdbFile,
   inspectDbfFolder,
   testDbfConnection,
@@ -316,31 +318,40 @@ export default function Files() {
                       {conn.params?.staging ? 'Staging SQLite' : conn.read_only ? 'Только чтение' : 'Чтение/запись'}
                     </td>
                     <td className="text-end">
-                      {conn.kind === 'dbf' && (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-outline-primary py-0"
-                          disabled={busy}
-                          onClick={async () => {
-                            setBusy(true);
-                            setError(null);
-                            setStatusMsg(null);
-                            try {
-                              const res = await importDbfToStaging(conn.id);
-                              setStatusMsg(
-                                `Импортировано таблиц: ${res.tables.length}, строк: ${res.total_rows} -> "${res.staging_connection_name}"`
-                              );
-                              await loadFileConnections();
-                            } catch (err) {
-                              setError(err.message || 'Ошибка импорта DBF в staging SQLite');
-                            } finally {
-                              setBusy(false);
-                            }
-                          }}
-                        >
-                          В staging SQLite
-                        </button>
-                      )}
+                      <div className="d-inline-flex gap-2">
+                        {(conn.kind === 'dbf' || conn.kind === 'mdb') && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-primary py-0"
+                            disabled={busy}
+                            onClick={async () => {
+                              setBusy(true);
+                              setError(null);
+                              setStatusMsg(null);
+                              try {
+                                const fn =
+                                  conn.kind === 'mdb' ? importMdbToStaging : importDbfToStaging;
+                                const res = await fn(conn.id);
+                                setStatusMsg(
+                                  `Импортировано таблиц: ${res.tables.length}, строк: ${res.total_rows} -> "${res.staging_connection_name}"`
+                                );
+                                await loadFileConnections();
+                              } catch (err) {
+                                setError(err.message || 'Ошибка импорта в staging SQLite');
+                              } finally {
+                                setBusy(false);
+                              }
+                            }}
+                          >
+                            В staging SQLite
+                          </button>
+                        )}
+                        {conn.params?.staging && (
+                          <Link to="/tables" className="btn btn-sm btn-outline-secondary py-0">
+                            Открыть в гриде
+                          </Link>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}

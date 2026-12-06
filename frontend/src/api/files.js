@@ -61,3 +61,10 @@ export async function uploadMdbFile(file, { name = '', readOnly = true } = {}) {
   });
   return response.data;
 }
+
+export async function importMdbToStaging(connectionId, payload = {}) {
+  const response = await api.post('/files/mdb/' + connectionId + '/import-staging', payload, {
+    timeout: 120000,
+  });
+  return response.data;
+}
