@@ -1,8 +1,321 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import DataGrid from '../components/DataGrid.jsx';
+import { fetchRows, saveChanges } from '../api/tables.js';
 import { useTableSelection } from '../state/table-selection.jsx';
 
-// Страница таблиц: выбор приходит из дерева в сайдбаре.
+// Грид данных таблицы (P2.6): виртуальная прокрутка, редактирование ячеек,
+// вставка и удаление строк, откат несохраненных изменений.
+//
+// Данные читаются страницами через API P2.1 (кнопка «Загрузить ещё»),
+// изменения накапливаются локально и отправляются одним пакетом через API P2.2.
+// Желтые строки - измененные, зеленые - еще не записанные на сервер.
+
+const PAGE_SIZE = 200;
+
+// Ключ строки: значения первичного ключа, а без ключа - вся строка
+// (сервер в P2.2 ищет строку по колонкам из key).
+function computeRowKey(row, primaryKey) {
+  if (primaryKey.length > 0) {
+    return 'pk:' + JSON.stringify(primaryKey.map((name) => row[name] === null ? null : String(row[name])));
+  }
+  return 'row:' + JSON.stringify(
+    Object.entries(row)
+      .filter(([name]) => !name.startsWith('__'))
+      .map(([name, value]) => [name, value === null ? null : String(value)])
+  );
+}
+
+// Ключ для пакета изменений: берется из исходной строки с сервера.
+function buildChangeKey(originalRow, primaryKey, columns) {
+  if (primaryKey.length > 0) {
+    return Object.fromEntries(primaryKey.map((name) => [name, originalRow[name]]));
+  }
+  return Object.fromEntries(columns.map((column) => [column.name, originalRow[column.name]]));
+}
+
+function insertValues(row, columns) {
+  // Пустые значения не отправляются: СУБД подставит DEFAULT.
+  const values = {};
+  for (const column of columns) {
+    const value = row[column.name];
+    if (value === '' || value === undefined) continue;
+    values[column.name] = value;
+  }
+  return values;
+}
+
+function isNumberType(dataType) {
+  return /int|decimal|numeric|float|double|real|money/i.test(dataType || '');
+}
+
+function isBoolType(dataType) {
+  return /bool|bit/i.test(dataType || '');
+}
+
+function buildColumnDefs(columns, primaryKey) {
+  const pkNames = new Set(primaryKey);
+  return columns.map((column) => {
+    const def = {
+      field: column.name,
+      headerName: column.name,
+      headerTooltip: pkNames.has(column.name) ? 'Первичный ключ (не редактируется)' : column.data_type,
+      editable: !pkNames.has(column.name),
+      minWidth: 120,
+    };
+    if (pkNames.has(column.name)) {
+      def.maxWidth = 180;
+      def.flex = 0;
+    }
+    if (isNumberType(column.data_type)) {
+      def.cellEditor = 'agNumberCellEditor';
+      def.valueParser = (params) => {
+        if (params.newValue === '' || params.newValue === null) return null;
+        const parsed = Number(params.newValue);
+        return Number.isNaN(parsed) ? params.oldValue : parsed;
+      };
+    }
+    if (isBoolType(column.data_type)) {
+      def.cellEditor = 'agCheckboxCellEditor';
+      def.cellRenderer = 'agCheckboxCellRenderer';
+    }
+    return def;
+  });
+}
+
+const cloneRows = (rows) => rows.map((row) => ({ ...row }));
+
 export default function Tables() {
   const { selection } = useTableSelection();
+  const selectionKey = selection
+    ? selection.connectionId + ':' + (selection.database || '') + ':' + selection.table
+    : '';
+
+  const [columns, setColumns] = useState([]);
+  const [primaryKey, setPrimaryKey] = useState([]);
+  const [serverRows, setServerRows] = useState([]); // данные в том виде, как их отдал сервер
+  const [rows, setRows] = useState([]); // рабочая копия с несохраненными изменениями
+  const [total, setTotal] = useState(0);
+  const [pagesLoaded, setPagesLoaded] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState(null);
+  const [notice, setNotice] = useState(null);
+  const [selectedKeys, setSelectedKeys] = useState(new Set());
+  const [gridApi, setGridApi] = useState(null);
+  const tempRowId = useRef(0);
+
+  const editable = Boolean(
+    selection && !selection.readOnly && selection.tableType !== 'view' && columns.length > 0
+  );
+
+  const loadPages = useCallback(
+    async (pages, { silent = false } = {}) => {
+      if (!selection) return;
+      if (!silent) setLoading(true);
+      try {
+        const base = await fetchRows(selection.connectionId, {
+          database: selection.database,
+          table: selection.table,
+          page: 1,
+          pageSize: PAGE_SIZE,
+        });
+        const pk = base.primary_key || [];
+        let collected = [...base.rows];
+        let loaded = 1;
+        for (let page = 2; page <= pages && collected.length < base.total; page += 1) {
+          const next = await fetchRows(selection.connectionId, {
+            database: selection.database,
+            table: selection.table,
+            page,
+            pageSize: PAGE_SIZE,
+          });
+          collected = collected.concat(next.rows);
+          loaded = page;
+        }
+        const withKeys = collected.map((row) => ({ ...row, __key: computeRowKey(row, pk) }));
+        setColumns(base.columns);
+        setPrimaryKey(pk);
+        setServerRows(withKeys);
+        setRows(cloneRows(withKeys));
+        setTotal(base.total);
+        setPagesLoaded(loaded);
+        setSelectedKeys(new Set());
+        setError(null);
+      } catch (err) {
+        setError(err.message || 'Не удалось загрузить данные таблицы');
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [selection]
+  );
+
+  useEffect(() => {
+    if (!selection) return;
+    setColumns([]);
+    setPrimaryKey([]);
+    setServerRows([]);
+    setRows([]);
+    setTotal(0);
+    setPagesLoaded(0);
+    setSelectedKeys(new Set());
+    setError(null);
+    setNotice(null);
+    loadPages(1);
+    // перезагрузка при смене выбранной таблицы
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectionKey]);
+
+  // Состояние сервера по ключам: для сравнения рабочей копии с оригиналом.
+  const serverByKey = useMemo(
+    () => new Map(serverRows.map((row) => [row.__key, row])),
+    [serverRows]
+  );
+
+  const columnNames = useMemo(() => columns.map((column) => column.name), [columns]);
+
+  const rowDiffers = useCallback(
+    (row, original) => columnNames.some((name) => !Object.is(row[name], original[name])),
+    [columnNames]
+  );
+
+  const editedCount = useMemo(() => {
+    let count = 0;
+    for (const row of rows) {
+      const original = serverByKey.get(row.__key);
+      if (original && rowDiffers(row, original)) count += 1;
+    }
+    return count;
+  }, [rows, serverByKey, rowDiffers]);
+
+  const insertedCount = useMemo(
+    () => rows.filter((row) => !serverByKey.has(row.__key)).length,
+    [rows, serverByKey]
+  );
+
+  const deletedCount = useMemo(() => {
+    const present = new Set(rows.map((row) => row.__key));
+    return serverRows.filter((row) => !present.has(row.__key)).length;
+  }, [serverRows, rows]);
+
+  const unsavedCount = editedCount + insertedCount + deletedCount;
+
+  const onCellValueChanged = useCallback(() => {
+    // AG Grid меняет объект строки на месте: обновляем массив, чтобы
+    // пересчитались классы строк и счетчик несохраненных изменений.
+    setRows((prev) => [...prev]);
+  }, []);
+
+  const onSelectionChanged = useCallback(() => {
+    if (!gridApi) return;
+    setSelectedKeys(new Set(gridApi.getSelectedRows().map((row) => row.__key)));
+  }, [gridApi]);
+
+  const onGridReady = useCallback((params) => setGridApi(params.api), []);
+
+  const getRowId = useCallback((params) => params.data.__key, []);
+
+  const rowClassRules = useMemo(
+    () => ({
+      'table-row-inserted': (params) => Boolean(params.data) && !serverByKey.has(params.data.__key),
+      'table-row-edited': (params) => {
+        if (!params.data) return false;
+        const original = serverByKey.get(params.data.__key);
+        return Boolean(original) && rowDiffers(params.data, original);
+      },
+    }),
+    [serverByKey, rowDiffers]
+  );
+
+  const addRow = useCallback(() => {
+    tempRowId.current += 1;
+    const empty = { __key: 'new:' + tempRowId.current };
+    for (const column of columns) {
+      if (isBoolType(column.data_type)) empty[column.name] = false;
+      else if (isNumberType(column.data_type)) empty[column.name] = null;
+      else empty[column.name] = '';
+    }
+    setRows((prev) => [...prev, empty]);
+  }, [columns]);
+
+  const deleteSelected = useCallback(() => {
+    setRows((prev) => prev.filter((row) => !selectedKeys.has(row.__key)));
+    setSelectedKeys(new Set());
+  }, [selectedKeys]);
+
+  const rollback = useCallback(() => {
+    setRows(cloneRows(serverRows));
+    setSelectedKeys(new Set());
+    setNotice('Несохраненные изменения отменены');
+  }, [serverRows]);
+
+  const save = useCallback(async () => {
+    if (!selection || unsavedCount === 0) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const updates = [];
+      const inserts = [];
+      const deletes = [];
+      for (const row of rows) {
+        const original = serverByKey.get(row.__key);
+        if (!original) {
+          inserts.push({ values: insertValues(row, columns) });
+          continue;
+        }
+        if (!rowDiffers(row, original)) continue;
+        const values = {};
+        for (const name of columnNames) {
+          if (!Object.is(row[name], original[name])) values[name] = row[name];
+        }
+        updates.push({ key: buildChangeKey(original, primaryKey, columns), values });
+      }
+      const present = new Set(rows.map((row) => row.__key));
+      for (const original of serverRows) {
+        if (!present.has(original.__key)) {
+          deletes.push({ key: buildChangeKey(original, primaryKey, columns) });
+        }
+      }
+
+      const result = await saveChanges(selection.connectionId, {
+        database: selection.database,
+        table: selection.table,
+        updates,
+        inserts,
+        deletes,
+      });
+      setNotice(
+        'Сохранено: обновлено ' + result.updated + ', вставлено ' + result.inserted +
+          ', удалено ' + result.deleted
+      );
+      // Перезагружаем то же число страниц с учетом вставленных строк,
+      // чтобы увидеть серверные значения и сгенерированные ключи.
+      const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+      await loadPages(pages, { silent: true });
+    } catch (err) {
+      setError(err.message || 'Не удалось сохранить изменения');
+    } finally {
+      setSaving(false);
+    }
+  }, [
+    selection,
+    rows,
+    columns,
+    columnNames,
+    primaryKey,
+    serverByKey,
+    serverRows,
+    rowDiffers,
+    unsavedCount,
+    loadPages,
+  ]);
+
+  const loadMore = useCallback(async () => {
+    if (unsavedCount > 0) return;
+    await loadPages(pagesLoaded + 1, { silent: true });
+  }, [loadPages, pagesLoaded, unsavedCount]);
+
+  const columnDefs = useMemo(() => buildColumnDefs(columns, primaryKey), [columns, primaryKey]);
 
   if (!selection) {
     return (
@@ -16,13 +329,92 @@ export default function Tables() {
   }
 
   return (
-    <div>
-      <h1 className="h4 mb-1">{selection.table}</h1>
-      <p className="text-muted mb-0">
-        {selection.connectionName} ({selection.kind}) / {selection.database}
-        {selection.tableType === 'view' ? ' / представление' : ''}
-        {selection.readOnly ? ' / только чтение' : ''}
-      </p>
+    <div className="d-flex flex-column" style={{ height: 'calc(100vh - 130px)' }}>
+      <div className="d-flex justify-content-between align-items-start mb-2">
+        <div>
+          <h1 className="h4 mb-1">{selection.table}</h1>
+          <p className="text-muted mb-0">
+            {selection.connectionName} ({selection.kind}) / {selection.database}
+            {selection.tableType === 'view' ? ' / представление' : ''}
+            {selection.readOnly ? ' / только чтение' : ''}
+            {columns.length > 0 && ' / строк: ' + rows.length + ' из ' + total}
+          </p>
+        </div>
+        {unsavedCount > 0 && (
+          <span className="badge bg-warning text-dark align-self-center">
+            Несохраненных изменений: {unsavedCount}
+          </span>
+        )}
+      </div>
+
+      {editable && (
+        <div className="d-flex gap-2 mb-2">
+          <button type="button" className="btn btn-sm btn-outline-primary" onClick={addRow}>
+            Добавить строку
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-outline-danger"
+            onClick={deleteSelected}
+            disabled={selectedKeys.size === 0}
+          >
+            Удалить выбранные
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={save}
+            disabled={unsavedCount === 0 || saving}
+          >
+            {saving ? 'Сохранение...' : 'Сохранить'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-outline-secondary"
+            onClick={rollback}
+            disabled={unsavedCount === 0 || saving}
+          >
+            Откатить изменения
+          </button>
+        </div>
+      )}
+
+      {error && <div className="alert alert-danger py-2 mb-2">{error}</div>}
+      {notice && !error && <div className="alert alert-success py-2 mb-2">{notice}</div>}
+      {loading && <div className="text-muted mb-2">Загрузка...</div>}
+
+      <div className="flex-grow-1" style={{ minHeight: 0 }}>
+        {columns.length > 0 && (
+          <DataGrid
+            columnDefs={columnDefs}
+            rowData={rows}
+            getRowId={getRowId}
+            rowClassRules={rowClassRules}
+            onCellValueChanged={onCellValueChanged}
+            onSelectionChanged={onSelectionChanged}
+            onGridReady={onGridReady}
+            readOnly={!editable}
+          />
+        )}
+      </div>
+
+      {total > rows.length && (
+        <div className="mt-2">
+          <button
+            type="button"
+            className="btn btn-sm btn-outline-secondary"
+            onClick={loadMore}
+            disabled={loading || unsavedCount > 0}
+          >
+            Загрузить ещё (показано {rows.length} из {total})
+          </button>
+          {unsavedCount > 0 && (
+            <span className="text-muted small ms-2">
+              Сначала сохраните или откатите изменения, чтобы дозагрузить строки.
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 }

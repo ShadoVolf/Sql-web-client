@@ -1,0 +1,13 @@
+.data-grid {
+  height: 100%;
+  min-height: 300px;
+}
+
+/* Несохраненные изменения в гриде (P2.6): желтый - измененные, зеленый - новые строки */
+.ag-theme-quartz .table-row-edited {
+  background-color: #fff3cd;
+}
+
+.ag-theme-quartz .table-row-inserted {
+  background-color: #d1e7dd;
+}
