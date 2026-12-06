@@ -1,0 +1,43 @@
+"""Конфигурация приложения из переменных окружения (.env)."""
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+BASE_DIR = Path(__file__).resolve().parent.parent.parent  # backend/
+
+
+class Settings(BaseSettings):
+    """Все параметры сервера читаются из окружения или файла .env."""
+
+    model_config = SettingsConfigDict(
+        env_file=BASE_DIR / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_name: str = "Sql-web-client"
+    app_version: str = "0.1.0"
+    app_env: str = "development"  # development | production
+    host: str = "0.0.0.0"
+    port: int = 8000
+    log_level: str = "INFO"
+
+    # Служебная БД SQLite (пользователи, подключения, задания, журналы)
+    database_path: Path = BASE_DIR / "data" / "sqlweb.db"
+
+    # Ключи безопасности (заполняются до релиза; разные по назначению)
+    secret_key: str = "change-me-jwt"
+    fernet_key: str = "change-me-fernet"
+
+    # Плановая перезагрузка воркеров gunicorn (P0.4)
+    workers: int = 2
+    max_requests: int = 10000
+    max_requests_jitter: int = 500
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Единственный экземпляр настроек на процесс."""
+    return Settings()
