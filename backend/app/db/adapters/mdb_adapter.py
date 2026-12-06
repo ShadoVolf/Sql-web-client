@@ -1,9 +1,10 @@
-"""Адаптер Microsoft Access (.mdb / .accdb) через mdbtools на Linux (P4.5)."""
+"""Адаптер Microsoft Access (.mdb / .accdb): mdbtools (Linux) и pyodbc (Windows) (P4.5, P4.7)."""
 
 from __future__ import annotations
 
 import csv
 import io
+import platform
 import re
 import shutil
 import sqlite3
@@ -11,7 +12,7 @@ import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 from time import monotonic
-from typing import Any
+from typing import Any, Literal
 
 from app.db.adapters.base import (
     ColumnInfo,
@@ -29,10 +30,92 @@ from app.db.adapters.base import (
     register_adapter,
 )
 
+MdbBackend = Literal["mdbtools", "pyodbc"]
+
 _CREATE_TABLE_RE = re.compile(
     r'CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([`"\[]?[^`"\[\]()\s]+[`"\]]?)\s*\((.*?)\)\s*;',
     flags=re.IGNORECASE | re.DOTALL,
 )
+
+
+def detect_mdb_backend(preferred: str | None = None) -> MdbBackend:
+    """Автоматически определяет бэкенд Access по ОС: Windows -> pyodbc, иначе -> mdbtools."""
+    pref = (preferred or "auto").strip().lower()
+    if pref in {"pyodbc", "windows", "odbc"}:
+        return "pyodbc"
+    if pref in {"mdbtools", "linux"}:
+        return "mdbtools"
+    if platform.system().lower() == "windows":
+        return "pyodbc"
+    return "mdbtools"
+
+
+def _import_pyodbc() -> Any:
+    try:
+        import pyodbc
+    except ImportError as exc:
+        raise UnsupportedDriverError(
+            "Драйвер pyodbc не установлен. Установите pyodbc и Microsoft Access Database Engine."
+        ) from exc
+    return pyodbc
+
+
+def find_access_odbc_driver(pyodbc_mod: Any, preferred: str | None = None) -> str:
+    """Подбирает установленный ODBC-драйвер Microsoft Access."""
+    if preferred and preferred.strip():
+        return preferred.strip()
+    available = [str(d) for d in pyodbc_mod.drivers()]
+    for candidate in available:
+        low = candidate.lower()
+        if "microsoft access driver" in low and ".accdb" in low:
+            return candidate
+    for candidate in available:
+        if "microsoft access driver" in candidate.lower():
+            return candidate
+    raise UnsupportedDriverError(
+        "ODBC-драйвер Microsoft Access не найден. "
+        "Установите Microsoft Access Database Engine (x64/x86)."
+    )
+
+
+def get_mdb_capabilities() -> dict[str, Any]:
+    """Возвращает информацию о платформе и доступном способе работы с .mdb."""
+    sys_name = platform.system()
+    backend = detect_mdb_backend("auto")
+    if backend == "pyodbc":
+        available = False
+        driver_name: str | None = None
+        detail = ""
+        try:
+            pyodbc_mod = _import_pyodbc()
+            driver_name = find_access_odbc_driver(pyodbc_mod)
+            available = True
+        except UnsupportedDriverError as exc:
+            detail = exc.message
+        return {
+            "platform": sys_name,
+            "backend": "pyodbc",
+            "read_write_supported": True,
+            "available": available,
+            "driver": driver_name,
+            "detail": detail,
+        }
+
+    available = False
+    detail = ""
+    try:
+        check_mdbtools_installed()
+        available = True
+    except UnsupportedDriverError as exc:
+        detail = exc.message
+    return {
+        "platform": sys_name,
+        "backend": "mdbtools",
+        "read_write_supported": False,
+        "available": available,
+        "driver": "mdbtools",
+        "detail": detail,
+    }
 
 
 def _unquote(ident: str) -> str:
@@ -254,8 +337,94 @@ def check_mdbtools_installed() -> dict[str, str]:
     return bins
 
 
+def _quotes_to_brackets(sql: str) -> str:
+    """Переводит двойные кавычки идентификаторов в [...] для Access Jet/ACE SQL."""
+    out: list[str] = []
+    i = 0
+    n = len(sql)
+    in_single = False
+    while i < n:
+        ch = sql[i]
+        nxt = sql[i + 1] if i + 1 < n else ""
+        if in_single:
+            out.append(ch)
+            if ch == "'" and nxt == "'":
+                out.append(nxt)
+                i += 2
+                continue
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if ch == "'":
+            in_single = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            j = i + 1
+            buf: list[str] = []
+            while j < n:
+                if sql[j] == '"' and (j + 1 < n and sql[j + 1] == '"'):
+                    buf.append('"')
+                    j += 2
+                    continue
+                if sql[j] == '"':
+                    break
+                buf.append(sql[j])
+                j += 1
+            out.append("[" + "".join(buf) + "]")
+            i = j + 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _prepare_access_select(
+    sql: str,
+    params: Sequence[Any] | dict[str, Any] | None,
+) -> tuple[str, list[Any], int | None, int]:
+    """Адаптирует SQL с LIMIT/OFFSET и выражениями диалекта для Access ODBC."""
+    param_list = (
+        list(params)
+        if isinstance(params, Sequence) and not isinstance(params, (str, bytes))
+        else []
+    )
+    adapted = _quotes_to_brackets(sql.strip())
+    adapted = re.sub(
+        r"LOWER\s*\(\s*CAST\s*\((.+?)\s+AS\s+TEXT\s*\)\s*\)",
+        r"LCASE(CStr(\1))",
+        adapted,
+        flags=re.IGNORECASE,
+    )
+    adapted = re.sub(r"\s+ESCAPE\s+'\\'", "", adapted, flags=re.IGNORECASE)
+
+    limit_val: int | None = None
+    offset_val = 0
+
+    m_ph = re.search(r"\s+LIMIT\s+\?\s+OFFSET\s+\?\s*;?$", adapted, flags=re.IGNORECASE)
+    if m_ph and len(param_list) >= 2:
+        limit_val = int(param_list[-2])
+        offset_val = int(param_list[-1])
+        param_list = param_list[:-2]
+        adapted = adapted[: m_ph.start()]
+    else:
+        m_lit = re.search(
+            r"\s+LIMIT\s+(\d+)(?:\s+OFFSET\s+(\d+))?\s*;?$",
+            adapted,
+            flags=re.IGNORECASE,
+        )
+        if m_lit:
+            limit_val = int(m_lit.group(1))
+            offset_val = int(m_lit.group(2) or 0)
+            adapted = adapted[: m_lit.start()]
+
+    return adapted, param_list, limit_val, offset_val
+
+
 class MdbAdapter(ConnectionAdapter):
-    """Адаптер для чтения файлов .mdb / .accdb через mdbtools (на Linux)."""
+    """Адаптер файлов .mdb/.accdb: автовыбор mdbtools (Linux) или pyodbc+Access (Windows)."""
 
     kind = "mdb"
 
@@ -265,10 +434,21 @@ class MdbAdapter(ConnectionAdapter):
             config.file_path or config.params.get("file_path") or config.database or ""
         ).strip()
         self._file_path = Path(path_raw) if path_raw else None
+        self._backend: MdbBackend = detect_mdb_backend(
+            str(config.params.get("mdb_backend") or "auto")
+        )
         self._connected = False
         self._schema_cache: dict[str, tuple[list[ColumnInfo], list[IndexInfo]]] | None = None
         self._mirror: sqlite3.Connection | None = None
         self._loaded_tables: set[str] = set()
+        # Поля режима Windows pyodbc
+        self._odbc_conn: Any = None
+        self._odbc_driver: str = ""
+        self._active_cursor: Any = None
+
+    @property
+    def backend(self) -> MdbBackend:
+        return self._backend
 
     @property
     def file_path(self) -> Path:
@@ -278,28 +458,84 @@ class MdbAdapter(ConnectionAdapter):
 
     @property
     def is_connected(self) -> bool:
+        if self._backend == "pyodbc":
+            return self._odbc_conn is not None
         return self._connected and self._file_path is not None and self._file_path.is_file()
+
+    def _build_access_conn_str(self, pyodbc_mod: Any) -> tuple[str, str]:
+        preferred = self.config.params.get("driver")
+        driver = find_access_odbc_driver(
+            pyodbc_mod, preferred=str(preferred) if preferred else None
+        )
+        parts = [
+            f"DRIVER={{{driver}}}",
+            f"DBQ={self.file_path}",
+        ]
+        if self.config.read_only:
+            parts.append("ReadOnly=1")
+        if self.config.password:
+            parts.append(f"PWD={self.config.password}")
+        return ";".join(parts) + ";", driver
 
     def connect(self) -> None:
         path = self.file_path
         if not path.exists() or not path.is_file():
             raise ConnectionFailedError(f"Файл .mdb не найден: {path}")
+
+        if self._backend == "pyodbc":
+            pyodbc_mod = _import_pyodbc()
+            conn_str, driver = self._build_access_conn_str(pyodbc_mod)
+            try:
+                self._odbc_conn = pyodbc_mod.connect(
+                    conn_str,
+                    timeout=int(max(1, self.config.connect_timeout)),
+                    autocommit=True,
+                )
+                self._odbc_driver = driver
+                self._connected = True
+                self._in_transaction = False
+            except UnsupportedDriverError:
+                raise
+            except Exception as exc:
+                self._odbc_conn = None
+                raise ConnectionFailedError(
+                    f"Ошибка подключения к Access через ODBC ({driver}): {exc}"
+                ) from exc
+            return
+
         check_mdbtools_installed()
         self._connected = True
 
     def close(self) -> None:
+        if self._odbc_conn is not None:
+            try:
+                self._odbc_conn.close()
+            except Exception:
+                pass
+            self._odbc_conn = None
         if self._mirror is not None:
             try:
                 self._mirror.close()
             except Exception:
                 pass
             self._mirror = None
+        self._active_cursor = None
         self._loaded_tables.clear()
         self._schema_cache = None
         self._connected = False
         self._in_transaction = False
 
     def ping(self) -> bool:
+        if self._backend == "pyodbc":
+            if self._odbc_conn is None:
+                return False
+            try:
+                cur = self._odbc_conn.cursor()
+                cur.execute("SELECT 1").fetchone()
+                cur.close()
+                return True
+            except Exception:
+                return False
         return self._file_path is not None and self._file_path.is_file()
 
     def _run_tool(self, args: list[str], *, timeout: float | None = None) -> str:
@@ -331,11 +567,11 @@ class MdbAdapter(ConnectionAdapter):
             self.connect()
             tables = self.list_tables()
             latency_ms = int((monotonic() - started) * 1000)
-            return TestConnectionResult(
-                ok=True,
-                latency_ms=latency_ms,
-                server_version=f"MS Access (mdbtools, таблиц: {len(tables)})",
-            )
+            if self._backend == "pyodbc":
+                ver = f"MS Access (pyodbc: {self._odbc_driver}, таблиц: {len(tables)})"
+            else:
+                ver = f"MS Access (mdbtools, таблиц: {len(tables)})"
+            return TestConnectionResult(ok=True, latency_ms=latency_ms, server_version=ver)
         except Exception as exc:
             latency_ms = int((monotonic() - started) * 1000)
             return TestConnectionResult(ok=False, latency_ms=latency_ms, error=str(exc))
@@ -348,6 +584,31 @@ class MdbAdapter(ConnectionAdapter):
     def list_tables(self, database: str | None = None) -> list[TableInfo]:
         if not self.is_connected:
             self.connect()
+        if self._backend == "pyodbc":
+            assert self._odbc_conn is not None
+            cur = self._odbc_conn.cursor()
+            try:
+                tables: list[TableInfo] = []
+                for row in cur.tables():
+                    t_type = str(getattr(row, "table_type", "") or "").upper()
+                    t_name = str(getattr(row, "table_name", "") or "")
+                    if not t_name or t_name.startswith("MSys") or t_name.startswith("~"):
+                        continue
+                    if t_type and "SYSTEM" in t_type:
+                        continue
+                    if t_type and t_type not in {"TABLE", "VIEW"}:
+                        continue
+                    tables.append(
+                        TableInfo(
+                            name=t_name,
+                            schema=None,
+                            table_type="view" if t_type == "VIEW" else "table",
+                        )
+                    )
+                return tables
+            finally:
+                cur.close()
+
         stdout = self._run_tool(["mdb-tables", "-1", str(self.file_path)])
         return [
             TableInfo(name=name, schema=None, table_type="table")
@@ -361,19 +622,69 @@ class MdbAdapter(ConnectionAdapter):
         return self._schema_cache
 
     def _canonical_table_name(self, table: str) -> str:
-        clean = table.strip().strip('"').strip("`").strip("[]")
+        clean = _unquote(table.strip())
         if "." in clean:
             _, clean = clean.split(".", 1)
+            clean = _unquote(clean.strip())
         folded = clean.casefold()
         for t in self.list_tables():
             if t.name.casefold() == folded:
                 return t.name
         raise QueryExecutionError(f"Таблица '{table}' не найдена в {self.file_path.name}")
 
+    def _odbc_primary_keys(self, cur: Any, table_name: str) -> list[str]:
+        pks: list[str] = []
+        try:
+            for row in cur.primaryKeys(table=table_name):
+                col = getattr(row, "column_name", None)
+                if col:
+                    pks.append(str(col))
+            if pks:
+                return pks
+        except Exception:
+            pass
+        try:
+            for row in cur.statistics(table=table_name, unique=True):
+                idx_name = str(getattr(row, "index_name", "") or "")
+                col = getattr(row, "column_name", None)
+                if col and "primary" in idx_name.lower():
+                    pks.append(str(col))
+        except Exception:
+            pass
+        return pks
+
     def list_columns(self, table: str, database: str | None = None) -> list[ColumnInfo]:
         if not self.is_connected:
             self.connect()
         canonical = self._canonical_table_name(table)
+        if self._backend == "pyodbc":
+            assert self._odbc_conn is not None
+            cur = self._odbc_conn.cursor()
+            try:
+                pk_set = {name.casefold() for name in self._odbc_primary_keys(cur, canonical)}
+                cols: list[ColumnInfo] = []
+                for row in cur.columns(table=canonical):
+                    col_name = str(row.column_name)
+                    type_name = str(getattr(row, "type_name", "TEXT") or "TEXT")
+                    col_size = getattr(row, "column_size", None)
+                    norm_type, max_len = _normalize_mdb_type(
+                        f"{type_name}({col_size})" if col_size else type_name
+                    )
+                    nullable = bool(getattr(row, "nullable", 1))
+                    is_pk = col_name.casefold() in pk_set
+                    cols.append(
+                        ColumnInfo(
+                            name=col_name,
+                            data_type=norm_type,
+                            nullable=False if is_pk else nullable,
+                            primary_key=is_pk,
+                            max_length=max_len,
+                        )
+                    )
+                return cols
+            finally:
+                cur.close()
+
         schema = self._ensure_schema_cache()
         entry = schema.get(canonical.casefold())
         if entry is None:
@@ -390,6 +701,48 @@ class MdbAdapter(ConnectionAdapter):
         if not self.is_connected:
             self.connect()
         canonical = self._canonical_table_name(table)
+        if self._backend == "pyodbc":
+            assert self._odbc_conn is not None
+            cur = self._odbc_conn.cursor()
+            try:
+                pks = self._odbc_primary_keys(cur, canonical)
+                grouped: dict[str, dict[str, Any]] = {}
+                try:
+                    for row in cur.statistics(table=canonical):
+                        idx_name = getattr(row, "index_name", None)
+                        col_name = getattr(row, "column_name", None)
+                        if not idx_name or not col_name:
+                            continue
+                        non_unique = bool(getattr(row, "non_unique", True))
+                        bucket = grouped.setdefault(
+                            str(idx_name),
+                            {
+                                "columns": [],
+                                "unique": not non_unique,
+                                "primary": "primary" in str(idx_name).lower(),
+                            },
+                        )
+                        bucket["columns"].append(str(col_name))
+                except Exception:
+                    pass
+                indexes = [
+                    IndexInfo(
+                        name=name,
+                        columns=info["columns"],
+                        unique=bool(info["unique"]),
+                        primary=bool(info["primary"]),
+                    )
+                    for name, info in grouped.items()
+                ]
+                if pks and not any(idx.primary for idx in indexes):
+                    indexes.insert(
+                        0,
+                        IndexInfo(name=f"pk_{canonical}", columns=pks, unique=True, primary=True),
+                    )
+                return indexes
+            finally:
+                cur.close()
+
         schema = self._ensure_schema_cache()
         entry = schema.get(canonical.casefold())
         return list(entry[1]) if entry else []
@@ -397,10 +750,14 @@ class MdbAdapter(ConnectionAdapter):
     def read_table_data(
         self, table: str, *, timeout_ms: int | None = None
     ) -> tuple[list[str], list[list[Any]]]:
-        """Читает все строки таблицы .mdb через `mdb-export`."""
+        """Читает все строки таблицы .mdb (через pyodbc или mdb-export)."""
         if not self.is_connected:
             self.connect()
         canonical = self._canonical_table_name(table)
+        if self._backend == "pyodbc":
+            qres = self.select(f"SELECT * FROM [{canonical}]", timeout_ms=timeout_ms)
+            return qres.columns, qres.rows
+
         cols_meta = self.list_columns(canonical)
         timeout_s = max(1.0, timeout_ms / 1000.0) if timeout_ms else None
         csv_text = self._run_tool(
@@ -466,6 +823,50 @@ class MdbAdapter(ConnectionAdapter):
         limit: int | None = None,
         timeout_ms: int | None = None,
     ) -> QueryResult:
+        if self._backend == "pyodbc":
+            if not self.is_connected:
+                self.connect()
+            assert self._odbc_conn is not None
+            started = monotonic()
+            adapted_sql, param_list, sql_limit, sql_offset = _prepare_access_select(sql, params)
+            effective_limit = sql_limit if sql_limit is not None else limit
+            cur = self._odbc_conn.cursor()
+            self._active_cursor = cur
+            try:
+                if param_list:
+                    cur.execute(adapted_sql, *param_list)
+                else:
+                    cur.execute(adapted_sql)
+                columns = [str(desc[0]) for desc in (cur.description or ())]
+                all_rows = [list(row) for row in cur.fetchall()]
+                if sql_offset > 0:
+                    all_rows = all_rows[sql_offset:]
+                truncated = False
+                if (
+                    effective_limit is not None
+                    and effective_limit >= 0
+                    and len(all_rows) > effective_limit
+                ):
+                    truncated = True
+                    all_rows = all_rows[:effective_limit]
+                return QueryResult(
+                    columns=columns,
+                    rows=all_rows,
+                    row_count=len(all_rows),
+                    duration_ms=int((monotonic() - started) * 1000),
+                    truncated=truncated,
+                )
+            except Exception as exc:
+                raise QueryExecutionError(
+                    f"Ошибка выполнения SELECT в Access (pyodbc): {exc}"
+                ) from exc
+            finally:
+                self._active_cursor = None
+                try:
+                    cur.close()
+                except Exception:
+                    pass
+
         mirror = self._ensure_mirror(timeout_ms=timeout_ms)
         started = monotonic()
         try:
@@ -495,23 +896,86 @@ class MdbAdapter(ConnectionAdapter):
         params: Sequence[Any] | dict[str, Any] | None = None,
         timeout_ms: int | None = None,
     ) -> ExecuteResult:
-        raise ReadOnlyViolationError("Через mdbtools на Linux доступен только режим чтения .mdb")
+        self._ensure_writable()
+        if self._backend != "pyodbc":
+            raise ReadOnlyViolationError(
+                "Через mdbtools на Linux доступен только режим чтения .mdb; "
+                "запись поддерживается на Windows через pyodbc и драйвер Access"
+            )
+        if not self.is_connected:
+            self.connect()
+        assert self._odbc_conn is not None
+        started = monotonic()
+        adapted_sql = _quotes_to_brackets(sql.strip())
+        param_list = (
+            list(params)
+            if isinstance(params, Sequence) and not isinstance(params, (str, bytes))
+            else []
+        )
+        cur = self._odbc_conn.cursor()
+        self._active_cursor = cur
+        try:
+            if param_list:
+                cur.execute(adapted_sql, *param_list)
+            else:
+                cur.execute(adapted_sql)
+            row_count = cur.rowcount if cur.rowcount is not None and cur.rowcount >= 0 else 0
+            return ExecuteResult(
+                row_count=row_count,
+                duration_ms=int((monotonic() - started) * 1000),
+            )
+        except Exception as exc:
+            raise QueryExecutionError(f"Ошибка изменения данных Access (pyodbc): {exc}") from exc
+        finally:
+            self._active_cursor = None
+            try:
+                cur.close()
+            except Exception:
+                pass
 
     def execute_script(
         self,
         script: str,
         timeout_ms: int | None = None,
     ) -> list[ExecuteResult]:
-        raise ReadOnlyViolationError("Через mdbtools на Linux доступен только режим чтения .mdb")
+        self._ensure_writable()
+        if self._backend != "pyodbc":
+            raise ReadOnlyViolationError(
+                "Через mdbtools на Linux доступен только режим чтения .mdb"
+            )
+        from app.db.adapters.sqlite import _split_sql_statements
+
+        return [self.execute(stmt, timeout_ms=timeout_ms) for stmt in _split_sql_statements(script)]
 
     def begin(self) -> None:
+        if self._backend == "pyodbc" and self._odbc_conn is not None:
+            self._odbc_conn.autocommit = False
         self._in_transaction = True
 
     def commit(self) -> None:
+        if self._backend == "pyodbc" and self._odbc_conn is not None and self._in_transaction:
+            try:
+                self._odbc_conn.commit()
+            finally:
+                self._odbc_conn.autocommit = True
         self._in_transaction = False
 
     def rollback(self) -> None:
+        if self._backend == "pyodbc" and self._odbc_conn is not None and self._in_transaction:
+            try:
+                self._odbc_conn.rollback()
+            finally:
+                self._odbc_conn.autocommit = True
         self._in_transaction = False
+
+    def cancel(self) -> bool:
+        if self._active_cursor is not None:
+            try:
+                self._active_cursor.cancel()
+                return True
+            except Exception:
+                return False
+        return False
 
 
 register_adapter("mdb", MdbAdapter)

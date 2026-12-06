@@ -68,3 +68,8 @@ export async function importMdbToStaging(connectionId, payload = {}) {
   });
   return response.data;
 }
+
+export async function fetchMdbCapabilities() {
+  const response = await api.get('/files/mdb/capabilities');
+  return response.data;
+}

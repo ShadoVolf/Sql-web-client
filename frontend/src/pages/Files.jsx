@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import {
   createDbfConnection,
   fetchConnections,
+  fetchMdbCapabilities,
   fetchMdbLimits,
   importDbfToStaging,
   importMdbToStaging,
@@ -24,6 +25,7 @@ export default function Files() {
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const [mdbLimits, setMdbLimits] = useState(null);
+  const [mdbCaps, setMdbCaps] = useState(null);
   const [mdbFile, setMdbFile] = useState(null);
   const [mdbName, setMdbName] = useState('');
   const [mdbReadOnly, setMdbReadOnly] = useState(true);
@@ -40,6 +42,7 @@ export default function Files() {
   useEffect(() => {
     loadFileConnections();
     fetchMdbLimits().then(setMdbLimits).catch(() => {});
+    fetchMdbCapabilities().then(setMdbCaps).catch(() => {});
   }, [loadFileConnections]);
 
   async function handleInspectFolder() {
@@ -209,7 +212,14 @@ export default function Files() {
 
       <div className="card">
         <div className="card-header d-flex justify-content-between align-items-center">
-          <span className="fw-semibold">Загрузка файла Microsoft Access (.mdb / .accdb)</span>
+          <div className="d-flex flex-wrap align-items-center gap-2">
+            <span className="fw-semibold">Загрузка файла Microsoft Access (.mdb / .accdb)</span>
+            {mdbCaps && (
+              <span className="badge text-bg-light border">
+                {mdbCaps.platform}: {mdbCaps.backend} ({mdbCaps.read_write_supported ? 'чтение и запись' : 'только чтение'})
+              </span>
+            )}
+          </div>
           {mdbLimits && (
             <span className="small text-muted">
               Лимит: {mdbLimits.max_upload_mb} МБ · Свободно: {mdbLimits.free_space_mb} МБ

@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from app.core.errors import AppError
 from app.db.adapters.base import ConnectionConfig
 from app.db.adapters.dbf_adapter import ALLOWED_DBF_ENCODINGS, DbfAdapter, normalize_dbf_encoding
+from app.db.adapters.mdb_adapter import get_mdb_capabilities
 from app.services.audit import log_error, log_operation, resolve_request_user
 from app.services.mdb_upload import get_mdb_upload_limits, save_mdb_upload
 from app.services.staging import import_dbf_to_staging, import_mdb_to_staging
@@ -216,3 +217,9 @@ async def api_import_mdb_staging(
             raise
 
     return await asyncio.to_thread(_run)
+
+
+@router.get("/mdb/capabilities")
+async def api_mdb_capabilities() -> dict[str, Any]:
+    """Определяет платформу сервера и доступный режим работы с .mdb (mdbtools / Windows pyodbc) (P4.7)."""
+    return await asyncio.to_thread(get_mdb_capabilities)
