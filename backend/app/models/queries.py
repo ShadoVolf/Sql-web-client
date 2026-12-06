@@ -7,11 +7,18 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 
+class QueryLimitsResponse(BaseModel):
+    default_limit: int
+    max_rows: int
+    default_timeout_ms: int
+    max_timeout_ms: int
+
+
 class QueryExecuteRequest(BaseModel):
     database: str | None = None
     sql: str = Field(..., min_length=1)
-    limit: int = Field(default=500, ge=1)
-    timeout_ms: int = Field(default=30000, ge=100)
+    limit: int | None = Field(default=None, ge=1)
+    timeout_ms: int | None = Field(default=None, ge=100)
     query_id: str | None = Field(default=None, max_length=64)
     confirm_no_where: bool = False
 
@@ -45,8 +52,8 @@ class ActiveQueryInfo(BaseModel):
 class ScriptExecuteRequest(BaseModel):
     database: str | None = None
     sql: str = Field(..., min_length=1)
-    limit: int = Field(default=500, ge=1)
-    timeout_ms: int = Field(default=30000, ge=100)
+    limit: int | None = Field(default=None, ge=1)
+    timeout_ms: int | None = Field(default=None, ge=100)
     query_id: str | None = Field(default=None, max_length=64)
     stop_on_error: bool = True
     confirm_no_where: bool = False
@@ -89,8 +96,8 @@ class QueryHistoryItem(BaseModel):
 
 
 class QueryRerunRequest(BaseModel):
-    limit: int = Field(default=500, ge=1)
-    timeout_ms: int = Field(default=30000, ge=100)
+    limit: int | None = Field(default=None, ge=1)
+    timeout_ms: int | None = Field(default=None, ge=100)
     confirm_no_where: bool = False
 
 
@@ -103,7 +110,7 @@ class QueryRerunResponse(BaseModel):
 class QueryExplainRequest(BaseModel):
     database: str | None = None
     sql: str = Field(..., min_length=1)
-    timeout_ms: int = Field(default=30000, ge=100)
+    timeout_ms: int | None = Field(default=None, ge=100)
 
 
 class QueryExplainResponse(BaseModel):

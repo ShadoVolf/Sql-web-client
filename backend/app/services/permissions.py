@@ -14,6 +14,7 @@ from app.services.queries import (
     split_script_statements,
     strip_leading_sql_comments,
 )
+from app.services.query_safety import strip_literals_and_comments
 
 RoleName = Literal["viewer", "editor", "admin"]
 SqlLevel = Literal["read", "dml", "ddl"]
@@ -48,72 +49,7 @@ _DDL_KEYWORDS = {
 }
 
 
-def _strip_literals_and_comments(sql: str) -> str:
-    """Заменяет строковые литералы и комментарии на пробелы для безопасного анализа."""
-    out: list[str] = []
-    i = 0
-    n = len(sql)
-    in_single = False
-    in_double = False
-    in_line = False
-    in_block = False
-
-    while i < n:
-        ch = sql[i]
-        nxt = sql[i + 1] if i + 1 < n else ""
-        if in_line:
-            if ch == "\n":
-                in_line = False
-                out.append("\n")
-            i += 1
-            continue
-        if in_block:
-            if ch == "*" and nxt == "/":
-                in_block = False
-                out.append(" ")
-                i += 2
-                continue
-            i += 1
-            continue
-        if in_single:
-            if ch == "'" and nxt == "'":
-                i += 2
-                continue
-            if ch == "'":
-                in_single = False
-                out.append(" ")
-            i += 1
-            continue
-        if in_double:
-            if ch == '"' and nxt == '"':
-                i += 2
-                continue
-            if ch == '"':
-                in_double = False
-                out.append(" ")
-            i += 1
-            continue
-        if ch == "-" and nxt == "-":
-            in_line = True
-            i += 2
-            continue
-        if ch == "/" and nxt == "*":
-            in_block = True
-            i += 2
-            continue
-        if ch == "'":
-            in_single = True
-            out.append(" ")
-            i += 1
-            continue
-        if ch == '"':
-            in_double = True
-            out.append(" ")
-            i += 1
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+_strip_literals_and_comments = strip_literals_and_comments
 
 
 def _main_verb_after_with(cleaned: str) -> str:

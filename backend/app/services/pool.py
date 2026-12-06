@@ -202,6 +202,7 @@ class ConnectionPoolManager:
         self._pools: dict[int, ConnectionPool] = {}
         self._active_queries: dict[str, ActiveQuery] = {}
         self._cancelled_queries: set[str] = set()
+        self._timed_out_queries: set[str] = set()
         self._default_settings = default_settings or PoolSettings()
 
     def get_pool(self, connection_id: int, config: ConnectionConfig) -> ConnectionPool:
@@ -252,12 +253,20 @@ class ConnectionPoolManager:
         )
         with self._lock:
             self._active_queries[query_id] = entry
+        timer: threading.Timer | None = None
+        if effective_timeout > 0:
+            timer = threading.Timer(effective_timeout, self._on_query_timeout, args=(query_id,))
+            timer.daemon = True
+            timer.start()
         try:
             yield entry
         finally:
+            if timer is not None:
+                timer.cancel()
             with self._lock:
                 self._active_queries.pop(query_id, None)
                 self._cancelled_queries.discard(query_id)
+                self._timed_out_queries.discard(query_id)
 
     def cancel_query(self, query_id: str) -> bool:
         with self._lock:
@@ -267,9 +276,21 @@ class ConnectionPoolManager:
             self._cancelled_queries.add(query_id)
         return entry.adapter.cancel()
 
+    def _on_query_timeout(self, query_id: str) -> None:
+        with self._lock:
+            entry = self._active_queries.get(query_id)
+            if entry is None or query_id in self._cancelled_queries:
+                return
+            self._timed_out_queries.add(query_id)
+        entry.adapter.cancel()
+
     def was_cancelled(self, query_id: str) -> bool:
         with self._lock:
             return query_id in self._cancelled_queries
+
+    def was_timed_out(self, query_id: str) -> bool:
+        with self._lock:
+            return query_id in self._timed_out_queries
 
     def list_active_queries(self) -> list[dict[str, object]]:
         now = monotonic()
@@ -295,6 +316,8 @@ class ConnectionPoolManager:
             ]
         cancelled: list[str] = []
         for entry in hung:
+            with self._lock:
+                self._timed_out_queries.add(entry.query_id)
             if entry.adapter.cancel():
                 cancelled.append(entry.query_id)
         return cancelled

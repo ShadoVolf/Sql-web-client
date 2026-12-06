@@ -1,6 +1,14 @@
 import { api } from './client.js';
 
 // REST-клиент режима SQL-запросов, сценариев и истории (Этап 3).
+
+function requestTimeoutConfig(payload) {
+  const ms = Number(payload?.timeout_ms);
+  return {
+    timeout: Number.isFinite(ms) && ms > 0 ? Math.max(30000, ms + 5000) : 35000,
+  };
+}
+
 export async function fetchConnections() {
   const response = await api.get('/connections');
   return response.data;
@@ -13,13 +21,26 @@ export async function fetchConnectionTree(connectionId) {
   return response.data;
 }
 
+export async function fetchQueryLimits() {
+  const response = await api.get('/queries/limits');
+  return response.data;
+}
+
 export async function executeQuery(connectionId, payload) {
-  const response = await api.post('/connections/' + connectionId + '/query', payload);
+  const response = await api.post(
+    '/connections/' + connectionId + '/query',
+    payload,
+    requestTimeoutConfig(payload)
+  );
   return response.data;
 }
 
 export async function executeScript(connectionId, payload) {
-  const response = await api.post('/connections/' + connectionId + '/script', payload);
+  const response = await api.post(
+    '/connections/' + connectionId + '/script',
+    payload,
+    requestTimeoutConfig(payload)
+  );
   return response.data;
 }
 
@@ -39,12 +60,20 @@ export async function fetchQueryHistory(connectionId) {
 }
 
 export async function rerunQueryHistory(historyId, payload = {}) {
-  const response = await api.post('/queries/history/' + historyId + '/rerun', payload);
+  const response = await api.post(
+    '/queries/history/' + historyId + '/rerun',
+    payload,
+    requestTimeoutConfig(payload)
+  );
   return response.data;
 }
 
 export async function explainQuery(connectionId, payload) {
-  const response = await api.post('/connections/' + connectionId + '/explain', payload);
+  const response = await api.post(
+    '/connections/' + connectionId + '/explain',
+    payload,
+    requestTimeoutConfig(payload)
+  );
   return response.data;
 }
 
@@ -60,6 +89,7 @@ export async function exportQueryResult(format, payload) {
     },
     { responseType: 'blob' }
   );
+
   const mime =
     format === 'xlsx'
       ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'

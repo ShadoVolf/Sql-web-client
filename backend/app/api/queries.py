@@ -19,6 +19,7 @@ from app.models.queries import (
     QueryExplainRequest,
     QueryExplainResponse,
     QueryHistoryItem,
+    QueryLimitsResponse,
     QueryRerunRequest,
     QueryRerunResponse,
     QueryResultExportRequest,
@@ -38,6 +39,11 @@ from app.services.query_history import (
     get_query_history_entry,
     list_query_history,
     record_query_history,
+)
+from app.services.query_safety import (
+    ensure_where_safety,
+    get_query_limits,
+    validate_query_limits,
 )
 
 router = APIRouter(tags=["queries"])
@@ -60,7 +66,12 @@ def _execute_query_sync(
 ) -> QueryExecuteResponse:
     started = monotonic()
     try:
+        effective_limit, effective_timeout = validate_query_limits(
+            payload.limit, payload.timeout_ms
+        )
         ensure_sql_allowed(role, payload.sql, allow_multiple=False)
+        statements = split_script_statements(payload.sql)
+        warning = ensure_where_safety(statements, confirm_no_where=payload.confirm_no_where)
         config = get_connection_config(connection_id)
         if payload.database:
             config.database = payload.database
@@ -70,9 +81,10 @@ def _execute_query_sync(
                 connection_id=connection_id,
                 config=config,
                 sql=payload.sql,
-                limit=payload.limit,
-                timeout_ms=payload.timeout_ms,
+                limit=effective_limit,
+                timeout_ms=effective_timeout,
                 query_id=payload.query_id,
+                warning=warning,
             )
         record_query_history(
             user=actor,
@@ -88,12 +100,18 @@ def _execute_query_sync(
                 connection_id=connection_id,
                 action="query_execute",
                 object_name=format_object_name("sql", payload.database),
-                details={"query_id": executed.query_id, "kind": executed.kind},
+                details={
+                    "query_id": executed.query_id,
+                    "kind": executed.kind,
+                    "warning": executed.warning,
+                },
                 rows_affected=executed.row_count,
                 duration_ms=executed.duration_ms,
             )
         return QueryExecuteResponse(**asdict(executed))
     except Exception as exc:
+        if getattr(exc, "code", None) == "missing_where_confirmation":
+            raise
         duration_ms = int((monotonic() - started) * 1000)
         record_query_history(
             user=actor,
@@ -124,7 +142,12 @@ def _execute_script_sync(
 ) -> ScriptExecuteResponse:
     started = monotonic()
     try:
+        effective_limit, effective_timeout = validate_query_limits(
+            payload.limit, payload.timeout_ms
+        )
         ensure_sql_allowed(role, payload.sql, allow_multiple=True)
+        statements = split_script_statements(payload.sql)
+        warning = ensure_where_safety(statements, confirm_no_where=payload.confirm_no_where)
         config = get_connection_config(connection_id)
         if payload.database:
             config.database = payload.database
@@ -134,10 +157,11 @@ def _execute_script_sync(
                 connection_id=connection_id,
                 config=config,
                 sql=payload.sql,
-                limit=payload.limit,
-                timeout_ms=payload.timeout_ms,
+                limit=effective_limit,
+                timeout_ms=effective_timeout,
                 query_id=payload.query_id,
                 stop_on_error=payload.stop_on_error,
+                warning=warning,
             )
         total_rows = sum(item.row_count for item in executed.results)
         record_query_history(
@@ -157,6 +181,7 @@ def _execute_script_sync(
                 details={
                     "query_id": executed.query_id,
                     "statements": executed.executed_statements,
+                    "warning": executed.warning,
                 },
                 rows_affected=total_rows,
                 duration_ms=executed.duration_ms,
@@ -171,6 +196,8 @@ def _execute_script_sync(
             warning=executed.warning,
         )
     except Exception as exc:
+        if getattr(exc, "code", None) == "missing_where_confirmation":
+            raise
         duration_ms = int((monotonic() - started) * 1000)
         record_query_history(
             user=actor,
@@ -190,6 +217,11 @@ def _execute_script_sync(
             context={"sql_preview": payload.sql[:200]},
         )
         raise
+
+
+@router.get("/api/queries/limits", response_model=QueryLimitsResponse)
+async def api_query_limits() -> QueryLimitsResponse:
+    return QueryLimitsResponse(**get_query_limits())
 
 
 @router.post(
@@ -324,6 +356,7 @@ async def api_explain_query(
 
     def _run() -> QueryExplainResponse:
         try:
+            _, effective_timeout = validate_query_limits(None, payload.timeout_ms)
             ensure_sql_allowed(role, payload.sql, allow_multiple=False)
             config = get_connection_config(connection_id)
             if payload.database:
@@ -334,7 +367,7 @@ async def api_explain_query(
                         db,
                         kind=config.kind,
                         sql=payload.sql,
-                        timeout_ms=payload.timeout_ms,
+                        timeout_ms=effective_timeout,
                     )
             log_operation(
                 user=actor,

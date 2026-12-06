@@ -18,6 +18,7 @@ from app.db.adapters.base import (
 )
 from app.db.adapters.sqlite import _split_sql_statements
 from app.services.pool import ConnectionPoolManager
+from app.services.query_safety import validate_query_limits
 from app.services.tables import json_safe
 
 _ROW_RETURNING_HEADS = {
@@ -96,27 +97,35 @@ def _run_statement_on_adapter(
     return "execute", res_exec
 
 
+def _is_timeout_error(exc: AdapterError) -> bool:
+    msg = exc.message.lower()
+    return "таймаут" in msg or "timeout" in msg
+
+
 def execute_query(
     *,
     pool_manager: ConnectionPoolManager,
     connection_id: int,
     config: Any,
     sql: str,
-    limit: int = 500,
-    timeout_ms: int = 30000,
+    limit: int | None = None,
+    timeout_ms: int | None = None,
     query_id: str | None = None,
+    warning: str | None = None,
 ) -> ExecutedQuery:
     """Выполняет одиночный SQL-запрос через пул с регистрацией query_id для отмены."""
     clean_sql = sql.strip()
     if not clean_sql:
         raise AppError(code="empty_sql", message="Текст SQL-запроса пуст", http_status=400)
 
+    effective_limit, effective_timeout = validate_query_limits(limit, timeout_ms)
     qid = (query_id or "").strip() or uuid.uuid4().hex
-    timeout_s = max(0.1, timeout_ms / 1000.0)
-
+    timeout_s = max(0.1, effective_timeout / 1000.0)
     started = monotonic()
     cancelled = False
+    timed_out = False
     stmt_kind = "select" if is_row_returning_sql(clean_sql) else "execute"
+
     with pool_manager.checkout(connection_id, config) as adapter:
         with pool_manager.track_query(
             qid,
@@ -129,17 +138,30 @@ def execute_query(
                 stmt_kind, raw = _run_statement_on_adapter(
                     adapter,
                     clean_sql,
-                    limit=limit,
-                    timeout_ms=timeout_ms,
+                    limit=effective_limit,
+                    timeout_ms=effective_timeout,
                 )
-            except QueryExecutionError:
+            except QueryExecutionError as exc:
                 if pool_manager.was_cancelled(qid):
                     cancelled = True
+                    raw = None
+                elif pool_manager.was_timed_out(qid) or _is_timeout_error(exc):
+                    timed_out = True
                     raw = None
                 else:
                     raise
             if not cancelled and pool_manager.was_cancelled(qid):
                 cancelled = True
+            elif not cancelled and not timed_out and pool_manager.was_timed_out(qid):
+                timed_out = True
+
+    if timed_out:
+        raise AppError(
+            code="query_timeout",
+            message=f"Превышена максимальная длительность выполнения ({effective_timeout} мс)",
+            http_status=408,
+            details={"timeout_ms": effective_timeout},
+        )
 
     if cancelled:
         return ExecutedQuery(
@@ -151,21 +173,22 @@ def execute_query(
             row_count=0,
             truncated=False,
             duration_ms=int((monotonic() - started) * 1000),
-            message="Запрос отменен пользователем",
+            message="Выполнение запроса отменено",
+            warning=warning,
         )
 
     if stmt_kind == "select":
         assert isinstance(raw, QueryResult)
-        safe_rows = [[json_safe(cell) for cell in row] for row in raw.rows]
         return ExecutedQuery(
             query_id=qid,
             status="ok",
             kind="select",
             columns=raw.columns,
-            rows=safe_rows,
+            rows=[[json_safe(cell) for cell in row] for row in raw.rows],
             row_count=raw.row_count,
             truncated=raw.truncated,
             duration_ms=raw.duration_ms,
+            warning=warning,
         )
 
     assert isinstance(raw, ExecuteResult)
@@ -179,6 +202,7 @@ def execute_query(
         truncated=False,
         duration_ms=raw.duration_ms,
         message=raw.message or f"Затронуто строк: {raw.row_count}",
+        warning=warning,
     )
 
 
@@ -237,10 +261,11 @@ def execute_script(
     connection_id: int,
     config: Any,
     sql: str,
-    limit: int = 500,
-    timeout_ms: int = 30000,
+    limit: int | None = None,
+    timeout_ms: int | None = None,
     query_id: str | None = None,
     stop_on_error: bool = True,
+    warning: str | None = None,
 ) -> ExecutedScript:
     """Выполняет сценарий из нескольких SQL-операторов."""
     statements = split_script_statements(sql)
@@ -249,11 +274,14 @@ def execute_script(
             code="empty_sql", message="Сценарий не содержит SQL-операторов", http_status=400
         )
 
+    effective_limit, effective_timeout = validate_query_limits(limit, timeout_ms)
     qid = (query_id or "").strip() or uuid.uuid4().hex
-    timeout_s = max(0.1, timeout_ms / 1000.0)
+    timeout_s = max(0.1, effective_timeout / 1000.0)
     started = monotonic()
     results: list[ExecutedStatementItem] = []
     cancelled = False
+    timed_out_idx: int | None = None
+    timed_out_sql: str | None = None
 
     with pool_manager.checkout(connection_id, config) as adapter:
         with pool_manager.track_query(
@@ -267,13 +295,19 @@ def execute_script(
                 if pool_manager.was_cancelled(qid):
                     cancelled = True
                     break
+                elapsed_ms = int((monotonic() - started) * 1000)
+                if pool_manager.was_timed_out(qid) or elapsed_ms >= effective_timeout:
+                    timed_out_idx = idx
+                    timed_out_sql = stmt
+                    break
+                remaining_ms = max(100, effective_timeout - elapsed_ms)
                 stmt_kind = "select" if is_row_returning_sql(stmt) else "execute"
                 try:
                     stmt_kind, raw = _run_statement_on_adapter(
                         adapter,
                         stmt,
-                        limit=limit,
-                        timeout_ms=timeout_ms,
+                        limit=effective_limit,
+                        timeout_ms=remaining_ms,
                     )
                     if stmt_kind == "select":
                         assert isinstance(raw, QueryResult)
@@ -307,6 +341,10 @@ def execute_script(
                     if pool_manager.was_cancelled(qid):
                         cancelled = True
                         break
+                    if pool_manager.was_timed_out(qid) or _is_timeout_error(exc):
+                        timed_out_idx = idx
+                        timed_out_sql = stmt
+                        break
                     if stop_on_error:
                         raise AppError(
                             code="script_execution_error",
@@ -324,6 +362,21 @@ def execute_script(
                         )
                     )
 
+    if timed_out_idx is not None:
+        raise AppError(
+            code="query_timeout",
+            message=(
+                f"Сценарий прерван на операторе #{timed_out_idx}: "
+                f"превышена максимальная длительность ({effective_timeout} мс)"
+            ),
+            http_status=408,
+            details={
+                "timeout_ms": effective_timeout,
+                "statement_index": timed_out_idx,
+                "sql": timed_out_sql,
+            },
+        )
+
     return ExecutedScript(
         query_id=qid,
         status="cancelled" if cancelled else "ok",
@@ -331,4 +384,5 @@ def execute_script(
         total_statements=len(statements),
         executed_statements=len(results),
         duration_ms=int((monotonic() - started) * 1000),
+        warning=warning,
     )

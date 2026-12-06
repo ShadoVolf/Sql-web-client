@@ -39,6 +39,12 @@ class Settings(BaseSettings):
     pool_idle_timeout: float = 300.0
     pool_query_timeout: float = 30.0
 
+    # Защита при выполнении SQL-запросов (P3.11)
+    query_default_limit: int = 500
+    query_max_rows: int = 5000
+    query_default_timeout_ms: int = 30000
+    query_max_timeout_ms: int = 120000
+
     # Фоновый мониторинг статусов подключений (P1.8)
     monitor_enabled: bool = True
     monitor_interval_seconds: int = 30

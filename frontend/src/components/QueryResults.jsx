@@ -129,7 +129,7 @@ export default function QueryResults({ result, connectionId }) {
           {data.truncated && (
             <span className="badge bg-info text-dark">Достигнут лимит строк</span>
           )}
-          {data.warning && <span className="text-warning fw-semibold">{data.warning}</span>}
+          {data.warning && <span className="badge bg-warning text-dark">{data.warning}</span>}
           {renderExportButtons(data)}
         </div>
         <SingleResultView item={data} />
@@ -151,6 +151,7 @@ export default function QueryResults({ result, connectionId }) {
           Операторов: {script.executed_statements} из {script.total_statements}
         </span>
         <span>Общее время: {script.duration_ms} мс</span>
+        {script.warning && <span className="badge bg-warning text-dark">{script.warning}</span>}
         {renderExportButtons(current, current ? `stmt_${current.statement_index}` : '')}
       </div>
 
