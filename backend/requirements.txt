@@ -1,0 +1,17 @@
+# Sql-web-client: runtime-зависимости (Python 3.11+)
+# Сервер и API
+fastapi>=0.115
+uvicorn[standard]>=0.30
+gunicorn>=22.0
+pydantic>=2.7
+pydantic-settings>=2.3
+
+# Служебная БД и работа с СУБД
+SQLAlchemy>=2.0
+PyMySQL>=1.1
+cryptography>=42.0
+
+# Адаптеры следующих этапов подключаются по мере реализации:
+# pyodbc>=5.0        (MSSQL, P1.4; требует Microsoft ODBC Driver 18)
+# ibm_db>=3.2        (IBM Db2, P1.5)
+# dbf>=0.98          (.dbf, P4.2)

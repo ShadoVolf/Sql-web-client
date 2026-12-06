@@ -1,0 +1,22 @@
+[project]
+name = "sql-web-client"
+version = "0.1.0"
+description = "Web-клиент для работы с MySQL, MSSQL, SQLite, Db2, .dbf и .mdb"
+requires-python = ">=3.11"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["app", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "B"]
+ignore = ["E501"]
+
+[tool.black]
+line-length = 100
+target-version = ["py311"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
