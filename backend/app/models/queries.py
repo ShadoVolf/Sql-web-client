@@ -27,3 +27,16 @@ class QueryExecuteResponse(BaseModel):
     duration_ms: int = 0
     message: str = ""
     warning: str | None = None
+
+
+class QueryCancelResponse(BaseModel):
+    query_id: str
+    cancelled: bool
+
+
+class ActiveQueryInfo(BaseModel):
+    query_id: str
+    connection_id: int
+    elapsed_ms: int
+    timeout_ms: int
+    sql_preview: str

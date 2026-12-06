@@ -201,6 +201,7 @@ class ConnectionPoolManager:
         self._lock = threading.Lock()
         self._pools: dict[int, ConnectionPool] = {}
         self._active_queries: dict[str, ActiveQuery] = {}
+        self._cancelled_queries: set[str] = set()
         self._default_settings = default_settings or PoolSettings()
 
     def get_pool(self, connection_id: int, config: ConnectionConfig) -> ConnectionPool:
@@ -256,13 +257,33 @@ class ConnectionPoolManager:
         finally:
             with self._lock:
                 self._active_queries.pop(query_id, None)
+                self._cancelled_queries.discard(query_id)
 
     def cancel_query(self, query_id: str) -> bool:
         with self._lock:
             entry = self._active_queries.get(query_id)
-        if entry is None:
-            return False
+            if entry is None:
+                return False
+            self._cancelled_queries.add(query_id)
         return entry.adapter.cancel()
+
+    def was_cancelled(self, query_id: str) -> bool:
+        with self._lock:
+            return query_id in self._cancelled_queries
+
+    def list_active_queries(self) -> list[dict[str, object]]:
+        now = monotonic()
+        with self._lock:
+            return [
+                {
+                    "query_id": q.query_id,
+                    "connection_id": q.connection_id,
+                    "elapsed_ms": int((now - q.started_at) * 1000),
+                    "timeout_ms": int(q.timeout_s * 1000),
+                    "sql_preview": q.sql_preview,
+                }
+                for q in self._active_queries.values()
+            ]
 
     def cancel_hung_queries(self) -> list[str]:
         now = monotonic()

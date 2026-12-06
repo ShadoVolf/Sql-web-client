@@ -7,7 +7,12 @@ from dataclasses import asdict
 
 from fastapi import APIRouter, Request
 
-from app.models.queries import QueryExecuteRequest, QueryExecuteResponse
+from app.models.queries import (
+    ActiveQueryInfo,
+    QueryCancelResponse,
+    QueryExecuteRequest,
+    QueryExecuteResponse,
+)
 from app.services.audit import format_object_name, log_error, log_operation, resolve_request_user
 from app.services.connections import get_connection_config
 from app.services.metrics import measure_access
@@ -75,3 +80,17 @@ async def api_execute_query(
             raise
 
     return await asyncio.to_thread(_run)
+
+
+@router.post("/api/queries/{query_id}/cancel", response_model=QueryCancelResponse)
+async def api_cancel_query(query_id: str, request: Request) -> QueryCancelResponse:
+    pool_mgr = _get_pool_manager(request)
+    cancelled = await asyncio.to_thread(pool_mgr.cancel_query, query_id)
+    return QueryCancelResponse(query_id=query_id, cancelled=cancelled)
+
+
+@router.get("/api/queries/active", response_model=list[ActiveQueryInfo])
+async def api_list_active_queries(request: Request) -> list[ActiveQueryInfo]:
+    pool_mgr = _get_pool_manager(request)
+    items = pool_mgr.list_active_queries()
+    return [ActiveQueryInfo(**item) for item in items]

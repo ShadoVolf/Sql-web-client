@@ -5,10 +5,11 @@ from __future__ import annotations
 import re
 import uuid
 from dataclasses import dataclass
+from time import monotonic
 from typing import Any
 
 from app.core.errors import AppError
-from app.db.adapters.base import ConnectionAdapter, ExecuteResult, QueryResult
+from app.db.adapters.base import ConnectionAdapter, ExecuteResult, QueryExecutionError, QueryResult
 from app.services.pool import ConnectionPoolManager
 from app.services.tables import json_safe
 
@@ -106,6 +107,9 @@ def execute_query(
     qid = (query_id or "").strip() or uuid.uuid4().hex
     timeout_s = max(0.1, timeout_ms / 1000.0)
 
+    started = monotonic()
+    cancelled = False
+    stmt_kind = "select" if is_row_returning_sql(clean_sql) else "execute"
     with pool_manager.checkout(connection_id, config) as adapter:
         with pool_manager.track_query(
             qid,
@@ -114,12 +118,34 @@ def execute_query(
             timeout_s=timeout_s,
             sql_preview=clean_sql,
         ):
-            stmt_kind, raw = _run_statement_on_adapter(
-                adapter,
-                clean_sql,
-                limit=limit,
-                timeout_ms=timeout_ms,
-            )
+            try:
+                stmt_kind, raw = _run_statement_on_adapter(
+                    adapter,
+                    clean_sql,
+                    limit=limit,
+                    timeout_ms=timeout_ms,
+                )
+            except QueryExecutionError:
+                if pool_manager.was_cancelled(qid):
+                    cancelled = True
+                    raw = None
+                else:
+                    raise
+            if not cancelled and pool_manager.was_cancelled(qid):
+                cancelled = True
+
+    if cancelled:
+        return ExecutedQuery(
+            query_id=qid,
+            status="cancelled",
+            kind=stmt_kind,
+            columns=[],
+            rows=[],
+            row_count=0,
+            truncated=False,
+            duration_ms=int((monotonic() - started) * 1000),
+            message="Запрос отменен пользователем",
+        )
 
     if stmt_kind == "select":
         assert isinstance(raw, QueryResult)
