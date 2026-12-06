@@ -1,0 +1,183 @@
+"""Построение безопасного SQL чтения таблиц для разных СУБД (P2.1).
+
+Имена объектов только экранируются после сверки с метаданными.
+Значения фильтров всегда уходят параметрами, не интерполяцией.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(slots=True, frozen=True)
+class SqlStatement:
+    """SQL-текст и параметры к нему."""
+
+    sql: str
+    params: list[Any]
+
+
+def quote_ident(kind: str, name: str) -> str:
+    """Экранирует идентификатор в синтаксисе конкретной СУБД."""
+    if kind == "mysql":
+        return "`" + name.replace("`", "``") + "`"
+    if kind == "mssql":
+        return "[" + name.replace("]", "]]") + "]"
+    return '"' + name.replace('"', '""') + '"'
+
+
+def placeholder(kind: str) -> str:
+    """Плейсхолдер параметра: PyMySQL использует %s, остальные драйверы — ?."""
+    return "%s" if kind == "mysql" else "?"
+
+
+def like_escape_clause() -> str:
+    """Единое экранирование спецсимволов LIKE."""
+    return "ESCAPE '\\'"
+
+
+def escape_like(value: str) -> str:
+    """Экранирует \\, % и _ в пользовательском фрагменте LIKE."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def qualify_table(
+    kind: str,
+    table: str,
+    *,
+    database: str | None = None,
+    schema: str | None = None,
+) -> str:
+    """Возвращает квалифицированное и экранированное имя таблицы."""
+    quoted_table = quote_ident(kind, table)
+    if kind == "mysql":
+        if database:
+            return f"{quote_ident(kind, database)}.{quoted_table}"
+        return quoted_table
+    if kind == "mssql":
+        schema_name = schema or "dbo"
+        quoted_schema = quote_ident(kind, schema_name)
+        if database:
+            return f"{quote_ident(kind, database)}.{quoted_schema}.{quoted_table}"
+        return f"{quoted_schema}.{quoted_table}"
+    if kind == "sqlite":
+        schema_name = schema or database or "main"
+        return f"{quote_ident(kind, schema_name)}.{quoted_table}"
+    if schema or database:
+        return f"{quote_ident(kind, schema or database or '')}.{quoted_table}"
+    return quoted_table
+
+
+def text_expr(kind: str, quoted_column: str) -> str:
+    """Выражение приведения колонки к тексту для полнотекстового поиска."""
+    if kind == "mssql":
+        return f"LOWER(CAST({quoted_column} AS NVARCHAR(MAX)))"
+    if kind == "mysql":
+        return f"LOWER(CAST({quoted_column} AS CHAR))"
+    if kind == "db2":
+        return f"LOWER(CAST({quoted_column} AS VARCHAR(4000)))"
+    return f"LOWER(CAST({quoted_column} AS TEXT))"
+
+
+def _where(
+    kind: str,
+    filters_sql: list[str],
+) -> str:
+    if not filters_sql:
+        return ""
+    return " WHERE " + " AND ".join(filters_sql)
+
+
+def build_filter_clause(
+    kind: str,
+    quoted_column: str,
+    op: str,
+    value: Any,
+) -> tuple[str, list[Any]]:
+    """Фрагмент WHERE для одного фильтра колонки."""
+    ph = placeholder(kind)
+    if op == "isnull":
+        return f"{quoted_column} IS NULL", []
+    if op == "notnull":
+        return f"{quoted_column} IS NOT NULL", []
+    if op == "eq":
+        return f"{quoted_column} = {ph}", [value]
+    if op == "neq":
+        return f"{quoted_column} <> {ph}", [value]
+    if op == "gt":
+        return f"{quoted_column} > {ph}", [value]
+    if op == "gte":
+        return f"{quoted_column} >= {ph}", [value]
+    if op == "lt":
+        return f"{quoted_column} < {ph}", [value]
+    if op == "lte":
+        return f"{quoted_column} <= {ph}", [value]
+    if op == "contains":
+        pattern = f"%{escape_like(str(value))}%"
+        return f"{text_expr(kind, quoted_column)} LIKE {ph} {like_escape_clause()}", [
+            pattern.lower()
+        ]
+    if op == "starts":
+        pattern = f"{escape_like(str(value))}%"
+        return f"{text_expr(kind, quoted_column)} LIKE {ph} {like_escape_clause()}", [
+            pattern.lower()
+        ]
+    raise ValueError(f"Неизвестный оператор фильтра: {op}")
+
+
+def build_order_by(kind: str, sorts: list[tuple[str, str]]) -> str:
+    """ORDER BY из уже проверенных пар (колонка, asc|desc)."""
+    if not sorts:
+        return ""
+    parts = [
+        f"{quote_ident(kind, column)} {'DESC' if direction == 'desc' else 'ASC'}"
+        for column, direction in sorts
+    ]
+    return " ORDER BY " + ", ".join(parts)
+
+
+def build_limit(kind: str, *, limit: int, offset: int) -> tuple[str, list[Any]]:
+    """Фрагмент ограничения страницы. Для MSSQL и Db2 нужен предшествующий ORDER BY."""
+    ph = placeholder(kind)
+    if kind in {"mssql", "db2"}:
+        return f" OFFSET {ph} ROWS FETCH NEXT {ph} ROWS ONLY", [offset, limit]
+    return f" LIMIT {ph} OFFSET {ph}", [limit, offset]
+
+
+def build_count_sql(
+    kind: str,
+    qualified_table: str,
+    where_parts: list[str],
+    where_params: list[Any],
+) -> SqlStatement:
+    """SELECT COUNT(*) с теми же фильтрами, что и выборка страницы."""
+    sql = f"SELECT COUNT(*) AS total FROM {qualified_table}{_where(kind, where_parts)}"
+    return SqlStatement(sql=sql, params=list(where_params))
+
+
+def build_select_sql(
+    kind: str,
+    qualified_table: str,
+    columns: list[str],
+    where_parts: list[str],
+    where_params: list[Any],
+    sorts: list[tuple[str, str]],
+    *,
+    limit: int,
+    offset: int,
+) -> SqlStatement:
+    """SELECT страницы строк."""
+    if columns:
+        select_list = ", ".join(quote_ident(kind, name) for name in columns)
+    else:
+        select_list = "*"
+    order = build_order_by(kind, sorts)
+    if kind in {"mssql", "db2"} and not order:
+        order = " ORDER BY (SELECT 1)" if kind == "mssql" else " ORDER BY 1"
+    limit_sql, limit_params = build_limit(kind, limit=limit, offset=offset)
+    sql = (
+        f"SELECT {select_list} FROM {qualified_table}"
+        f"{_where(kind, where_parts)}{order}{limit_sql}"
+    )
+    return SqlStatement(sql=sql, params=[*where_params, *limit_params])

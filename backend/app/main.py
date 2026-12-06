@@ -8,6 +8,7 @@ from fastapi import FastAPI
 
 from app.api.connections import router as connections_router
 from app.api.health import router as health_router
+from app.api.tables import router as tables_router
 from app.api.ws import router as ws_router
 from app.core.config import get_settings
 from app.core.errors import install_error_handlers
@@ -68,6 +69,7 @@ def create_app() -> FastAPI:
     install_error_handlers(app)
     app.include_router(health_router)
     app.include_router(connections_router)
+    app.include_router(tables_router)
     app.include_router(ws_router)
 
     @app.get("/", tags=["service"])
