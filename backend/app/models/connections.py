@@ -1,0 +1,102 @@
+"""Pydantic-схемы REST API подключений и дерева метаданных (P1.10)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+
+class ConnectionCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    kind: str = Field(..., min_length=1, max_length=20)
+    params: dict[str, Any] = Field(default_factory=dict)
+    password: str = ""
+    read_only: bool = False
+
+
+class ConnectionUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    kind: str | None = Field(default=None, min_length=1, max_length=20)
+    params: dict[str, Any] | None = None
+    password: str | None = None
+    read_only: bool | None = None
+
+
+class ConnectionTestPayload(BaseModel):
+    kind: str = Field(..., min_length=1, max_length=20)
+    params: dict[str, Any] = Field(default_factory=dict)
+    password: str = ""
+    read_only: bool = False
+
+
+class ServerStatusInfo(BaseModel):
+    checked_at: str
+    status: str
+    latency_ms: int | None = None
+    error: str | None = None
+
+
+class ConnectionResponse(BaseModel):
+    id: int
+    name: str
+    kind: str
+    params: dict[str, Any]
+    has_password: bool
+    read_only: bool
+    created_at: str
+    updated_at: str
+    latest_status: ServerStatusInfo | None = None
+
+
+class TestConnectionResponse(BaseModel):
+    ok: bool
+    latency_ms: int
+    server_version: str | None = None
+    error: str | None = None
+
+
+class TableItemResponse(BaseModel):
+    name: str
+    schema: str | None = None
+    table_type: str = "table"
+
+
+class ColumnItemResponse(BaseModel):
+    name: str
+    data_type: str
+    nullable: bool = True
+    primary_key: bool = False
+    default: str | None = None
+    max_length: int | None = None
+
+
+class IndexItemResponse(BaseModel):
+    name: str
+    columns: list[str]
+    unique: bool = False
+    primary: bool = False
+
+
+class TableMetadataResponse(BaseModel):
+    table: str
+    database: str | None = None
+    columns: list[ColumnItemResponse]
+    indexes: list[IndexItemResponse]
+
+
+class TableTreeNode(BaseModel):
+    name: str
+    schema: str | None = None
+    table_type: str = "table"
+    columns: list[ColumnItemResponse] = Field(default_factory=list)
+
+
+class DatabaseTreeNode(BaseModel):
+    database: str
+    tables: list[TableTreeNode] = Field(default_factory=list)
+
+
+class ConnectionTreeResponse(BaseModel):
+    connection_id: int
+    databases: list[DatabaseTreeNode] = Field(default_factory=list)
