@@ -122,6 +122,8 @@ class ExecuteResult:
 class TestConnectionResult:
     """Результат проверки доступности источника данных."""
 
+    __test__ = False
+
     ok: bool
     latency_ms: int
     server_version: str | None = None

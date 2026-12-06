@@ -1,5 +1,6 @@
 """Адаптеры подключений к СУБД."""
 
+from app.db.adapters import sqlite as _sqlite  # noqa: F401
 from app.db.adapters.base import (
     AdapterError,
     ColumnInfo,
