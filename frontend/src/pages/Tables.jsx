@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import DataGrid from '../components/DataGrid.jsx';
+import TableToolbar from '../components/TableToolbar.jsx';
 import { fetchRows, saveChanges } from '../api/tables.js';
 import { useTableSelection } from '../state/table-selection.jsx';
 
@@ -120,6 +121,9 @@ export default function Tables() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
+  const [search, setSearch] = useState('');
+  const [sort, setSort] = useState([]);
+  const [filters, setFilters] = useState([]);
   const [selectedKeys, setSelectedKeys] = useState(new Set());
   const [gridApi, setGridApi] = useState(null);
   const tempRowId = useRef(0);
@@ -129,8 +133,11 @@ export default function Tables() {
   );
 
   const loadPages = useCallback(
-    async (pages, { silent = false } = {}) => {
+    async (pages, { silent = false, query } = {}) => {
       if (!selection) return;
+      const activeSearch = query ? query.search : search;
+      const activeSort = query ? query.sort : sort;
+      const activeFilters = query ? query.filters : filters;
       if (!silent) setLoading(true);
       try {
         const base = await fetchRows(selection.connectionId, {
@@ -138,6 +145,9 @@ export default function Tables() {
           table: selection.table,
           page: 1,
           pageSize: PAGE_SIZE,
+          sort: activeSort,
+          filters: activeFilters,
+          search: activeSearch,
         });
         const pk = base.primary_key || [];
         let collected = [...base.rows];
@@ -148,6 +158,9 @@ export default function Tables() {
             table: selection.table,
             page,
             pageSize: PAGE_SIZE,
+            sort: activeSort,
+            filters: activeFilters,
+            search: activeSearch,
           });
           collected = collected.concat(next.rows);
           loaded = page;
@@ -167,7 +180,7 @@ export default function Tables() {
         if (!silent) setLoading(false);
       }
     },
-    [selection]
+    [selection, search, sort, filters]
   );
 
   useEffect(() => {
@@ -178,10 +191,13 @@ export default function Tables() {
     setRows([]);
     setTotal(0);
     setPagesLoaded(0);
+    setSearch('');
+    setSort([]);
+    setFilters([]);
     setSelectedKeys(new Set());
     setError(null);
     setNotice(null);
-    loadPages(1);
+    loadPages(1, { query: { search: '', sort: [], filters: [] } });
     // перезагрузка при смене выбранной таблицы
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectionKey]);
@@ -330,6 +346,21 @@ export default function Tables() {
     loadPages,
   ]);
 
+  const applyQuery = useCallback(
+    async (nextQuery) => {
+      if (unsavedCount > 0) return;
+      setSearch(nextQuery.search);
+      setSort(nextQuery.sort);
+      setFilters(nextQuery.filters);
+      await loadPages(1, { query: nextQuery });
+    },
+    [loadPages, unsavedCount]
+  );
+
+  const resetQuery = useCallback(() => {
+    applyQuery({ search: '', sort: [], filters: [] });
+  }, [applyQuery]);
+
   const loadMore = useCallback(async () => {
     if (unsavedCount > 0) return;
     await loadPages(pagesLoaded + 1, { silent: true });
@@ -367,6 +398,17 @@ export default function Tables() {
         )}
       </div>
 
+      {columns.length > 0 && (
+        <TableToolbar
+          columns={columns}
+          search={search}
+          sort={sort}
+          filters={filters}
+          disabled={loading || saving || unsavedCount > 0}
+          onApply={applyQuery}
+          onReset={resetQuery}
+        />
+      )}
       {editable && (
         <div className="d-flex gap-2 mb-2">
           <button type="button" className="btn btn-sm btn-outline-primary" onClick={addRow}>
