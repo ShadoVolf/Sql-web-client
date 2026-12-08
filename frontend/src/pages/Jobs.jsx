@@ -6,6 +6,7 @@ import {
   deleteJob,
   fetchJobRuns,
   fetchJobs,
+  fetchNextRuns,
   runJobNow,
   setJobEnabled,
   updateJob,
@@ -138,12 +139,14 @@ function formFromJob(job) {
 }
 
 // Страница заданий планировщика: список, создание, редактирование (P5.6),
-// журнал запусков, ручной запуск и переключение заданий (P5.7).
+// журнал запусков, ручной запуск и переключение заданий (P5.7),
+// список ближайших запусков (P5.8).
 export default function Jobs() {
   const [jobs, setJobs] = useState([]);
   const [connections, setConnections] = useState([]);
   const [runs, setRuns] = useState([]);
   const [runsFilter, setRunsFilter] = useState('');
+  const [nextRuns, setNextRuns] = useState([]);
   const [error, setError] = useState(null);
   const [statusMsg, setStatusMsg] = useState(null);
   const [showForm, setShowForm] = useState(false);
@@ -166,13 +169,22 @@ export default function Jobs() {
     }
   }, []);
 
+  const loadNextRuns = useCallback(async () => {
+    try {
+      setNextRuns(await fetchNextRuns());
+    } catch (err) {
+      setError(err.message || 'Не удалось загрузить ближайшие запуски');
+    }
+  }, []);
+
   useEffect(() => {
     loadJobs();
     loadRuns();
+    loadNextRuns();
     fetchConnections()
       .then(setConnections)
       .catch(() => {});
-  }, [loadJobs, loadRuns]);
+  }, [loadJobs, loadRuns, loadNextRuns]);
 
   const selectedKind = useMemo(() => {
     const conn = connections.find((item) => String(item.id) === String(form.connectionId));
@@ -231,6 +243,7 @@ export default function Jobs() {
       }
       setShowForm(false);
       await loadJobs();
+      await loadNextRuns();
     } catch (err) {
       setError(err.message || 'Не удалось сохранить задание');
     } finally {
@@ -248,7 +261,7 @@ export default function Jobs() {
     try {
       await deleteJob(job.id);
       setStatusMsg('Задание "' + job.name + '" удалено');
-      await Promise.all([loadJobs(), loadRuns(runsFilter || undefined)]);
+      await Promise.all([loadJobs(), loadRuns(runsFilter || undefined), loadNextRuns()]);
     } catch (err) {
       setError(err.message || 'Не удалось удалить задание');
     } finally {
@@ -264,6 +277,7 @@ export default function Jobs() {
       await setJobEnabled(job.id, !job.enabled);
       setStatusMsg('Задание "' + job.name + '" ' + (job.enabled ? 'выключено' : 'включено'));
       await loadJobs();
+      await loadNextRuns();
     } catch (err) {
       setError(err.message || 'Не удалось изменить состояние задания');
     } finally {
@@ -279,6 +293,7 @@ export default function Jobs() {
       const run = await runJobNow(job.id);
       setStatusMsg('Задание "' + job.name + '" запущено вручную (запуск #' + run.run_id + ')');
       await loadRuns(runsFilter || undefined);
+      await loadNextRuns();
     } catch (err) {
       setError(err.message || 'Не удалось запустить задание');
     } finally {
@@ -368,6 +383,38 @@ export default function Jobs() {
                         Удалить
                       </button>
                     </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-header fw-semibold">Ближайшие запуски</div>
+        <div className="card-body p-0">
+          {nextRuns.length === 0 ? (
+            <div className="p-3 text-muted">
+              Включенных заданий с расписанием нет.
+            </div>
+          ) : (
+            <table className="table table-sm table-hover align-middle mb-0">
+              <thead>
+                <tr>
+                  <th>Время</th>
+                  <th>Задание</th>
+                  <th>Тип</th>
+                  <th>Расписание</th>
+                </tr>
+              </thead>
+              <tbody>
+                {nextRuns.map((item) => (
+                  <tr key={item.job_id}>
+                    <td className="text-nowrap">{formatDateTime(item.next_run)}</td>
+                    <td className="fw-semibold">{item.job_name}</td>
+                    <td>{TYPE_LABELS[item.type] || item.type}</td>
+                    <td className="text-nowrap">{scheduleText(item)}</td>
                   </tr>
                 ))}
               </tbody>
