@@ -2,7 +2,7 @@
 
 Клиент-серверное приложение для работы с базами данных MySQL, Microsoft SQL Server, SQLite, IBM Db2, файлами .dbf (dBase/FoxPro) и .mdb (Microsoft Access).
 
-Сервер - Python (FastAPI, gunicorn). Веб-интерфейс - JavaScript (React). Несколько клиентов работают с сервером через браузер. Сервер рассчитан на длительную круглосуточную работу без перезапусков.
+Веб-сервер - Python (FastAPI, gunicorn/uvicorn): он раздает REST API, WebSocket и собранную статику фронтенда. Веб-интерфейс - JavaScript (React). Несколько клиентов работают с сервером через браузер. Сервер рассчитан на длительную круглосуточную работу без перезапусков.
 
 ## Возможности
 
@@ -14,15 +14,51 @@
 - журнал всех операций, синхронизаций, статусов серверов и времени доступа к БД
 - отдельный журнал ошибок
 
+## Запуск
+
+В рантайме работает только Python: Node.js не требуется. Node.js нужен
+исключительно для сборки фронтенда и разработки UI (npm run build / npm run dev).
+
+### Без параметров командной строки (P5.12)
+
+python run.py
+
+Все настройки читаются из config.ini в директории исполняемого файла (для
+exe - рядом с exe); при первом запуске файл создается со значениями по
+умолчанию. Приоритет: переменные окружения -> config.ini -> .env -> значения
+по умолчанию. Пример настроек: backend/config.ini.example.
+
+### gunicorn (Linux/Docker, несколько воркеров)
+
+cd backend && gunicorn
+
+Приложение и адрес заданы в gunicorn.conf.py (wsgi_app), аргументы командной
+строки не нужны.
+
+### Docker
+
+docker compose up -d --build
+# веб-интерфейс: http://localhost:8000
+
+Единый контейнер: образ собирает статику фронтенда (Node.js используется только
+на этапе сборки образа) и запускает Python-сервер, который раздает и API,
+и фронтенд.
+
+### Разработка фронтенда
+
+cd frontend && npm install && npm run dev
+
+Vite (порт 5173) проксирует /api и /ws на localhost:8000.
+
 ## Статус
 
 Проект на стадии планирования. Работа ведется по [PLAN.md](PLAN.md). Каждому этапу соответствует issue в разделе Issues.
 
 ## Технологии
 
-Backend: Python 3.11+, FastAPI, gunicorn + UvicornWorker, SQLAlchemy, PyMySQL, pyodbc, ibm_db, dbf, mdbtools, APScheduler
+Backend: Python 3.11+, FastAPI, gunicorn + UvicornWorker, uvicorn (run.py), SQLAlchemy, PyMySQL, pyodbc, ibm_db, dbf, mdbtools, APScheduler
 
-Frontend: React 18, Vite, AG Grid, CodeMirror 6
+Frontend: React 18, Vite (только сборка и разработка), AG Grid, CodeMirror 6
 
 Инфраструктура: Docker, docker-compose, GitHub Actions
 
