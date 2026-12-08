@@ -1,0 +1,56 @@
+# Настройки сервера Sql-web-client. Файл читается при каждом запуске и должен
+# лежать рядом с исполняемым файлом (exe) сервера (P5.12).
+# Приоритет: переменные окружения -> этот файл -> .env -> значения по умолчанию.
+# Пути можно задавать абсолютные или относительные от расположения этого файла.
+
+[server]
+# Адрес и порт веб-интерфейса и REST API
+host = 0.0.0.0
+port = 8000
+app_env = production
+log_level = INFO
+workers = 2
+
+[database]
+# Служебная SQLite: пользователи, подключения, задания, журналы
+database_path = data/sqlweb.db
+
+[web]
+# Каталог собранного фронтенда раздается самим Python-сервером (P5.11).
+# По умолчанию при запуске из репозитория используется ../frontend/dist
+# static_dir = ../frontend/dist
+
+[security]
+# Смените перед продуктивным использованием
+secret_key = change-me-jwt
+fernet_key = change-me-fernet
+
+[pool]
+pool_max_size = 5
+pool_acquire_timeout = 5.0
+pool_idle_timeout = 300.0
+pool_query_timeout = 30.0
+
+[queries]
+query_default_limit = 500
+query_max_rows = 5000
+query_default_timeout_ms = 30000
+query_max_timeout_ms = 120000
+
+[files]
+staging_dir = data/staging
+upload_dir = data/uploads
+staging_ttl_hours = 24
+staging_cleanup_interval_seconds = 3600
+mdb_max_upload_mb = 200
+mdb_min_free_space_mb = 100
+
+[monitor]
+monitor_enabled = true
+monitor_interval_seconds = 30
+
+[scheduler]
+scheduler_timezone = Europe/Moscow
+scheduler_enabled = true
+scheduler_resync_seconds = 15
+scheduler_misfire_grace_seconds = 300
