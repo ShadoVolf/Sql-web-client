@@ -44,3 +44,11 @@ export async function fetchJobRuns(jobId) {
   });
   return response.data;
 }
+
+// Ближайшие запуски по всем заданиям (P5.8).
+export async function fetchNextRuns(limit) {
+  const response = await api.get('/jobs/next-runs', {
+    params: limit ? { limit } : {},
+  });
+  return response.data;
+}
