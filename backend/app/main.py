@@ -13,12 +13,14 @@ from app.api.jobs import router as jobs_router
 from app.api.queries import router as queries_router
 from app.api.tables import router as tables_router
 from app.api.ws import router as ws_router
+from app.api.ws import ws_manager
 from app.core.config import get_settings
 from app.core.errors import install_error_handlers
 from app.core.logging import setup_logging
 from app.db.init_db import init_db
 from app.services.monitor import StatusMonitor
 from app.services.pool import ConnectionPoolManager, PoolSettings
+from app.services.scheduler import JobSchedulerService
 from app.services.staging import StagingCleanupScheduler
 
 logger = logging.getLogger(__name__)
@@ -53,6 +55,15 @@ async def lifespan(app: FastAPI):
         monitor.start()
         staging_cleanup.start()
 
+    # Планировщик заданий: лидер выбирается локом, остальные воркеры его не дублируют
+    job_scheduler = JobSchedulerService(
+        pool_manager=pool_manager,
+        broadcaster=ws_manager,
+    )
+    app.state.job_scheduler = job_scheduler
+    if settings.scheduler_enabled:
+        job_scheduler.start()
+
     logger.info(
         "Старт %s v%s (env=%s, port=%s)",
         settings.app_name,
@@ -63,6 +74,7 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        await job_scheduler.stop()
         await staging_cleanup.stop()
         await monitor.stop()
         pool_manager.close_all()

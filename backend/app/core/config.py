@@ -59,6 +59,9 @@ class Settings(BaseSettings):
 
     # Планировщик заданий (Этап 5)
     scheduler_timezone: str = "Europe/Moscow"
+    scheduler_enabled: bool = True
+    scheduler_resync_seconds: int = 15
+    scheduler_misfire_grace_seconds: int = 300
 
     # Плановая перезагрузка воркеров gunicorn (P0.4)
     workers: int = 2
