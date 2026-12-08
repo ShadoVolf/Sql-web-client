@@ -1,15 +1,147 @@
-"""Конфигурация приложения из переменных окружения (.env)."""
+"""Конфигурация приложения: config.ini рядом с исполняемым файлом, окружение и .env (P5.12).
 
+Приоритет параметров: переменные окружения -> config.ini -> файл .env -> значения
+по умолчанию. config.ini ищется в директории исполняемого файла (exe при сборке
+PyInstaller или backend/ при запуске из репозитория) и создается автоматически
+со значениями по умолчанию при первом запуске через run.py.
+"""
+
+from __future__ import annotations
+
+import configparser
+import os
+import sys
 from functools import lru_cache
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-BASE_DIR = Path(__file__).resolve().parent.parent.parent  # backend/
+FROZEN = bool(getattr(sys, "frozen", False))  # True внутри exe, собранного PyInstaller
+
+CONFIG_FILENAME = "config.ini"
+
+# Ключи, значения которых трактуются как пути относительно файла config.ini
+_PATH_KEYS = frozenset({"database_path", "schema_path", "static_dir", "staging_dir", "upload_dir"})
+
+
+def _base_dir() -> Path:
+    """Директория исполняемого файла: exe при сборке, backend/ при запуске из репозитория."""
+    if FROZEN:
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent.parent
+
+
+BASE_DIR = _base_dir()
+
+CONFIG_INI_TEMPLATE = """\
+# Настройки сервера Sql-web-client. Файл читается при каждом запуске и должен
+# лежать рядом с исполняемым файлом (exe) сервера (P5.12).
+# Приоритет: переменные окружения -> этот файл -> .env -> значения по умолчанию.
+# Пути можно задавать абсолютные или относительные от расположения этого файла.
+
+[server]
+# Адрес и порт веб-интерфейса и REST API
+host = 0.0.0.0
+port = 8000
+app_env = production
+log_level = INFO
+workers = 2
+
+[database]
+# Служебная SQLite: пользователи, подключения, задания, журналы
+database_path = data/sqlweb.db
+
+[web]
+# Каталог собранного фронтенда раздается самим Python-сервером (P5.11).
+# По умолчанию при запуске из репозитория используется ../frontend/dist
+# static_dir = ../frontend/dist
+
+[security]
+# Смените перед продуктивным использованием
+secret_key = change-me-jwt
+fernet_key = change-me-fernet
+
+[pool]
+pool_max_size = 5
+pool_acquire_timeout = 5.0
+pool_idle_timeout = 300.0
+pool_query_timeout = 30.0
+
+[queries]
+query_default_limit = 500
+query_max_rows = 5000
+query_default_timeout_ms = 30000
+query_max_timeout_ms = 120000
+
+[files]
+staging_dir = data/staging
+upload_dir = data/uploads
+staging_ttl_hours = 24
+staging_cleanup_interval_seconds = 3600
+mdb_max_upload_mb = 200
+mdb_min_free_space_mb = 100
+
+[monitor]
+monitor_enabled = true
+monitor_interval_seconds = 30
+
+[scheduler]
+scheduler_timezone = Europe/Moscow
+scheduler_enabled = true
+scheduler_resync_seconds = 15
+scheduler_misfire_grace_seconds = 300
+"""
+
+
+def apply_config_ini(path: Path | None = None) -> Path | None:
+    """Загружает параметры из config.ini в переменные окружения (P5.12).
+
+    Уже заданные переменные окружения не переопределяются: явное окружение
+    (например, Docker) выигрывает у файла. Относительные пути ключей из
+    _PATH_KEYS раскрываются от каталога с config.ini.
+    """
+    ini_path = Path(path) if path is not None else BASE_DIR / CONFIG_FILENAME
+    if not ini_path.is_file():
+        return None
+    parser = configparser.ConfigParser()
+    try:
+        parser.read(ini_path, encoding="utf-8")
+    except configparser.Error:
+        return None
+    for section in parser.sections():
+        for key, raw_value in parser.items(section):
+            env_key = key.strip().upper()
+            value = raw_value.strip()
+            if not value or env_key in os.environ:
+                continue
+            if key.strip().lower() in _PATH_KEYS and not Path(value).is_absolute():
+                value = str((ini_path.parent / value).resolve())
+            os.environ[env_key] = value
+    return ini_path
+
+
+def ensure_default_config_ini(path: Path | None = None) -> Path:
+    """Создает config.ini с настройками по умолчанию при первом запуске (P5.12).
+
+    Вызывается запускателем run.py; конфигурация модуля файл только читает,
+    поэтому импорт в тестах и воркерах gunicorn не создает побочных файлов.
+    """
+    ini_path = Path(path) if path is not None else BASE_DIR / CONFIG_FILENAME
+    if not ini_path.exists():
+        try:
+            ini_path.write_text(CONFIG_INI_TEMPLATE, encoding="utf-8")
+        except OSError:
+            pass  # каталог недоступен для записи: работаем на встроенных значениях
+    apply_config_ini(ini_path)
+    return ini_path
+
+
+# Значения применяются до первого обращения к get_settings() (P5.12)
+apply_config_ini()
 
 
 class Settings(BaseSettings):
-    """Все параметры сервера читаются из окружения или файла .env."""
+    """Все параметры сервера: окружение -> config.ini -> .env -> значения по умолчанию."""
 
     model_config = SettingsConfigDict(
         env_file=BASE_DIR / ".env",
@@ -27,9 +159,13 @@ class Settings(BaseSettings):
     # Служебная БД SQLite (пользователи, подключения, задания, журналы)
     database_path: Path = BASE_DIR / "data" / "sqlweb.db"
     # DDL служебных таблиц (P0.7)
-    schema_path: Path = BASE_DIR.parent / "docs" / "schema.sql"
+    schema_path: Path = (
+        BASE_DIR / "docs" / "schema.sql" if FROZEN else BASE_DIR.parent / "docs" / "schema.sql"
+    )
     # Каталог собранного фронтенда: раздается Python-сервером без nginx и Node.js (P5.11)
-    static_dir: Path = BASE_DIR.parent / "frontend" / "dist"
+    static_dir: Path = (
+        BASE_DIR / "frontend-dist" if FROZEN else BASE_DIR.parent / "frontend" / "dist"
+    )
 
     # Ключи безопасности (заполняются до релиза; разные по назначению)
     secret_key: str = "change-me-jwt"

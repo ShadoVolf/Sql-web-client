@@ -1,6 +1,6 @@
 """Конфигурация gunicorn: длительная работа без перезапусков.
 
-Запуск: gunicorn app.main:app -c gunicorn.conf.py
+Запуск: gunicorn - без аргументов, приложение задано в wsgi_app ниже (P5.12).
 Политики надежности: несколько воркеров UvicornWorker и плановая
 перезагрузка по числу запросов (защита от утечек памяти).
 """
@@ -8,6 +8,10 @@
 from app.core.config import get_settings
 
 settings = get_settings()
+
+# Приложение задается в конфигурации, поэтому gunicorn запускается без
+# аргументов командной строки (P5.12).
+wsgi_app = "app.main:app"
 
 # UvicornWorker обслуживает FastAPI (ASGI), включая WebSocket.
 worker_class = "uvicorn.workers.UvicornWorker"
