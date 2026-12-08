@@ -11,6 +11,12 @@ from typing import Any
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.db.service_db import service_db_session
+from app.services.schedules import (
+    compute_next_run,
+    ensure_once_in_future,
+    format_next_run,
+    validate_schedule_value,
+)
 
 JOB_TYPES: tuple[str, ...] = ("query", "script", "sync")
 SCHEDULE_TYPES: tuple[str, ...] = ("once", "cron", "interval")
@@ -119,23 +125,25 @@ def validate_job_payload(job_type: str, payload: Any) -> dict[str, Any]:
     return {"sync_task_id": task_id}
 
 
-def _validate_schedule(schedule_type: str, schedule_value: str) -> None:
-    """Базовая проверка расписания: тип и непустое значение (разбор - P5.2)."""
-    if schedule_type not in SCHEDULE_TYPES:
-        raise AppError(
-            code="invalid_schedule_type",
-            message=(
-                f"Неизвестный тип расписания: {schedule_type!r} "
-                f"(допустимо: {', '.join(SCHEDULE_TYPES)})"
-            ),
-            http_status=400,
-        )
-    if not schedule_value.strip():
-        raise AppError(
-            code="invalid_schedule_value",
-            message="schedule_value: значение расписания не может быть пустым",
-            http_status=400,
-        )
+def _prepare_schedule(
+    schedule_type: str,
+    schedule_value: str,
+    *,
+    enabled: bool,
+    strict_future: bool,
+) -> tuple[str, str | None]:
+    """Проверяет расписание и вычисляет next_run (P5.2).
+
+    Возвращает (нормализованное значение, next_run или None для выключенных заданий).
+    strict_future запрещает прошедшее время однократного запуска.
+    """
+    normalized = validate_schedule_value(schedule_type, schedule_value)
+    if not enabled:
+        return normalized, None
+    if strict_future and schedule_type == "once":
+        ensure_once_in_future(normalized)
+    moment = compute_next_run(schedule_type, normalized)
+    return normalized, format_next_run(moment)
 
 
 def _validate_connection(job_type: str, connection_id: int | None, db_path: Path | None) -> None:
@@ -195,14 +203,16 @@ def create_job(
             code="invalid_job_name", message="Имя задания не может быть пустым", http_status=400
         )
     validated_payload = validate_job_payload(type, payload)
-    _validate_schedule(schedule_type, schedule_value)
+    normalized_value, next_run = _prepare_schedule(
+        schedule_type, schedule_value, enabled=enabled, strict_future=enabled
+    )
     _validate_connection(type, connection_id, db_path)
 
     try:
         with service_db_session(db_path) as conn:
             cur = conn.execute(
                 "INSERT INTO jobs (name, enabled, type, connection_id, payload, "
-                "schedule_type, schedule_value) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "schedule_type, schedule_value, next_run) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     clean_name,
                     1 if enabled else 0,
@@ -210,7 +220,8 @@ def create_job(
                     connection_id,
                     json.dumps(validated_payload, ensure_ascii=False),
                     schedule_type,
-                    schedule_value.strip(),
+                    normalized_value,
+                    next_run,
                 ),
             )
             row = _fetch_job(conn, int(cur.lastrowid))
@@ -288,16 +299,25 @@ def update_job(
         )
         new_connection_id = connection_id if connection_id is not None else current.connection_id
         new_enabled = current.enabled if enabled is None else bool(enabled)
+        schedule_changed = (
+            schedule_type is not None and schedule_type != current.schedule_type
+        ) or (schedule_value is not None and new_schedule_value != current.schedule_value)
+        enabled_turned_on = new_enabled and not current.enabled
 
     validated_payload = validate_job_payload(new_type, new_payload)
-    _validate_schedule(new_schedule_type, new_schedule_value)
+    normalized_value, next_run = _prepare_schedule(
+        new_schedule_type,
+        new_schedule_value,
+        enabled=new_enabled,
+        strict_future=schedule_changed or enabled_turned_on,
+    )
     _validate_connection(new_type, new_connection_id, db_path)
 
     try:
         with service_db_session(db_path) as conn:
             conn.execute(
                 "UPDATE jobs SET name = ?, enabled = ?, type = ?, connection_id = ?, "
-                "payload = ?, schedule_type = ?, schedule_value = ? WHERE id = ?",
+                "payload = ?, schedule_type = ?, schedule_value = ?, next_run = ? WHERE id = ?",
                 (
                     new_name,
                     1 if new_enabled else 0,
@@ -305,7 +325,8 @@ def update_job(
                     new_connection_id,
                     json.dumps(validated_payload, ensure_ascii=False),
                     new_schedule_type,
-                    new_schedule_value,
+                    normalized_value,
+                    next_run,
                     job_id,
                 ),
             )

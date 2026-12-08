@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     monitor_enabled: bool = True
     monitor_interval_seconds: int = 30
 
+    # Планировщик заданий (Этап 5)
+    scheduler_timezone: str = "Europe/Moscow"
+
     # Плановая перезагрузка воркеров gunicorn (P0.4)
     workers: int = 2
     max_requests: int = 10000

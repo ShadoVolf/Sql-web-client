@@ -17,3 +17,6 @@ python-multipart>=0.0.9
 # pyodbc>=5.0        (MSSQL, P1.4; требует Microsoft ODBC Driver 18)
 # ibm_db>=3.2        (IBM Db2, P1.5)
 dbf>=0.98
+
+# Планировщик заданий (Этап 5)
+APScheduler>=3.10
