@@ -235,11 +235,25 @@ class JobSchedulerService:
     # ---------- Синхронизация с таблицей jobs ----------
 
     def sync_from_db(self) -> None:
-        """Приводит jobstore в соответствие с таблицей jobs (идемпотентно)."""
+        """Приводит jobstore в соответствие с таблицей jobs (идемпотентно).
+
+        Восстановление после перезапуска (P5.5): включает задания из БД,
+        убирает выключенные и удаленные, обновляет next_run.
+        """
         stale = fail_stale_runs(self.db_path)
         if stale:
             logger.warning("Отмечено зависших запусков после сбоя: %s", stale)
-        for job in list_jobs(self.db_path):
+        jobs = list_jobs(self.db_path)
+        known_ids = {job.id for job in jobs}
+
+        # Задания, удаленные из БД между запусками, больше не должны срабатывать
+        if self._scheduler is not None:
+            for ap_job in list(self._scheduler.get_jobs()):
+                with contextlib.suppress(ValueError):
+                    if int(ap_job.id) not in known_ids:
+                        self.unregister_job(int(ap_job.id))
+
+        for job in jobs:
             if job.enabled:
                 self.register_job(job)
             else:
