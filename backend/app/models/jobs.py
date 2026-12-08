@@ -62,3 +62,12 @@ class JobRunResponse(BaseModel):
     message: str | None = None
     stats: dict[str, Any] = Field(default_factory=dict)
     duration_ms: int | None = None
+
+
+class JobManualRunResponse(BaseModel):
+    """Ответ ручного запуска задания (P5.7)."""
+
+    job_id: int
+    run_id: int
+    status: str = "running"
+    message: str = "Задание запущено вручную; ход выполнения - в журнале запусков"

@@ -1,4 +1,4 @@
-"""REST API управления заданиями планировщика (P5.1)."""
+"""REST API управления заданиями планировщика (P5.1, P5.7)."""
 
 from __future__ import annotations
 
@@ -8,9 +8,15 @@ from typing import Any
 from fastapi import APIRouter, Query, Request, status
 
 from app.core.errors import AppError
-from app.models.jobs import JobCreate, JobResponse, JobRunResponse, JobUpdate
+from app.models.jobs import (
+    JobCreate,
+    JobManualRunResponse,
+    JobResponse,
+    JobRunResponse,
+    JobUpdate,
+)
 from app.services.audit import log_error, log_operation, resolve_request_user
-from app.services.job_runner import list_job_runs
+from app.services.job_runner import list_job_runs, run_job_once, try_start_job_run
 from app.services.jobs import (
     connection_name_map,
     create_job,
@@ -19,8 +25,12 @@ from app.services.jobs import (
     list_jobs,
     update_job,
 )
+from app.services.pool import ConnectionPoolManager
 
 router = APIRouter(prefix="/api/jobs", tags=["jobs"])
+
+# Ссылки на фоновые задачи ручных запусков, чтобы сборщик мусора их не убил
+_background_runs: set[asyncio.Task[None]] = set()
 
 
 def _to_response(job: Any) -> JobResponse:  # noqa: ANN401 - JobRecord из сервиса
@@ -37,6 +47,14 @@ def _to_response(job: Any) -> JobResponse:  # noqa: ANN401 - JobRecord из се
         next_run=job.next_run,
         created_at=job.created_at,
     )
+
+
+def _get_pool_manager(request: Request) -> ConnectionPoolManager:
+    mgr = getattr(request.app.state, "pool_manager", None)
+    if mgr is None:
+        mgr = ConnectionPoolManager()
+        request.app.state.pool_manager = mgr
+    return mgr
 
 
 @router.get("", response_model=list[JobResponse])
@@ -108,6 +126,43 @@ async def api_list_runs_for_job(
     await asyncio.to_thread(get_job, job_id)  # 404, если задания нет
     runs = await asyncio.to_thread(list_job_runs, job_id=job_id, limit=limit)
     return [JobRunResponse(**run) for run in runs]
+
+
+@router.post(
+    "/{job_id}/run",
+    response_model=JobManualRunResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def api_run_job_now(job_id: int, request: Request) -> JobManualRunResponse:
+    """Ручной запуск задания (P5.7).
+
+    Запуск регистрируется сразу (409, если задание уже выполняется), выполнение
+    идет в фоне: ход и результат видны в журнале запусков и уведомлениях.
+    """
+    actor = resolve_request_user(request)
+    job = await asyncio.to_thread(get_job, job_id)
+
+    run_id = await asyncio.to_thread(try_start_job_run, job.id)
+    if run_id is None:
+        raise AppError(
+            code="job_already_running",
+            message=f"Задание '{job.name}' уже выполняется, повторный запуск отклонен",
+            http_status=409,
+        )
+
+    pool_manager = _get_pool_manager(request)
+    task = asyncio.create_task(
+        run_job_once(
+            job_id=job.id,
+            pool_manager=pool_manager,
+            manual=True,
+            pre_run_id=run_id,
+            user=actor,
+        )
+    )
+    _background_runs.add(task)
+    task.add_done_callback(_background_runs.discard)
+    return JobManualRunResponse(job_id=job.id, run_id=run_id)
 
 
 @router.patch("/{job_id}", response_model=JobResponse)
