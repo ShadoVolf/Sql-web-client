@@ -1,0 +1,50 @@
+"""Pydantic-схемы заданий планировщика (P5.1)."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+JobType = Literal["query", "script", "sync"]
+ScheduleType = Literal["once", "cron", "interval"]
+
+
+class JobCreate(BaseModel):
+    """Параметры создания задания."""
+
+    name: str = Field(min_length=1, max_length=200)
+    type: JobType
+    connection_id: int | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+    schedule_type: ScheduleType
+    schedule_value: str = Field(min_length=1, max_length=500)
+    enabled: bool = True
+
+
+class JobUpdate(BaseModel):
+    """Частичное обновление задания: передаются только измененные поля."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    type: JobType | None = None
+    connection_id: int | None = None
+    payload: dict[str, Any] | None = None
+    schedule_type: ScheduleType | None = None
+    schedule_value: str | None = Field(default=None, min_length=1, max_length=500)
+    enabled: bool | None = None
+
+
+class JobResponse(BaseModel):
+    """Публичное представление задания."""
+
+    id: int
+    name: str
+    enabled: bool
+    type: JobType
+    connection_id: int | None = None
+    connection_name: str | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+    schedule_type: ScheduleType
+    schedule_value: str
+    next_run: str | None = None
+    created_at: str | None = None

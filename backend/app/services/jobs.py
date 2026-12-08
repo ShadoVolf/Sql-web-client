@@ -1,0 +1,335 @@
+"""Сервис управления заданиями планировщика: CRUD и валидация параметров запуска (P5.1)."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from app.core.config import get_settings
+from app.core.errors import AppError
+from app.db.service_db import service_db_session
+
+JOB_TYPES: tuple[str, ...] = ("query", "script", "sync")
+SCHEDULE_TYPES: tuple[str, ...] = ("once", "cron", "interval")
+
+MAX_SQL_LENGTH = 200_000
+
+_ALLOWED_PAYLOAD_KEYS: dict[str, tuple[str, ...]] = {
+    "query": ("sql", "limit", "timeout_ms"),
+    "script": ("script", "timeout_ms"),
+    "sync": ("sync_task_id",),
+}
+
+
+@dataclass(slots=True)
+class JobRecord:
+    """Запись задания из таблицы jobs с разобранным payload."""
+
+    id: int
+    name: str
+    enabled: bool
+    type: str
+    connection_id: int | None
+    payload: dict[str, Any]
+    schedule_type: str
+    schedule_value: str
+    next_run: str | None
+    created_at: str | None
+
+
+def _payload_error(message: str) -> AppError:
+    return AppError(code="invalid_job_payload", message=message, http_status=400)
+
+
+def _require_text(payload: dict[str, Any], key: str, what: str) -> str:
+    value = payload.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise _payload_error(f"payload.{key}: требуется непустой текст {what}")
+    if len(value) > MAX_SQL_LENGTH:
+        raise _payload_error(f"payload.{key}: текст {what} длиннее {MAX_SQL_LENGTH} символов")
+    return value.strip()
+
+
+def _optional_positive_int(
+    payload: dict[str, Any],
+    key: str,
+    *,
+    max_value: int | None = None,
+) -> int | None:
+    value = payload.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise _payload_error(f"payload.{key}: требуется целое число больше нуля")
+    if max_value is not None and value > max_value:
+        raise _payload_error(f"payload.{key}: значение не может превышать {max_value}")
+    return value
+
+
+def validate_job_payload(job_type: str, payload: Any) -> dict[str, Any]:
+    """Проверяет и нормализует параметры запуска по типу задания."""
+    if job_type not in JOB_TYPES:
+        raise AppError(
+            code="invalid_job_type",
+            message=f"Неизвестный тип задания: {job_type!r} (допустимо: {', '.join(JOB_TYPES)})",
+            http_status=400,
+        )
+    if not isinstance(payload, dict):
+        raise _payload_error("payload должен быть JSON-объектом")
+
+    allowed = _ALLOWED_PAYLOAD_KEYS[job_type]
+    unknown = sorted(set(payload) - set(allowed))
+    if unknown:
+        raise _payload_error(
+            f"payload: неизвестные ключи {', '.join(unknown)} "
+            f"(допустимо для типа {job_type}: {', '.join(allowed)})"
+        )
+
+    settings = get_settings()
+    if job_type == "query":
+        normalized: dict[str, Any] = {"sql": _require_text(payload, "sql", "SQL-запроса")}
+        limit = _optional_positive_int(payload, "limit", max_value=settings.query_max_rows)
+        timeout_ms = _optional_positive_int(
+            payload, "timeout_ms", max_value=settings.query_max_timeout_ms
+        )
+        if limit is not None:
+            normalized["limit"] = limit
+        if timeout_ms is not None:
+            normalized["timeout_ms"] = timeout_ms
+        return normalized
+
+    if job_type == "script":
+        normalized = {"script": _require_text(payload, "script", "SQL-сценария")}
+        timeout_ms = _optional_positive_int(
+            payload, "timeout_ms", max_value=settings.query_max_timeout_ms
+        )
+        if timeout_ms is not None:
+            normalized["timeout_ms"] = timeout_ms
+        return normalized
+
+    # sync: выполняется движком синхронизации Этапа 6, параметры проверяются здесь
+    task_id = payload.get("sync_task_id")
+    if isinstance(task_id, bool) or not isinstance(task_id, int) or task_id <= 0:
+        raise _payload_error(
+            "payload.sync_task_id: требуется положительный идентификатор задачи синхронизации"
+        )
+    return {"sync_task_id": task_id}
+
+
+def _validate_schedule(schedule_type: str, schedule_value: str) -> None:
+    """Базовая проверка расписания: тип и непустое значение (разбор - P5.2)."""
+    if schedule_type not in SCHEDULE_TYPES:
+        raise AppError(
+            code="invalid_schedule_type",
+            message=(
+                f"Неизвестный тип расписания: {schedule_type!r} "
+                f"(допустимо: {', '.join(SCHEDULE_TYPES)})"
+            ),
+            http_status=400,
+        )
+    if not schedule_value.strip():
+        raise AppError(
+            code="invalid_schedule_value",
+            message="schedule_value: значение расписания не может быть пустым",
+            http_status=400,
+        )
+
+
+def _validate_connection(job_type: str, connection_id: int | None, db_path: Path | None) -> None:
+    """Для запросов и сценариев подключение обязательно и должно существовать."""
+    from app.services.connections import get_connection
+
+    if job_type in ("query", "script") and connection_id is None:
+        raise AppError(
+            code="connection_required",
+            message="Для задания типа query или script укажите connection_id",
+            http_status=400,
+        )
+    if connection_id is not None:
+        get_connection(connection_id, db_path=db_path)  # поднимает 404, если не найдено
+
+
+def _row_to_record(row: sqlite3.Row) -> JobRecord:
+    try:
+        payload = json.loads(row["payload"]) if row["payload"] else {}
+    except (TypeError, ValueError):
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    return JobRecord(
+        id=int(row["id"]),
+        name=str(row["name"]),
+        enabled=bool(row["enabled"]),
+        type=str(row["type"]),
+        connection_id=row["connection_id"],
+        payload=payload,
+        schedule_type=str(row["schedule_type"]),
+        schedule_value=str(row["schedule_value"]),
+        next_run=row["next_run"],
+        created_at=row["created_at"],
+    )
+
+
+def _fetch_job(conn: sqlite3.Connection, job_id: int) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+
+
+def create_job(
+    *,
+    name: str,
+    type: str,
+    connection_id: int | None,
+    payload: Any,
+    schedule_type: str,
+    schedule_value: str,
+    enabled: bool = True,
+    db_path: Path | None = None,
+) -> JobRecord:
+    """Создает задание после проверки типа, параметров и расписания."""
+    clean_name = (name or "").strip()
+    if not clean_name:
+        raise AppError(
+            code="invalid_job_name", message="Имя задания не может быть пустым", http_status=400
+        )
+    validated_payload = validate_job_payload(type, payload)
+    _validate_schedule(schedule_type, schedule_value)
+    _validate_connection(type, connection_id, db_path)
+
+    try:
+        with service_db_session(db_path) as conn:
+            cur = conn.execute(
+                "INSERT INTO jobs (name, enabled, type, connection_id, payload, "
+                "schedule_type, schedule_value) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    clean_name,
+                    1 if enabled else 0,
+                    type,
+                    connection_id,
+                    json.dumps(validated_payload, ensure_ascii=False),
+                    schedule_type,
+                    schedule_value.strip(),
+                ),
+            )
+            row = _fetch_job(conn, int(cur.lastrowid))
+    except sqlite3.IntegrityError as exc:
+        raise AppError(
+            code="job_already_exists",
+            message=f"Задание с именем {clean_name!r} уже существует",
+            http_status=409,
+        ) from exc
+    assert row is not None
+    return _row_to_record(row)
+
+
+def list_jobs(db_path: Path | None = None) -> list[JobRecord]:
+    """Возвращает все задания в порядке создания."""
+    with service_db_session(db_path) as conn:
+        rows = conn.execute("SELECT * FROM jobs ORDER BY id").fetchall()
+    return [_row_to_record(row) for row in rows]
+
+
+def get_job(job_id: int, db_path: Path | None = None) -> JobRecord:
+    """Возвращает задание по идентификатору."""
+    with service_db_session(db_path) as conn:
+        row = _fetch_job(conn, job_id)
+    if row is None:
+        raise AppError(
+            code="job_not_found",
+            message=f"Задание id={job_id} не найдено",
+            http_status=404,
+        )
+    return _row_to_record(row)
+
+
+def connection_name_map(job: JobRecord, db_path: Path | None = None) -> str | None:
+    """Имя подключения задания (для ответа API)."""
+    if job.connection_id is None:
+        return None
+    from app.services.connections import get_connection
+
+    try:
+        return get_connection(job.connection_id, db_path=db_path).name
+    except AppError:
+        return None
+
+
+def update_job(
+    job_id: int,
+    *,
+    name: str | None = None,
+    type: str | None = None,
+    connection_id: int | None = None,
+    payload: Any = None,
+    schedule_type: str | None = None,
+    schedule_value: str | None = None,
+    enabled: bool | None = None,
+    db_path: Path | None = None,
+) -> JobRecord:
+    """Частично обновляет задание с повторной валидацией измененных полей."""
+    with service_db_session(db_path) as conn:
+        row = _fetch_job(conn, job_id)
+        if row is None:
+            raise AppError(
+                code="job_not_found",
+                message=f"Задание id={job_id} не найдено",
+                http_status=404,
+            )
+        current = _row_to_record(row)
+
+        new_name = name.strip() if name is not None else current.name
+        new_type = type if type is not None else current.type
+        new_payload = payload if payload is not None else current.payload
+        new_schedule_type = schedule_type if schedule_type is not None else current.schedule_type
+        new_schedule_value = (
+            schedule_value.strip() if schedule_value is not None else current.schedule_value
+        )
+        new_connection_id = connection_id if connection_id is not None else current.connection_id
+        new_enabled = current.enabled if enabled is None else bool(enabled)
+
+    validated_payload = validate_job_payload(new_type, new_payload)
+    _validate_schedule(new_schedule_type, new_schedule_value)
+    _validate_connection(new_type, new_connection_id, db_path)
+
+    try:
+        with service_db_session(db_path) as conn:
+            conn.execute(
+                "UPDATE jobs SET name = ?, enabled = ?, type = ?, connection_id = ?, "
+                "payload = ?, schedule_type = ?, schedule_value = ? WHERE id = ?",
+                (
+                    new_name,
+                    1 if new_enabled else 0,
+                    new_type,
+                    new_connection_id,
+                    json.dumps(validated_payload, ensure_ascii=False),
+                    new_schedule_type,
+                    new_schedule_value,
+                    job_id,
+                ),
+            )
+    except sqlite3.IntegrityError as exc:
+        raise AppError(
+            code="job_already_exists",
+            message=f"Задание с именем {new_name!r} уже существует",
+            http_status=409,
+        ) from exc
+    return get_job(job_id, db_path=db_path)
+
+
+def set_job_enabled(job_id: int, enabled: bool, db_path: Path | None = None) -> JobRecord:
+    """Включает или выключает задание без изменения остальных полей."""
+    return update_job(job_id, enabled=enabled, db_path=db_path)
+
+
+def delete_job(job_id: int, db_path: Path | None = None) -> None:
+    """Удаляет задание (запуски удаляются каскадом)."""
+    with service_db_session(db_path) as conn:
+        cur = conn.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
+        if cur.rowcount == 0:
+            raise AppError(
+                code="job_not_found",
+                message=f"Задание id={job_id} не найдено",
+                http_status=404,
+            )

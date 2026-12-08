@@ -1,0 +1,145 @@
+"""REST API управления заданиями планировщика (P5.1)."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from fastapi import APIRouter, Request, status
+
+from app.core.errors import AppError
+from app.models.jobs import JobCreate, JobResponse, JobUpdate
+from app.services.audit import log_error, log_operation, resolve_request_user
+from app.services.jobs import (
+    connection_name_map,
+    create_job,
+    delete_job,
+    get_job,
+    list_jobs,
+    update_job,
+)
+
+router = APIRouter(prefix="/api/jobs", tags=["jobs"])
+
+
+def _to_response(job: Any) -> JobResponse:  # noqa: ANN401 - JobRecord из сервиса
+    return JobResponse(
+        id=job.id,
+        name=job.name,
+        enabled=job.enabled,
+        type=job.type,
+        connection_id=job.connection_id,
+        connection_name=connection_name_map(job),
+        payload=job.payload,
+        schedule_type=job.schedule_type,
+        schedule_value=job.schedule_value,
+        next_run=job.next_run,
+        created_at=job.created_at,
+    )
+
+
+@router.get("", response_model=list[JobResponse])
+async def api_list_jobs() -> list[JobResponse]:
+    jobs = await asyncio.to_thread(list_jobs)
+    return [_to_response(job) for job in jobs]
+
+
+@router.post("", response_model=JobResponse, status_code=status.HTTP_201_CREATED)
+async def api_create_job(payload: JobCreate, request: Request) -> JobResponse:
+    actor = resolve_request_user(request)
+
+    def _run() -> JobResponse:
+        try:
+            job = create_job(
+                name=payload.name,
+                type=payload.type,
+                connection_id=payload.connection_id,
+                payload=payload.payload,
+                schedule_type=payload.schedule_type,
+                schedule_value=payload.schedule_value,
+                enabled=payload.enabled,
+            )
+        except AppError:
+            raise
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=payload.connection_id,
+                source="jobs.create",
+                message=str(exc),
+                exc=exc,
+            )
+            raise
+        log_operation(
+            user=actor,
+            connection_id=job.connection_id,
+            action="job_create",
+            object_name=job.name,
+            details={"job_id": job.id, "type": job.type, "schedule_type": job.schedule_type},
+        )
+        return _to_response(job)
+
+    return await asyncio.to_thread(_run)
+
+
+@router.get("/{job_id}", response_model=JobResponse)
+async def api_get_job(job_id: int) -> JobResponse:
+    job = await asyncio.to_thread(get_job, job_id)
+    return _to_response(job)
+
+
+@router.patch("/{job_id}", response_model=JobResponse)
+async def api_update_job(job_id: int, payload: JobUpdate, request: Request) -> JobResponse:
+    actor = resolve_request_user(request)
+
+    def _run() -> JobResponse:
+        try:
+            job = update_job(
+                job_id,
+                name=payload.name,
+                type=payload.type,
+                connection_id=payload.connection_id,
+                payload=payload.payload,
+                schedule_type=payload.schedule_type,
+                schedule_value=payload.schedule_value,
+                enabled=payload.enabled,
+            )
+        except AppError:
+            raise
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=payload.connection_id,
+                source="jobs.update",
+                message=str(exc),
+                exc=exc,
+            )
+            raise
+        log_operation(
+            user=actor,
+            connection_id=job.connection_id,
+            action="job_update",
+            object_name=job.name,
+            details={"job_id": job.id, "enabled": job.enabled},
+        )
+        return _to_response(job)
+
+    return await asyncio.to_thread(_run)
+
+
+@router.delete("/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def api_delete_job(job_id: int, request: Request) -> None:
+    actor = resolve_request_user(request)
+
+    def _run() -> None:
+        job = get_job(job_id)
+        delete_job(job_id)
+        log_operation(
+            user=actor,
+            connection_id=job.connection_id,
+            action="job_delete",
+            object_name=job.name,
+            details={"job_id": job.id},
+        )
+
+    await asyncio.to_thread(_run)
