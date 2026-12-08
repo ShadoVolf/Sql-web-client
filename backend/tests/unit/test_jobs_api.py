@@ -421,3 +421,39 @@ def test_api_enable_disable_job(client: TestClient, tmp_path: Path) -> None:
     assert on.status_code == 200
     assert on.json()["enabled"] is True
     assert on.json()["next_run"] is not None
+
+
+# ---------- Ближайшие запуски (P5.8) ----------
+
+
+def test_api_next_runs_sorted_and_filtered(client: TestClient, tmp_path: Path) -> None:
+    connection_id = _create_sqlite_connection(client, tmp_path)
+    fast = _make_job(client, connection_id, "next-fast", {"sql": "SELECT 1"}, "interval", "60")
+    cron = _make_job(
+        client,
+        connection_id,
+        "next-cron",
+        {"sql": "SELECT 2"},
+        "cron",
+        "30 4 * * *",
+    )
+    off = _make_job(client, connection_id, "next-off", {"sql": "SELECT 3"}, "interval", "90")
+    disable = client.patch(f"/api/jobs/{off['id']}", json={"enabled": False})
+    assert disable.status_code == 200
+
+    resp = client.get("/api/jobs/next-runs")
+    assert resp.status_code == 200, resp.text
+    items = resp.json()
+    ids = [item["job_id"] for item in items]
+    assert fast["id"] in ids
+    assert cron["id"] in ids
+    assert off["id"] not in ids, "выключенное задание не попадает в список"
+    times = [item["next_run"] for item in items]
+    assert times == sorted(times), "список отсортирован по времени запуска"
+    assert items[0]["job_name"]
+    assert items[0]["schedule_type"]
+
+    # Ограничение размера списка
+    resp = client.get("/api/jobs/next-runs", params={"limit": 1})
+    assert resp.status_code == 200
+    assert len(resp.json()) == 1
