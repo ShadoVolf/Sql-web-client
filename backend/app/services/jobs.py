@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -354,3 +355,32 @@ def delete_job(job_id: int, db_path: Path | None = None) -> None:
                 message=f"Задание id={job_id} не найдено",
                 http_status=404,
             )
+
+
+def list_upcoming_runs(
+    *,
+    limit: int = 20,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Ближайшие запуски по всем включенным заданиям, по времени (P5.8)."""
+    items: list[dict[str, Any]] = []
+    now = datetime.now(UTC)
+    for job in list_jobs(db_path):
+        if not job.enabled:
+            continue
+        try:
+            moment = compute_next_run(job.schedule_type, job.schedule_value, from_time=now)
+        except AppError:
+            continue  # расписание хранится некорректным - задание не попадает в список
+        items.append(
+            {
+                "job_id": job.id,
+                "job_name": job.name,
+                "type": job.type,
+                "schedule_type": job.schedule_type,
+                "schedule_value": job.schedule_value,
+                "next_run": format_next_run(moment),
+            }
+        )
+    items.sort(key=lambda item: item["next_run"])
+    return items[: max(1, min(limit, 100))]

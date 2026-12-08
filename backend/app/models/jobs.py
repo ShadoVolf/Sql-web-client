@@ -71,3 +71,14 @@ class JobManualRunResponse(BaseModel):
     run_id: int
     status: str = "running"
     message: str = "Задание запущено вручную; ход выполнения - в журнале запусков"
+
+
+class JobNextRunResponse(BaseModel):
+    """Ближайший запуск включенного задания (P5.8)."""
+
+    job_id: int
+    job_name: str
+    type: JobType
+    schedule_type: ScheduleType
+    schedule_value: str
+    next_run: str
