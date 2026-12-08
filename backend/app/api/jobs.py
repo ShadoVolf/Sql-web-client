@@ -11,6 +11,7 @@ from app.core.errors import AppError
 from app.models.jobs import (
     JobCreate,
     JobManualRunResponse,
+    JobNextRunResponse,
     JobResponse,
     JobRunResponse,
     JobUpdate,
@@ -23,6 +24,7 @@ from app.services.jobs import (
     delete_job,
     get_job,
     list_jobs,
+    list_upcoming_runs,
     update_job,
 )
 from app.services.pool import ConnectionPoolManager
@@ -71,6 +73,15 @@ async def api_list_job_runs(
     """Журнал запусков всех заданий или одного задания (P5.4)."""
     runs = await asyncio.to_thread(list_job_runs, job_id=job_id, limit=limit)
     return [JobRunResponse(**run) for run in runs]
+
+
+@router.get("/next-runs", response_model=list[JobNextRunResponse])
+async def api_next_runs(
+    limit: int = Query(default=20, ge=1, le=100),
+) -> list[JobNextRunResponse]:
+    """Ближайшие запуски по всем включенным заданиям, по времени (P5.8)."""
+    items = await asyncio.to_thread(list_upcoming_runs, limit=limit)
+    return [JobNextRunResponse(**item) for item in items]
 
 
 @router.post("", response_model=JobResponse, status_code=status.HTTP_201_CREATED)
