@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+from datetime import datetime
 from time import monotonic
 from typing import Any
 
@@ -143,6 +145,84 @@ def complete_once_job(job_id: int, db_path: Any = None) -> None:
             "UPDATE jobs SET enabled = 0, next_run = NULL WHERE id = ? AND schedule_type = 'once'",
             (job_id,),
         )
+
+
+def _parse_stats(raw: Any) -> dict[str, Any]:
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def list_job_runs(
+    *,
+    job_id: int | None = None,
+    limit: int = 50,
+    db_path: Any = None,
+) -> list[dict[str, Any]]:
+    """Возвращает последние запуски заданий (новые первыми) с именем задания."""
+    safe_limit = max(1, min(limit, 500))
+    with service_db_session(db_path) as conn:
+        if job_id is not None:
+            rows = conn.execute(
+                "SELECT r.id, r.job_id, j.name AS job_name, r.started_at, r.finished_at, "
+                "r.status, r.message, r.stats "
+                "FROM job_runs r INNER JOIN jobs j ON j.id = r.job_id "
+                "WHERE r.job_id = ? ORDER BY r.id DESC LIMIT ?",
+                (job_id, safe_limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT r.id, r.job_id, j.name AS job_name, r.started_at, r.finished_at, "
+                "r.status, r.message, r.stats "
+                "FROM job_runs r INNER JOIN jobs j ON j.id = r.job_id "
+                "ORDER BY r.id DESC LIMIT ?",
+                (safe_limit,),
+            ).fetchall()
+    return [_run_row_to_dict(row) for row in rows]
+
+
+def get_job_run(run_id: int, db_path: Any = None) -> dict[str, Any]:
+    """Возвращает один запуск задания."""
+    with service_db_session(db_path) as conn:
+        row = conn.execute(
+            "SELECT r.id, r.job_id, j.name AS job_name, r.started_at, r.finished_at, "
+            "r.status, r.message, r.stats "
+            "FROM job_runs r INNER JOIN jobs j ON j.id = r.job_id WHERE r.id = ?",
+            (run_id,),
+        ).fetchone()
+    if row is None:
+        raise AppError(
+            code="job_run_not_found",
+            message=f"Запуск задания id={run_id} не найден",
+            http_status=404,
+        )
+    return _run_row_to_dict(row)
+
+
+def _run_row_to_dict(row: Any) -> dict[str, Any]:
+    item = dict(row)
+    item["stats"] = _parse_stats(item.get("stats"))
+    started = _parse_sqlite_ts(item.get("started_at"))
+    finished = _parse_sqlite_ts(item.get("finished_at"))
+    item["duration_ms"] = (
+        int((finished - started).total_seconds() * 1000)
+        if started is not None and finished is not None
+        else None
+    )
+    return item
+
+
+def _parse_sqlite_ts(text: Any) -> datetime | None:
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S+00:00", "%Y-%m-%dT%H:%M:%S"):
+        with contextlib.suppress(ValueError):
+            return datetime.strptime(str(text), fmt)
+    return None
 
 
 async def run_job_once(

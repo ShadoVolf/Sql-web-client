@@ -48,3 +48,17 @@ class JobResponse(BaseModel):
     schedule_value: str
     next_run: str | None = None
     created_at: str | None = None
+
+
+class JobRunResponse(BaseModel):
+    """Запись журнала запусков задания (P5.4)."""
+
+    id: int
+    job_id: int
+    job_name: str
+    started_at: str | None = None
+    finished_at: str | None = None
+    status: Literal["running", "ok", "error", "cancelled"] = "running"
+    message: str | None = None
+    stats: dict[str, Any] = Field(default_factory=dict)
+    duration_ms: int | None = None

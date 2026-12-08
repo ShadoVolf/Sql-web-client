@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, Request, status
+from fastapi import APIRouter, Query, Request, status
 
 from app.core.errors import AppError
-from app.models.jobs import JobCreate, JobResponse, JobUpdate
+from app.models.jobs import JobCreate, JobResponse, JobRunResponse, JobUpdate
 from app.services.audit import log_error, log_operation, resolve_request_user
+from app.services.job_runner import list_job_runs
 from app.services.jobs import (
     connection_name_map,
     create_job,
@@ -42,6 +43,16 @@ def _to_response(job: Any) -> JobResponse:  # noqa: ANN401 - JobRecord из се
 async def api_list_jobs() -> list[JobResponse]:
     jobs = await asyncio.to_thread(list_jobs)
     return [_to_response(job) for job in jobs]
+
+
+@router.get("/runs", response_model=list[JobRunResponse])
+async def api_list_job_runs(
+    job_id: int | None = Query(default=None, description="Фильтр по заданию"),
+    limit: int = Query(default=50, ge=1, le=500),
+) -> list[JobRunResponse]:
+    """Журнал запусков всех заданий или одного задания (P5.4)."""
+    runs = await asyncio.to_thread(list_job_runs, job_id=job_id, limit=limit)
+    return [JobRunResponse(**run) for run in runs]
 
 
 @router.post("", response_model=JobResponse, status_code=status.HTTP_201_CREATED)
@@ -86,6 +97,17 @@ async def api_create_job(payload: JobCreate, request: Request) -> JobResponse:
 async def api_get_job(job_id: int) -> JobResponse:
     job = await asyncio.to_thread(get_job, job_id)
     return _to_response(job)
+
+
+@router.get("/{job_id}/runs", response_model=list[JobRunResponse])
+async def api_list_runs_for_job(
+    job_id: int,
+    limit: int = Query(default=50, ge=1, le=500),
+) -> list[JobRunResponse]:
+    """Журнал запусков одного задания (P5.4)."""
+    await asyncio.to_thread(get_job, job_id)  # 404, если задания нет
+    runs = await asyncio.to_thread(list_job_runs, job_id=job_id, limit=limit)
+    return [JobRunResponse(**run) for run in runs]
 
 
 @router.patch("/{job_id}", response_model=JobResponse)
