@@ -139,7 +139,7 @@ def execute_job_payload(
 
 
 def complete_once_job(job_id: int, db_path: Any = None) -> None:
-    """Отключает однократное задание после запуска (повторно не сработает)."""
+    """Отключает однократное задание после запуска (повторно не сработет)."""
     with service_db_session(db_path) as conn:
         conn.execute(
             "UPDATE jobs SET enabled = 0, next_run = NULL WHERE id = ? AND schedule_type = 'once'",
@@ -231,9 +231,13 @@ async def run_job_once(
     pool_manager: Any,
     db_path: Any = None,
     manual: bool = False,
+    pre_run_id: int | None = None,
+    user: str = "scheduler",
 ) -> dict[str, Any]:
     """Один запуск задания: guard, выполнение, запись результата, отключение once.
 
+    pre_run_id - уже зарегистрированный запуск (ручной запуск из API: запись
+    создается эндпоинтом, чтобы сразу вернуть идентификатор клиенту).
     Возвращает сводку: run_id, status (ok | error | skipped), message, stats.
     Исключения не пробрасывает: ошибка записывается в job_runs.
     """
@@ -241,9 +245,21 @@ async def run_job_once(
         job = await asyncio.to_thread(get_job, job_id, db_path)
     except AppError as exc:
         logger.warning("Задание id=%s не найдено при запуске: %s", job_id, exc.message)
-        return {"job_id": job_id, "run_id": None, "status": "error", "message": exc.message}
+        if pre_run_id is not None:
+            await asyncio.to_thread(
+                finish_job_run,
+                pre_run_id,
+                status="error",
+                message=exc.message,
+                db_path=db_path,
+            )
+        return {"job_id": job_id, "run_id": pre_run_id, "status": "error", "message": exc.message}
 
-    run_id = await asyncio.to_thread(try_start_job_run, job_id, db_path)
+    run_id = (
+        pre_run_id
+        if pre_run_id is not None
+        else await asyncio.to_thread(try_start_job_run, job_id, db_path)
+    )
     if run_id is None:
         logger.info("Запуск задания id=%s пропущен: задание уже выполняется", job_id)
         return {
