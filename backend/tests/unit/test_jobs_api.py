@@ -1,5 +1,6 @@
-"""Тесты модели заданий, CRUD-сервиса и REST API планировщика (P5.1)."""
+"""Тесты модели заданий, CRUD-сервиса и REST API планировщика (P5.1, P5.7)."""
 
+import time
 from pathlib import Path
 
 import pytest
@@ -40,6 +41,29 @@ def _create_sqlite_connection(client: TestClient, tmp_path: Path) -> int:
     )
     assert resp.status_code == 201, resp.text
     return resp.json()["id"]
+
+
+def _make_job(
+    client: TestClient,
+    connection_id: int,
+    name: str,
+    payload: dict,
+    schedule_type: str = "interval",
+    schedule_value: str = "3600",
+) -> dict:
+    resp = client.post(
+        "/api/jobs",
+        json={
+            "name": name,
+            "type": "query",
+            "connection_id": connection_id,
+            "payload": payload,
+            "schedule_type": schedule_type,
+            "schedule_value": schedule_value,
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()
 
 
 # ---------- Валидация payload ----------
@@ -323,3 +347,77 @@ def test_api_job_validation_errors(client: TestClient, tmp_path: Path) -> None:
     # Обновление несуществующего задания
     resp = client.patch("/api/jobs/99999", json={"enabled": True})
     assert resp.status_code == 404
+
+
+# ---------- Ручной запуск и переключение (P5.7) ----------
+
+
+def test_api_run_job_now_records_run(client: TestClient, tmp_path: Path) -> None:
+    connection_id = _create_sqlite_connection(client, tmp_path)
+    setup = client.post(
+        f"/api/connections/{connection_id}/script",
+        json={"sql": "CREATE TABLE logs (id INTEGER PRIMARY KEY, msg TEXT)"},
+    )
+    assert setup.status_code == 200, setup.text
+
+    job = _make_job(
+        client,
+        connection_id,
+        "manual-run",
+        {"sql": "INSERT INTO logs (msg) VALUES ('manual')"},
+    )
+
+    run_resp = client.post(f"/api/jobs/{job['id']}/run")
+    assert run_resp.status_code == 202, run_resp.text
+    run = run_resp.json()
+    assert run["job_id"] == job["id"]
+    assert run["run_id"] > 0
+
+    # Фоновое выполнение завершается быстро: ждем записи в журнале
+    deadline = time.monotonic() + 10
+    runs = []
+    while time.monotonic() < deadline:
+        runs = client.get(f"/api/jobs/{job['id']}/runs").json()
+        if runs and runs[0]["status"] in ("ok", "error", "cancelled"):
+            break
+        time.sleep(0.1)
+    assert runs, "запуск должен появиться в журнале"
+    assert runs[0]["status"] == "ok", runs[0]
+    assert runs[0]["stats"]["manual"] is True
+    assert runs[0]["id"] == run["run_id"]
+
+
+def test_api_run_job_now_conflict_when_running(client: TestClient, tmp_path: Path) -> None:
+    from app.services.job_runner import finish_job_run, try_start_job_run
+
+    connection_id = _create_sqlite_connection(client, tmp_path)
+    job = _make_job(client, connection_id, "busy-manual", {"sql": "SELECT 1"})
+
+    run_id = try_start_job_run(job["id"])
+    assert run_id is not None
+    try:
+        resp = client.post(f"/api/jobs/{job['id']}/run")
+        assert resp.status_code == 409, resp.text
+        assert resp.json()["error"]["code"] == "job_already_running"
+    finally:
+        finish_job_run(run_id, status="ok", message="закрыт тестом")
+
+
+def test_api_run_job_now_unknown_job(client: TestClient) -> None:
+    resp = client.post("/api/jobs/99999/run")
+    assert resp.status_code == 404
+
+
+def test_api_enable_disable_job(client: TestClient, tmp_path: Path) -> None:
+    connection_id = _create_sqlite_connection(client, tmp_path)
+    job = _make_job(client, connection_id, "toggle-job", {"sql": "SELECT 1"})
+
+    off = client.patch(f"/api/jobs/{job['id']}", json={"enabled": False})
+    assert off.status_code == 200
+    assert off.json()["enabled"] is False
+    assert off.json()["next_run"] is None
+
+    on = client.patch(f"/api/jobs/{job['id']}", json={"enabled": True})
+    assert on.status_code == 200
+    assert on.json()["enabled"] is True
+    assert on.json()["next_run"] is not None
