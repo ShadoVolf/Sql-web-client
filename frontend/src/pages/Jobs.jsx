@@ -1,10 +1,32 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { fetchConnections } from '../api/queries.js';
-import { createJob, deleteJob, fetchJobs, updateJob } from '../api/jobs.js';
+import {
+  createJob,
+  deleteJob,
+  fetchJobRuns,
+  fetchJobs,
+  runJobNow,
+  setJobEnabled,
+  updateJob,
+} from '../api/jobs.js';
 import SqlEditor from '../components/SqlEditor.jsx';
 
 const TYPE_LABELS = { query: 'Запрос', script: 'Сценарий', sync: 'Синхронизация' };
+
+const RUN_STATUS_BADGES = {
+  ok: 'success',
+  error: 'danger',
+  running: 'primary',
+  cancelled: 'secondary',
+};
+
+const RUN_STATUS_LABELS = {
+  ok: 'успех',
+  error: 'ошибка',
+  running: 'выполняется',
+  cancelled: 'отменен',
+};
 
 const EMPTY_FORM = {
   id: null,
@@ -51,6 +73,12 @@ function formatDateTime(iso) {
   return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleString();
 }
 
+function formatDuration(ms) {
+  if (ms == null) return '—';
+  if (ms < 1000) return ms + ' мс';
+  return (ms / 1000).toFixed(2) + ' с';
+}
+
 function scheduleText(job) {
   if (job.schedule_type === 'once') return 'Однократно: ' + formatDateTime(job.schedule_value);
   if (job.schedule_type === 'cron') return 'Cron: ' + job.schedule_value;
@@ -60,6 +88,23 @@ function scheduleText(job) {
   if (seconds % 3600 === 0) return 'Каждые ' + seconds / 3600 + ' ч.';
   if (seconds % 60 === 0) return 'Каждые ' + seconds / 60 + ' мин.';
   return 'Каждые ' + seconds + ' сек.';
+}
+
+function runStatusBadge(run) {
+  const kind = RUN_STATUS_BADGES[run.status] || 'secondary';
+  const label = RUN_STATUS_LABELS[run.status] || run.status;
+  return <span className={'badge text-bg-' + kind}>{label}</span>;
+}
+
+function runStatsText(run) {
+  const stats = run.stats || {};
+  const parts = [];
+  if (stats.row_count != null) parts.push('строк: ' + stats.row_count);
+  if (stats.rows_affected != null) parts.push('изменено: ' + stats.rows_affected);
+  if (stats.total_statements != null) {
+    parts.push('операторов: ' + stats.executed_statements + ' из ' + stats.total_statements);
+  }
+  return parts.join(', ');
 }
 
 function buildPayload(form) {
@@ -92,10 +137,13 @@ function formFromJob(job) {
   return form;
 }
 
-// Страница заданий планировщика: список, создание и редактирование (P5.6).
+// Страница заданий планировщика: список, создание, редактирование (P5.6),
+// журнал запусков, ручной запуск и переключение заданий (P5.7).
 export default function Jobs() {
   const [jobs, setJobs] = useState([]);
   const [connections, setConnections] = useState([]);
+  const [runs, setRuns] = useState([]);
+  const [runsFilter, setRunsFilter] = useState('');
   const [error, setError] = useState(null);
   const [statusMsg, setStatusMsg] = useState(null);
   const [showForm, setShowForm] = useState(false);
@@ -110,12 +158,21 @@ export default function Jobs() {
     }
   }, []);
 
+  const loadRuns = useCallback(async (jobId) => {
+    try {
+      setRuns(await fetchJobRuns(jobId));
+    } catch (err) {
+      setError(err.message || 'Не удалось загрузить журнал запусков');
+    }
+  }, []);
+
   useEffect(() => {
     loadJobs();
+    loadRuns();
     fetchConnections()
       .then(setConnections)
       .catch(() => {});
-  }, [loadJobs]);
+  }, [loadJobs, loadRuns]);
 
   const selectedKind = useMemo(() => {
     const conn = connections.find((item) => String(item.id) === String(form.connectionId));
@@ -191,12 +248,47 @@ export default function Jobs() {
     try {
       await deleteJob(job.id);
       setStatusMsg('Задание "' + job.name + '" удалено');
-      await loadJobs();
+      await Promise.all([loadJobs(), loadRuns(runsFilter || undefined)]);
     } catch (err) {
       setError(err.message || 'Не удалось удалить задание');
     } finally {
       setBusy(false);
     }
+  }
+
+  async function handleToggleEnabled(job) {
+    setBusy(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      await setJobEnabled(job.id, !job.enabled);
+      setStatusMsg('Задание "' + job.name + '" ' + (job.enabled ? 'выключено' : 'включено'));
+      await loadJobs();
+    } catch (err) {
+      setError(err.message || 'Не удалось изменить состояние задания');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRunNow(job) {
+    setBusy(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const run = await runJobNow(job.id);
+      setStatusMsg('Задание "' + job.name + '" запущено вручную (запуск #' + run.run_id + ')');
+      await loadRuns(runsFilter || undefined);
+    } catch (err) {
+      setError(err.message || 'Не удалось запустить задание');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleRunsFilterChange(value) {
+    setRunsFilter(value);
+    loadRuns(value || undefined);
   }
 
   return (
@@ -225,7 +317,7 @@ export default function Jobs() {
                   <th>Подключение</th>
                   <th>Расписание</th>
                   <th>Следующий запуск</th>
-                  <th>Состояние</th>
+                  <th>Включено</th>
                   <th className="text-end">Действия</th>
                 </tr>
               </thead>
@@ -238,13 +330,28 @@ export default function Jobs() {
                     <td className="text-nowrap">{scheduleText(job)}</td>
                     <td className="text-nowrap">{formatDateTime(job.next_run)}</td>
                     <td>
-                      {job.enabled ? (
-                        <span className="badge text-bg-success">включено</span>
-                      ) : (
-                        <span className="badge text-bg-secondary">выключено</span>
-                      )}
+                      <div className="form-check form-switch">
+                        <input
+                          className="form-check-input"
+                          type="checkbox"
+                          role="switch"
+                          checked={job.enabled}
+                          disabled={busy}
+                          onChange={() => handleToggleEnabled(job)}
+                          title={job.enabled ? 'Выключить задание' : 'Включить задание'}
+                        />
+                      </div>
                     </td>
                     <td className="text-end text-nowrap">
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-primary me-1"
+                        disabled={busy}
+                        title="Запустить задание сейчас"
+                        onClick={() => handleRunNow(job)}
+                      >
+                        Запустить
+                      </button>
                       <button
                         type="button"
                         className="btn btn-sm btn-outline-secondary me-1"
@@ -261,6 +368,65 @@ export default function Jobs() {
                         Удалить
                       </button>
                     </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-header d-flex justify-content-between align-items-center gap-2 fw-semibold">
+          <span>Журнал запусков</span>
+          <div className="d-flex align-items-center gap-2">
+            <select
+              className="form-select form-select-sm w-auto"
+              value={runsFilter}
+              onChange={(e) => handleRunsFilterChange(e.target.value)}
+            >
+              <option value="">Все задания</option>
+              {jobs.map((job) => (
+                <option key={job.id} value={job.id}>
+                  {job.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-secondary"
+              onClick={() => loadRuns(runsFilter || undefined)}
+            >
+              Обновить
+            </button>
+          </div>
+        </div>
+        <div className="card-body p-0">
+          {runs.length === 0 ? (
+            <div className="p-3 text-muted">Запусков пока нет.</div>
+          ) : (
+            <table className="table table-sm table-hover align-middle mb-0">
+              <thead>
+                <tr>
+                  <th>Задание</th>
+                  <th>Начало</th>
+                  <th>Конец</th>
+                  <th>Статус</th>
+                  <th>Длительность</th>
+                  <th>Статистика</th>
+                  <th>Сообщение</th>
+                </tr>
+              </thead>
+              <tbody>
+                {runs.map((run) => (
+                  <tr key={run.id}>
+                    <td className="fw-semibold">{run.job_name}</td>
+                    <td className="text-nowrap">{formatDateTime(run.started_at)}</td>
+                    <td className="text-nowrap">{formatDateTime(run.finished_at)}</td>
+                    <td>{runStatusBadge(run)}</td>
+                    <td className="text-nowrap">{formatDuration(run.duration_ms)}</td>
+                    <td className="text-nowrap">{runStatsText(run) || '—'}</td>
+                    <td className="small text-muted">{run.message || '—'}</td>
                   </tr>
                 ))}
               </tbody>
