@@ -20,8 +20,27 @@ export async function updateJob(jobId, payload) {
   return response.data;
 }
 
+// Включение или выключение задания без изменения остальных полей (P5.7).
+export async function setJobEnabled(jobId, enabled) {
+  return updateJob(jobId, { enabled });
+}
+
 // Удаление задания.
 export async function deleteJob(jobId) {
   await api.delete('/jobs/' + jobId);
   return true;
+}
+
+// Ручной запуск задания (P5.7).
+export async function runJobNow(jobId) {
+  const response = await api.post('/jobs/' + jobId + '/run');
+  return response.data;
+}
+
+// Журнал запусков: всех заданий или одного задания (P5.4, P5.7).
+export async function fetchJobRuns(jobId) {
+  const response = await api.get('/jobs/runs', {
+    params: jobId ? { job_id: jobId } : {},
+  });
+  return response.data;
 }
