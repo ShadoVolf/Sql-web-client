@@ -1,5 +1,7 @@
-# Sql-web-client: сервер + фронтенд + тестовые СУБД (MySQL по умолчанию, MSSQL/Db2 по профилю integration).
-# Запуск: docker compose up -d --build
+# Sql-web-client: единый Python-сервер + тестовые СУБД (MySQL по умолчанию, MSSQL/Db2 по профилю integration).
+# Сервер раздает и REST API, и собранную статику фронтенда: nginx и отдельный контейнер
+# фронтенда не нужны, Node.js используется только при сборке образа (P5.11).
+# Запуск: docker compose up -d --build, веб-интерфейс: http://localhost:8000
 # Интеграционные СУБД: docker compose --profile integration up -d mysql mssql db2
 # Политика restart: unless-stopped для длительной круглосуточной работы.
 
@@ -9,6 +11,8 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     restart: unless-stopped
+    ports:
+      - "8000:8000"
     environment:
       APP_ENV: production
       HOST: 0.0.0.0
@@ -16,6 +20,7 @@ services:
       LOG_LEVEL: INFO
       DATABASE_PATH: /srv/data/sqlweb.db
       SCHEMA_PATH: /srv/app/docs/schema.sql
+      STATIC_DIR: /srv/app/frontend/dist
       SECRET_KEY: ${SECRET_KEY:-change-me-jwt}
       FERNET_KEY: ${FERNET_KEY:-change-me-fernet}
     volumes:
@@ -23,16 +28,6 @@ services:
     depends_on:
       mysql:
         condition: service_healthy
-
-  frontend:
-    build:
-      context: .
-      dockerfile: frontend/Dockerfile
-    restart: unless-stopped
-    ports:
-      - "80:80"
-    depends_on:
-      - server
 
   # Тестовый MySQL для разработки и интеграционных тестов (Этапы 1 и 9).
   mysql:

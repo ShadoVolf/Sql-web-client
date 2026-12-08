@@ -2,9 +2,11 @@
 
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 from time import monotonic
 
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from app.api.connections import router as connections_router
 from app.api.files import router as files_router
@@ -99,14 +101,23 @@ def create_app() -> FastAPI:
     app.include_router(tables_router)
     app.include_router(ws_router)
 
-    @app.get("/", tags=["service"])
-    async def root() -> dict:
-        """Страница-заглушка: сервер работает."""
-        return {
-            "app": settings.app_name,
-            "version": settings.app_version,
-            "status": "ok",
-        }
+    # Рантайм без Node.js и nginx: собранный фронтенд раздает сам Python-сервер (P5.11).
+    # Mount регистрируется последним, поэтому маршруты REST API и WebSocket срабатывают первыми.
+    static_dir = Path(settings.static_dir)
+    if static_dir.is_dir():
+        app.mount("/", StaticFiles(directory=static_dir, html=True), name="frontend")
+    else:
+
+        @app.get("/", tags=["service"])
+        async def root() -> dict:
+            """Страница-заглушка: сервер работает, фронтенд не собран."""
+            return {
+                "app": settings.app_name,
+                "version": settings.app_version,
+                "status": "ok",
+                "hint": "Фронтенд не собран: выполните npm run build в frontend/ "
+                "или задайте STATIC_DIR",
+            }
 
     return app
 

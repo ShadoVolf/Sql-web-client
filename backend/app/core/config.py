@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     database_path: Path = BASE_DIR / "data" / "sqlweb.db"
     # DDL служебных таблиц (P0.7)
     schema_path: Path = BASE_DIR.parent / "docs" / "schema.sql"
+    # Каталог собранного фронтенда: раздается Python-сервером без nginx и Node.js (P5.11)
+    static_dir: Path = BASE_DIR.parent / "frontend" / "dist"
 
     # Ключи безопасности (заполняются до релиза; разные по назначению)
     secret_key: str = "change-me-jwt"
