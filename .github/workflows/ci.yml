@@ -75,6 +75,6 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
       - name: Установка зависимостей
-        run: pip install -r backend/requirements.txt
+        run: pip install -r backend/requirements.txt httpx websockets
       - name: scripts/soak_test.py (60 c)
         run: python scripts/soak_test.py --duration 60s --workers 4
