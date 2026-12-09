@@ -27,7 +27,27 @@ jobs:
         run: black --check app tests
 
   test:
-    name: Тесты
+    name: Тесты (юнит + интеграция)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.txt
+      - name: Установка зависимостей
+        run: pip install -r requirements-dev.txt pytest-cov
+      - name: Юнит-тесты с покрытием ядра (критерий этапа 9 - не меньше 70%)
+        run: pytest tests/unit --cov=app --cov-report=term --cov-fail-under=70
+      - name: Интеграционные тесты (Docker-варианты пропускаются с причиной)
+        run: pytest tests/integration -rs
+
+  load:
+    name: Многопользовательский, нагрузочный и stability тесты (P9.3-P9.5)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -41,5 +61,20 @@ jobs:
           cache-dependency-path: backend/requirements-dev.txt
       - name: Установка зависимостей
         run: pip install -r requirements-dev.txt
-      - name: pytest
-        run: pytest
+      - name: Тесты на реальном сервере
+        run: pytest tests/load -v
+
+  soak-smoke:
+    name: Дымовой прогон скрипта суточного перегона (P9.4)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Установка зависимостей
+        run: pip install -r backend/requirements.txt
+      - name: scripts/soak_test.py (60 c)
+        run: python scripts/soak_test.py --duration 60s --workers 4
