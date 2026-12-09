@@ -13,6 +13,7 @@ from typing import Any
 from app.core.errors import AppError
 from app.db.service_db import open_service_db, service_db_session
 from app.services.connections import get_connection_config
+from app.services.events import publish_event
 from app.services.jobs import JobRecord, get_job
 from app.services.queries import execute_query, execute_script
 
@@ -139,7 +140,7 @@ def execute_job_payload(
 
 
 def complete_once_job(job_id: int, db_path: Any = None) -> None:
-    """Отключает однократное задание после запуска (повторно не сработет)."""
+    """Отключает однократное задание после запуска (повторно не сработает)."""
     with service_db_session(db_path) as conn:
         conn.execute(
             "UPDATE jobs SET enabled = 0, next_run = NULL WHERE id = ? AND schedule_type = 'once'",
@@ -269,6 +270,19 @@ async def run_job_once(
             "message": "Запуск пропущен: задание уже выполняется",
         }
 
+    # Уведомление о начале запуска рассылается всем клиентам через ws_events (P5.9)
+    await asyncio.to_thread(
+        publish_event,
+        {
+            "type": "job_started",
+            "job_id": job_id,
+            "job_name": job.name,
+            "run_id": run_id,
+            "manual": manual,
+        },
+        db_path,
+    )
+
     started = monotonic()
     try:
         stats = await asyncio.to_thread(execute_job_payload, job, pool_manager, db_path)
@@ -318,4 +332,20 @@ async def run_job_once(
 
     if job.schedule_type == "once":
         await asyncio.to_thread(complete_once_job, job_id, db_path)
+
+    # Уведомление о результате рассылается всем клиентам через ws_events (P5.9)
+    await asyncio.to_thread(
+        publish_event,
+        {
+            "type": "job_finished",
+            "job_id": job_id,
+            "job_name": job.name,
+            "run_id": run_id,
+            "status": result["status"],
+            "message": result.get("message", ""),
+            "manual": manual,
+            "duration_ms": (result.get("stats") or {}).get("wall_duration_ms"),
+        },
+        db_path,
+    )
     return result
