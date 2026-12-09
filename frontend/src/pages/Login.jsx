@@ -30,7 +30,7 @@ export default function Login() {
   }
 
   return (
-    <div className="d-flex align-items-center justify-content-center vh-100 bg-light">
+    <div className="d-flex align-items-center justify-content-center vh-100 bg-body-secondary">
       <div className="card shadow-sm" style={{ width: 380, maxWidth: '92vw' }}>
         <div className="card-body">
           <h1 className="h4 card-title mb-1">Sql-web-client</h1>

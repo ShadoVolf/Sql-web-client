@@ -910,15 +910,15 @@ function RunDetailsModal({ runId, onClose }) {
                   {statPairs
                     .filter(([, value]) => value != null)
                     .map(([label, value]) => (
-                      <span key={label} className="badge text-bg-light border">
+                      <span key={label} className="badge text-bg-secondary border">
                         {label}: <strong>{value}</strong>
                       </span>
                     ))}
                   {stats.batch_size != null && (
-                    <span className="badge text-bg-light border">пакет: {stats.batch_size}</span>
+                    <span className="badge text-bg-secondary border">пакет: {stats.batch_size}</span>
                   )}
                   {Array.isArray(stats.added_columns) && stats.added_columns.length > 0 && (
-                    <span className="badge text-bg-light border">
+                    <span className="badge text-bg-secondary border">
                       созданы колонки: {stats.added_columns.join(', ')}
                     </span>
                   )}

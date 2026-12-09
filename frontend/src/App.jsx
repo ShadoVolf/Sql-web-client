@@ -7,9 +7,11 @@ import Login from './pages/Login.jsx';
 import Logs from './pages/Logs.jsx';
 import Placeholder from './pages/Placeholder.jsx';
 import Queries from './pages/Queries.jsx';
+import Settings from './pages/Settings.jsx';
 import Syncs from './pages/Syncs.jsx';
 import Tables from './pages/Tables.jsx';
 import { AuthProvider, useAuth } from './state/auth.jsx';
+import { ThemeProvider } from './state/theme.jsx';
 
 // Защита страниц: без сессии - редирект на страницу входа (P8.2).
 // Исходный путь сохраняется, чтобы вернуть пользователя после входа.
@@ -27,26 +29,29 @@ function RequireAuth({ children }) {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <Routes>
-        <Route path="/login" element={<Login />} />
-        <Route
-          element={
-            <RequireAuth>
-              <Layout />
-            </RequireAuth>
-          }
-        >
-          <Route path="/" element={<Dashboard />} />
-          <Route path="/tables" element={<Tables />} />
-          <Route path="/queries" element={<Queries />} />
-          <Route path="/files" element={<Files />} />
-          <Route path="/jobs" element={<Jobs />} />
-          <Route path="/sync" element={<Syncs />} />
-          <Route path="/logs" element={<Logs />} />
-          <Route path="*" element={<Placeholder title="Страница не найдена" />} />
-        </Route>
-      </Routes>
-    </AuthProvider>
+    <ThemeProvider>
+      <AuthProvider>
+        <Routes>
+          <Route path="/login" element={<Login />} />
+          <Route
+            element={
+              <RequireAuth>
+                <Layout />
+              </RequireAuth>
+            }
+          >
+            <Route path="/" element={<Dashboard />} />
+            <Route path="/tables" element={<Tables />} />
+            <Route path="/queries" element={<Queries />} />
+            <Route path="/files" element={<Files />} />
+            <Route path="/jobs" element={<Jobs />} />
+            <Route path="/sync" element={<Syncs />} />
+            <Route path="/logs" element={<Logs />} />
+            <Route path="/settings" element={<Settings />} />
+            <Route path="*" element={<Placeholder title="Страница не найдена" />} />
+          </Route>
+        </Routes>
+      </AuthProvider>
+    </ThemeProvider>
   );
 }

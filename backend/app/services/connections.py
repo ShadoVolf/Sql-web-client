@@ -101,7 +101,11 @@ def build_connection_config(
     password: str = "",
     read_only: bool = False,
 ) -> ConnectionConfig:
-    """Преобразует параметры из БД или запроса в ConnectionConfig адаптера."""
+    """Преобразует параметры из БД или запроса в ConnectionConfig адаптера.
+
+    SQLite (P11.1) и MDB (P11.3) принимают и файл, и папку: folder_path
+    остается в params, file_path передается как путь (файл или каталог).
+    """
     normalized_kind = _validate_kind(kind)
     extra = dict(params)
     host = str(extra.pop("host", "") or "")
@@ -154,19 +158,48 @@ def create_connection(
         )
     normalized_params = dict(params or {})
     if normalized_kind == "dbf":
-        folder = str(
+        # DBF: файл .dbf или папка с файлами (P11.2)
+        path = str(
             normalized_params.get("folder_path") or normalized_params.get("file_path") or ""
         ).strip()
-        if not folder:
+        if not path:
             raise AppError(
                 code="invalid_dbf_folder",
-                message="Для подключения DBF нужно указать папку с файлами .dbf",
+                message="Для подключения DBF укажите файл .dbf или папку с файлами .dbf",
                 http_status=400,
             )
-        normalized_params["folder_path"] = folder
+        normalized_params["folder_path"] = path
         normalized_params["encoding"] = normalize_dbf_encoding(
             str(normalized_params.get("encoding") or "cp866")
         )
+    elif normalized_kind == "sqlite":
+        # SQLite: файл БД или папка с файлами БД (P11.1)
+        target = str(
+            normalized_params.get("file_path")
+            or normalized_params.get("folder_path")
+            or normalized_params.get("database")
+            or ""
+        ).strip()
+        if not target:
+            raise AppError(
+                code="invalid_sqlite_target",
+                message="Для подключения SQLite укажите файл БД или папку с файлами БД",
+                http_status=400,
+            )
+    elif normalized_kind == "mdb":
+        # MDB: файл .mdb/.accdb или папка с файлами (P11.3)
+        target = str(
+            normalized_params.get("file_path")
+            or normalized_params.get("folder_path")
+            or normalized_params.get("database")
+            or ""
+        ).strip()
+        if not target:
+            raise AppError(
+                code="invalid_mdb_target",
+                message="Для подключения Access укажите файл .mdb/.accdb или папку с файлами",
+                http_status=400,
+            )
     encrypted = encrypt_secret(password) if password else None
     params_json = json.dumps(normalized_params, ensure_ascii=False)
     try:

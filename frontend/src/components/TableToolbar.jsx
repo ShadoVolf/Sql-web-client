@@ -82,7 +82,7 @@ export default function TableToolbar({
   }
 
   return (
-    <div className="border rounded p-2 mb-2 bg-light">
+    <div className="border rounded p-2 mb-2 bg-body-tertiary">
       <div className="row g-2 align-items-center">
         <div className="col-md-4">
           <form className="input-group input-group-sm" onSubmit={handleSearchSubmit}>

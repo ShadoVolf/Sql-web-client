@@ -8,7 +8,7 @@ export default function QueryHistoryPanel({
   onRerun,
 }) {
   return (
-    <div className="border rounded p-3 bg-light">
+    <div className="border rounded p-3 bg-body-tertiary">
       <div className="d-flex justify-content-between align-items-center mb-2">
         <h2 className="h6 mb-0">История запросов</h2>
         <button
@@ -35,7 +35,7 @@ export default function QueryHistoryPanel({
             return (
               <div
                 key={item.id}
-                className="list-group-item px-2 py-2 d-flex justify-content-between align-items-start gap-2 bg-white"
+                className="list-group-item px-2 py-2 d-flex justify-content-between align-items-start gap-2 bg-body"
               >
                 <div className="min-w-0 flex-grow-1">
                   <div className="d-flex flex-wrap align-items-center gap-2 small text-muted mb-1">

@@ -3,9 +3,13 @@ import { AgGridReact } from 'ag-grid-react';
 import 'ag-grid-community/styles/ag-grid.css';
 import 'ag-grid-community/styles/ag-theme-quartz.css';
 
+import { useTheme } from '../state/theme.jsx';
+
 // Обертка над AG Grid Community (P2.6).
 // Виртуальная прокрутка у AG Grid включена по умолчанию и работает
 // на любом числе загруженных строк.
+// Этап 11: в темной теме грид остается ag-theme-quartz, но CSS-переменные
+// --ag-* переопределяются под [data-bs-theme='dark'] в styles.css.
 export default function DataGrid({
   columnDefs,
   rowData,
@@ -17,6 +21,8 @@ export default function DataGrid({
   readOnly,
   ...rest
 }) {
+  useTheme(); // подписка на смену темы (переопределения применяются через CSS)
+
   const defaultColDef = useMemo(
     () => ({
       resizable: true,

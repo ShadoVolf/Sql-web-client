@@ -78,7 +78,12 @@ def test_connections_crud_and_encrypted_password_storage(
 
         # Дубликат имени запрещен
         with pytest.raises(AppError) as dup_exc:
-            create_connection(name="prod-mysql", kind="sqlite", db_path=db_path)
+            create_connection(
+                name="prod-mysql",
+                kind="sqlite",
+                params={"database": ":memory:"},
+                db_path=db_path,
+            )
         assert dup_exc.value.http_status == 409
 
         updated = update_connection(

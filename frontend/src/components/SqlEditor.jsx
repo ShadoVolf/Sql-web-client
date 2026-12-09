@@ -85,10 +85,12 @@ export default function SqlEditor({ value, onChange, onRun, kind, schema }) {
         EditorView.theme({
           '&': {
             height: '220px',
-            border: '1px solid #dee2e6',
+            // Переменные Bootstrap Color Modes (этап 11): фон и рамка
+            // редактора следуют за светлой/темной темой интерфейса
+            border: '1px solid var(--bs-border-color)',
             borderRadius: '0.375rem',
             fontSize: '14px',
-            backgroundColor: '#ffffff',
+            backgroundColor: 'var(--bs-body-bg)',
           },
           '.cm-scroller': {
             overflow: 'auto',

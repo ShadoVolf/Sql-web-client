@@ -431,7 +431,7 @@ export default function Queries() {
           )}
           <div>{error.message}</div>
           {error.sql && (
-            <pre className="small bg-white text-dark border rounded p-2 mt-2 mb-0">
+            <pre className="small bg-body-tertiary border rounded p-2 mt-2 mb-0">
               {error.sql}
             </pre>
           )}

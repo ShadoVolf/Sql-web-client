@@ -32,6 +32,7 @@
 }
 
 .db-tree .caret {
-  width: 0.8rem;
+  width: 1.5rem;
+  flex-shrink: 0;
   opacity: 0.8;
 }

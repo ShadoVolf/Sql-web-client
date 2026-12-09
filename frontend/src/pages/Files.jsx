@@ -220,7 +220,7 @@ export default function Files() {
           <div className="d-flex flex-wrap align-items-center gap-2">
             <span className="fw-semibold">Загрузка файла Microsoft Access (.mdb / .accdb)</span>
             {mdbCaps && (
-              <span className="badge text-bg-light border">
+              <span className="badge text-bg-secondary border">
                 {mdbCaps.platform}: {mdbCaps.backend} ({mdbCaps.read_write_supported ? 'чтение и запись' : 'только чтение'})
               </span>
             )}

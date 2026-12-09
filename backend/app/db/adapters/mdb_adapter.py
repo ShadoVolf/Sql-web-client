@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import subprocess
 from collections.abc import Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic
 from typing import Any, Literal
@@ -31,6 +32,21 @@ from app.db.adapters.base import (
 )
 
 MdbBackend = Literal["mdbtools", "pyodbc"]
+
+# Расширения файлов Microsoft Access для режима папки (P11.3)
+MDB_FILE_EXTENSIONS = {".mdb", ".accdb"}
+
+
+def scan_mdb_folder(folder: Path) -> list[Path]:
+    """Отсортированный список файлов .mdb/.accdb в папке (P11.3)."""
+    items = [
+        entry
+        for entry in folder.iterdir()
+        if entry.is_file() and entry.suffix.lower() in MDB_FILE_EXTENSIONS
+    ]
+    items.sort(key=lambda p: p.name.lower())
+    return items
+
 
 _CREATE_TABLE_RE = re.compile(
     r'CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([`"\[]?[^`"\[\]()\s]+[`"\]]?)\s*\((.*?)\)\s*;',
@@ -433,12 +449,32 @@ class MdbAdapter(ConnectionAdapter):
         path_raw = str(
             config.file_path or config.params.get("file_path") or config.database or ""
         ).strip()
-        self._file_path = Path(path_raw) if path_raw else None
+        self._folder: Path | None = None
+        folder_raw = str(config.params.get("folder_path") or "").strip()
+        if folder_raw:
+            # Режим папки: params.folder_path указывает каталог с файлами .mdb (P11.3)
+            self._folder = Path(folder_raw)
+            self._file_path = None
+        elif path_raw:
+            candidate = Path(path_raw)
+            if candidate.is_dir():
+                # Режим папки: file_path указывает каталог с файлами .mdb (P11.3)
+                self._folder = candidate
+                self._file_path = None
+            else:
+                self._file_path = candidate
+        else:
+            self._file_path = None
         self._backend: MdbBackend = detect_mdb_backend(
             str(config.params.get("mdb_backend") or "auto")
         )
         self._connected = False
         self._schema_cache: dict[str, tuple[list[ColumnInfo], list[IndexInfo]]] | None = None
+        # Кэш структур и зеркала по файлам в режиме папки (P11.3)
+        self._schema_cache_by_file: dict[
+            str, dict[str, tuple[list[ColumnInfo], list[IndexInfo]]]
+        ] = {}
+        self._loaded_mirror_files: set[str] = set()
         self._mirror: sqlite3.Connection | None = None
         self._loaded_tables: set[str] = set()
         # Поля режима Windows pyodbc
@@ -451,25 +487,41 @@ class MdbAdapter(ConnectionAdapter):
         return self._backend
 
     @property
+    def is_folder_mode(self) -> bool:
+        """True, если подключение работает с папкой файлов .mdb (P11.3)."""
+        return self._folder is not None
+
+    @property
+    def folder_path(self) -> Path:
+        """Каталог файлов .mdb в режиме папки (P11.3)."""
+        if self._folder is None:
+            raise ConnectionFailedError("Адаптер работает с отдельным файлом .mdb, а не с папкой")
+        return self._folder
+
+    @property
     def file_path(self) -> Path:
         if self._file_path is None:
-            raise ConnectionFailedError("Не указан путь к файлу .mdb")
+            raise ConnectionFailedError(
+                "Не указан путь к файлу .mdb (params.file_path) или папке (params.folder_path)"
+            )
         return self._file_path
 
     @property
     def is_connected(self) -> bool:
+        if self.is_folder_mode:
+            return self._connected and self._folder is not None and self._folder.is_dir()
         if self._backend == "pyodbc":
             return self._odbc_conn is not None
         return self._connected and self._file_path is not None and self._file_path.is_file()
 
-    def _build_access_conn_str(self, pyodbc_mod: Any) -> tuple[str, str]:
+    def _build_access_conn_str(self, pyodbc_mod: Any, file: Path) -> tuple[str, str]:
         preferred = self.config.params.get("driver")
         driver = find_access_odbc_driver(
             pyodbc_mod, preferred=str(preferred) if preferred else None
         )
         parts = [
             f"DRIVER={{{driver}}}",
-            f"DBQ={self.file_path}",
+            f"DBQ={file}",
         ]
         if self.config.read_only:
             parts.append("ReadOnly=1")
@@ -477,14 +529,51 @@ class MdbAdapter(ConnectionAdapter):
             parts.append(f"PWD={self.config.password}")
         return ";".join(parts) + ";", driver
 
+    @contextmanager
+    def _odbc_file_conn(self, file: Path):
+        """Временное pyodbc-соединение к одному файлу .mdb (режим папки, P11.3)."""
+        pyodbc_mod = _import_pyodbc()
+        conn_str, driver = self._build_access_conn_str(pyodbc_mod, file)
+        conn = None
+        try:
+            conn = pyodbc_mod.connect(
+                conn_str,
+                timeout=int(max(1, self.config.connect_timeout)),
+                autocommit=True,
+            )
+            yield conn
+        except UnsupportedDriverError:
+            raise
+        except Exception as exc:
+            raise ConnectionFailedError(
+                f"Ошибка подключения к Access через ODBC ({driver}, файл {file.name}): {exc}"
+            ) from exc
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
     def connect(self) -> None:
+        if self.is_folder_mode:
+            folder = self._folder
+            assert folder is not None
+            if not folder.is_dir():
+                raise ConnectionFailedError(f"Папка .mdb не найдена: {folder}")
+            if self._backend == "mdbtools":
+                check_mdbtools_installed()
+            self._connected = True
+            self._in_transaction = False
+            return
+
         path = self.file_path
         if not path.exists() or not path.is_file():
             raise ConnectionFailedError(f"Файл .mdb не найден: {path}")
 
         if self._backend == "pyodbc":
             pyodbc_mod = _import_pyodbc()
-            conn_str, driver = self._build_access_conn_str(pyodbc_mod)
+            conn_str, driver = self._build_access_conn_str(pyodbc_mod, path)
             try:
                 self._odbc_conn = pyodbc_mod.connect(
                     conn_str,
@@ -522,10 +611,14 @@ class MdbAdapter(ConnectionAdapter):
         self._active_cursor = None
         self._loaded_tables.clear()
         self._schema_cache = None
+        self._schema_cache_by_file.clear()
+        self._loaded_mirror_files.clear()
         self._connected = False
         self._in_transaction = False
 
     def ping(self) -> bool:
+        if self.is_folder_mode:
+            return self._folder is not None and self._folder.is_dir()
         if self._backend == "pyodbc":
             if self._odbc_conn is None:
                 return False
@@ -565,6 +658,14 @@ class MdbAdapter(ConnectionAdapter):
         started = monotonic()
         try:
             self.connect()
+            if self.is_folder_mode:
+                files = scan_mdb_folder(self._folder)
+                latency_ms = int((monotonic() - started) * 1000)
+                return TestConnectionResult(
+                    ok=True,
+                    latency_ms=latency_ms,
+                    server_version=f"MS Access (папка, {self._backend}, файлов: {len(files)})",
+                )
             tables = self.list_tables()
             latency_ms = int((monotonic() - started) * 1000)
             if self._backend == "pyodbc":
@@ -579,11 +680,119 @@ class MdbAdapter(ConnectionAdapter):
     def list_databases(self) -> list[str]:
         if not self.is_connected:
             self.connect()
+        if self.is_folder_mode:
+            # Режим папки: каждый файл .mdb/.accdb - отдельная база (P11.3)
+            return [f.name for f in scan_mdb_folder(self._folder)]
         return ["mdb"]
+
+    def _resolve_folder_ref(self, table: str, database: str | None) -> tuple[Path, str]:
+        """Разбирает ссылку на таблицу в режиме папки: возвращает (файл, имя таблицы).
+
+        Поддерживаются варианты: database="base.mdb" + table="Customers" и
+        table="base.mdb.Customers" без database (полный список list_tables(None),
+        используется импортом в staging).
+        """
+        folder = self._folder
+        assert folder is not None
+        clean = _unquote(table.strip())
+        file: Path | None = None
+        if database:
+            candidate = folder / database
+            if not candidate.is_file():
+                for ext in (".mdb", ".accdb"):
+                    alt = folder / f"{database}{ext}"
+                    if alt.is_file():
+                        candidate = alt
+                        break
+            if not candidate.is_file():
+                raise QueryExecutionError(
+                    f"Файл .mdb '{database}' не найден в папке {folder}"
+                )
+            file = candidate
+            # Имя таблицы может прийти с префиксом файла: "alpha.mdb"."Customers"
+            prefix = candidate.name.casefold() + "."
+            if clean.casefold().startswith(prefix):
+                clean = _unquote(clean[len(prefix) :].strip())
+        else:
+            # Имя вида "файл.mdb.таблица" (полный список list_tables(None)):
+            # ищем префикс, совпадающий с именем файла из папки
+            names = {f.name.casefold(): f for f in scan_mdb_folder(folder)}
+            matched_file: Path | None = None
+            matched_table = ""
+            pos = clean.find(".")
+            while pos != -1 and matched_file is None:
+                head = clean[:pos]
+                if head.casefold() in names:
+                    matched_file = names[head.casefold()]
+                    matched_table = _unquote(clean[pos + 1 :].strip())
+                pos = clean.find(".", pos + 1)
+            if matched_file is None:
+                raise QueryExecutionError(
+                    "Подключение работает с папкой .mdb: выберите базу данных (файл) "
+                    "или укажите таблицу с префиксом файла"
+                )
+            file = matched_file
+            clean = matched_table
+        assert file is not None
+        return file, clean
+
+    def _list_tables_for_file(self, file: Path) -> list[TableInfo]:
+        """Список таблиц одного файла .mdb для любого бэкенда (P11.3)."""
+        if self._backend == "pyodbc":
+            with self._odbc_file_conn(file) as odbc_conn:
+                cur = odbc_conn.cursor()
+                try:
+                    tables: list[TableInfo] = []
+                    for row in cur.tables():
+                        t_type = str(getattr(row, "table_type", "") or "").upper()
+                        t_name = str(getattr(row, "table_name", "") or "")
+                        if not t_name or t_name.startswith("MSys") or t_name.startswith("~"):
+                            continue
+                        if t_type and "SYSTEM" in t_type:
+                            continue
+                        if t_type and t_type not in {"TABLE", "VIEW"}:
+                            continue
+                        tables.append(
+                            TableInfo(
+                                name=t_name,
+                                schema=None,
+                                table_type="view" if t_type == "VIEW" else "table",
+                            )
+                        )
+                    return tables
+                finally:
+                    cur.close()
+
+        stdout = self._run_tool(["mdb-tables", "-1", str(file)])
+        return [
+            TableInfo(name=name, schema=None, table_type="table")
+            for name in parse_mdb_tables_output(stdout)
+        ]
 
     def list_tables(self, database: str | None = None) -> list[TableInfo]:
         if not self.is_connected:
             self.connect()
+        if self.is_folder_mode:
+            folder = self._folder
+            assert folder is not None
+            if database:
+                file, _ = self._resolve_folder_ref(database, database)
+                return [
+                    TableInfo(name=t.name, schema=file.name, table_type=t.table_type)
+                    for t in self._list_tables_for_file(file)
+                ]
+            # Полный список по всем файлам: имена с префиксом файла (P11.3)
+            merged: list[TableInfo] = []
+            for f in scan_mdb_folder(folder):
+                for t in self._list_tables_for_file(f):
+                    merged.append(
+                        TableInfo(
+                            name=f"{f.name}.{t.name}",
+                            schema=f.name,
+                            table_type=t.table_type,
+                        )
+                    )
+            return merged
         if self._backend == "pyodbc":
             assert self._odbc_conn is not None
             cur = self._odbc_conn.cursor()
@@ -632,6 +841,25 @@ class MdbAdapter(ConnectionAdapter):
                 return t.name
         raise QueryExecutionError(f"Таблица '{table}' не найдена в {self.file_path.name}")
 
+    def _canonical_table_name_in_file(self, file: Path, table: str) -> str:
+        """Каноническое имя таблицы внутри конкретного файла (режим папки, P11.3)."""
+        folded = table.casefold()
+        for t in self._list_tables_for_file(file):
+            if t.name.casefold() == folded:
+                return t.name
+        raise QueryExecutionError(f"Таблица '{table}' не найдена в {file.name}")
+
+    def _schema_cache_for_file(
+        self, file: Path
+    ) -> dict[str, tuple[list[ColumnInfo], list[IndexInfo]]]:
+        key = file.name.casefold()
+        cache = self._schema_cache_by_file.get(key)
+        if cache is None:
+            ddl = self._run_tool(["mdb-schema", str(file), "sqlite"])
+            cache = parse_mdb_schema_ddl(ddl)
+            self._schema_cache_by_file[key] = cache
+        return cache
+
     def _odbc_primary_keys(self, cur: Any, table_name: str) -> list[str]:
         pks: list[str] = []
         try:
@@ -656,6 +884,8 @@ class MdbAdapter(ConnectionAdapter):
     def list_columns(self, table: str, database: str | None = None) -> list[ColumnInfo]:
         if not self.is_connected:
             self.connect()
+        if self.is_folder_mode:
+            return self._list_columns_for_file(self._resolve_folder_ref(table, database)[0], table)
         canonical = self._canonical_table_name(table)
         if self._backend == "pyodbc":
             assert self._odbc_conn is not None
@@ -697,9 +927,60 @@ class MdbAdapter(ConnectionAdapter):
             return []
         return list(entry[0])
 
+    def _list_columns_for_file(self, file: Path, table: str) -> list[ColumnInfo]:
+        """Колонки таблицы одного файла .mdb (режим папки, P11.3)."""
+        canonical = self._canonical_table_name_in_file(
+            file, self._resolve_folder_ref(table, file.name)[1]
+        )
+        if self._backend == "pyodbc":
+            with self._odbc_file_conn(file) as odbc_conn:
+                cur = odbc_conn.cursor()
+                try:
+                    pk_set = {name.casefold() for name in self._odbc_primary_keys(cur, canonical)}
+                    cols: list[ColumnInfo] = []
+                    for row in cur.columns(table=canonical):
+                        col_name = str(row.column_name)
+                        type_name = str(getattr(row, "type_name", "TEXT") or "TEXT")
+                        col_size = getattr(row, "column_size", None)
+                        norm_type, max_len = _normalize_mdb_type(
+                            f"{type_name}({col_size})" if col_size else type_name
+                        )
+                        nullable = bool(getattr(row, "nullable", 1))
+                        is_pk = col_name.casefold() in pk_set
+                        cols.append(
+                            ColumnInfo(
+                                name=col_name,
+                                data_type=norm_type,
+                                nullable=False if is_pk else nullable,
+                                primary_key=is_pk,
+                                max_length=max_len,
+                            )
+                        )
+                    return cols
+                finally:
+                    cur.close()
+
+        schema = self._schema_cache_for_file(file)
+        entry = schema.get(canonical.casefold())
+        if entry is None:
+            ddl = self._run_tool(["mdb-schema", "-T", canonical, str(file), "sqlite"])
+            parsed = parse_mdb_schema_ddl(ddl)
+            entry = parsed.get(canonical.casefold())
+            if entry is not None:
+                schema[canonical.casefold()] = entry
+        if entry is None:
+            return []
+        return list(entry[0])
+
     def get_indexes(self, table: str, database: str | None = None) -> list[IndexInfo]:
         if not self.is_connected:
             self.connect()
+        if self.is_folder_mode:
+            file, clean_table = self._resolve_folder_ref(table, database)
+            canonical = self._canonical_table_name_in_file(file, clean_table)
+            schema = self._schema_cache_for_file(file)
+            entry = schema.get(canonical.casefold())
+            return list(entry[1]) if entry else []
         canonical = self._canonical_table_name(table)
         if self._backend == "pyodbc":
             assert self._odbc_conn is not None
@@ -748,11 +1029,18 @@ class MdbAdapter(ConnectionAdapter):
         return list(entry[1]) if entry else []
 
     def read_table_data(
-        self, table: str, *, timeout_ms: int | None = None
+        self, table: str, *, timeout_ms: int | None = None, database: str | None = None
     ) -> tuple[list[str], list[list[Any]]]:
-        """Читает все строки таблицы .mdb (через pyodbc или mdb-export)."""
+        """Читает все строки таблицы .mdb (через pyodbc или mdb-export).
+
+        В режиме папки database задает файл .mdb, либо файл разбирается из
+        префикса имени таблицы "файл.mdb.таблица" (P11.3).
+        """
         if not self.is_connected:
             self.connect()
+        if self.is_folder_mode:
+            file, clean_table = self._resolve_folder_ref(table, database)
+            return self._read_file_table(file, clean_table, timeout_ms=timeout_ms)
         canonical = self._canonical_table_name(table)
         if self._backend == "pyodbc":
             qres = self.select(f"SELECT * FROM [{canonical}]", timeout_ms=timeout_ms)
@@ -762,6 +1050,33 @@ class MdbAdapter(ConnectionAdapter):
         timeout_s = max(1.0, timeout_ms / 1000.0) if timeout_ms else None
         csv_text = self._run_tool(
             ["mdb-export", "-D", "%Y-%m-%d %H:%M:%S", str(self.file_path), canonical],
+            timeout=timeout_s,
+        )
+        headers, rows = parse_mdb_export_csv(csv_text, cols_meta)
+        if not headers and cols_meta:
+            headers = [c.name for c in cols_meta]
+        return headers, rows
+
+    def _read_file_table(
+        self, file: Path, table: str, *, timeout_ms: int | None = None
+    ) -> tuple[list[str], list[list[Any]]]:
+        """Читает все строки таблицы конкретного файла .mdb (режим папки, P11.3)."""
+        canonical = self._canonical_table_name_in_file(file, table)
+        if self._backend == "pyodbc":
+            with self._odbc_file_conn(file) as odbc_conn:
+                cur = odbc_conn.cursor()
+                try:
+                    cur.execute(f"SELECT * FROM [{canonical}]")
+                    headers = [str(desc[0]) for desc in (cur.description or ())]
+                    rows = [list(row) for row in cur.fetchall()]
+                    return headers, rows
+                finally:
+                    cur.close()
+
+        cols_meta = self._list_columns_for_file(file, canonical)
+        timeout_s = max(1.0, timeout_ms / 1000.0) if timeout_ms else None
+        csv_text = self._run_tool(
+            ["mdb-export", "-D", "%Y-%m-%d %H:%M:%S", str(file), canonical],
             timeout=timeout_s,
         )
         headers, rows = parse_mdb_export_csv(csv_text, cols_meta)
@@ -788,6 +1103,49 @@ class MdbAdapter(ConnectionAdapter):
             conn.create_function("LOWER", 1, lambda s: None if s is None else str(s).lower())
             conn.create_function("UPPER", 1, lambda s: None if s is None else str(s).upper())
             self._mirror = conn
+
+        if self.is_folder_mode:
+            # Режим папки: каждый файл - отдельная прикрепленная база зеркала (P11.3),
+            # SQL приходит с квалифицированными именами "файл.mdb"."таблица"
+            folder = self._folder
+            assert folder is not None
+            for f in scan_mdb_folder(folder):
+                key = f.name.casefold()
+                if key in self._loaded_mirror_files:
+                    continue
+                schema_name = '"' + f.name.replace('"', '""') + '"'
+                self._mirror.execute(f"ATTACH DATABASE ':memory:' AS {schema_name}")
+                for tbl in self._list_tables_for_file(f):
+                    cols_meta = self._list_columns_for_file(f, tbl.name)
+                    headers, rows = self._read_file_table(f, tbl.name, timeout_ms=timeout_ms)
+                    col_names = headers or [c.name for c in cols_meta]
+                    type_map = {
+                        c.name.casefold(): self._sqlite_col_type(c.data_type) for c in cols_meta
+                    }
+                    quoted_tbl = '"' + tbl.name.replace('"', '""') + '"'
+                    self._mirror.execute(f"DROP TABLE IF EXISTS {schema_name}.{quoted_tbl}")
+                    if col_names:
+                        defs = ", ".join(
+                            f'"{c.replace(chr(34), chr(34) * 2)}" '
+                            f"{type_map.get(c.casefold(), 'TEXT')}"
+                            for c in col_names
+                        )
+                        self._mirror.execute(
+                            f"CREATE TABLE {schema_name}.{quoted_tbl} ({defs})"
+                        )
+                        if rows:
+                            placeholders = ", ".join("?" for _ in col_names)
+                            cols_sql = ", ".join(
+                                f'"{c.replace(chr(34), chr(34) * 2)}"' for c in col_names
+                            )
+                            self._mirror.executemany(
+                                f"INSERT INTO {schema_name}.{quoted_tbl} ({cols_sql}) "
+                                f"VALUES ({placeholders})",
+                                rows,
+                            )
+                self._mirror.commit()
+                self._loaded_mirror_files.add(key)
+            return self._mirror
 
         for tbl_info in self.list_tables():
             key = tbl_info.name.casefold()
@@ -823,6 +1181,11 @@ class MdbAdapter(ConnectionAdapter):
         limit: int | None = None,
         timeout_ms: int | None = None,
     ) -> QueryResult:
+        if self.is_folder_mode:
+            # Папка читается через зеркало в памяти по любому бэкенду (P11.3):
+            # SQL содержит квалифицированные имена "файл"."таблица"
+            mirror = self._ensure_mirror(timeout_ms=timeout_ms)
+            return self._mirror_select(mirror, sql, params, limit)
         if self._backend == "pyodbc":
             if not self.is_connected:
                 self.connect()
@@ -868,6 +1231,15 @@ class MdbAdapter(ConnectionAdapter):
                     pass
 
         mirror = self._ensure_mirror(timeout_ms=timeout_ms)
+        return self._mirror_select(mirror, sql, params, limit)
+
+    @staticmethod
+    def _mirror_select(
+        mirror: sqlite3.Connection,
+        sql: str,
+        params: Sequence[Any] | dict[str, Any] | None,
+        limit: int | None,
+    ) -> QueryResult:
         started = monotonic()
         try:
             cursor = mirror.execute(sql, params or ())
@@ -897,6 +1269,11 @@ class MdbAdapter(ConnectionAdapter):
         timeout_ms: int | None = None,
     ) -> ExecuteResult:
         self._ensure_writable()
+        if self.is_folder_mode:
+            raise ReadOnlyViolationError(
+                "Подключение к папке .mdb работает только на чтение; "
+                "для изменения данных создайте подключение к отдельному файлу .mdb"
+            )
         if self._backend != "pyodbc":
             raise ReadOnlyViolationError(
                 "Через mdbtools на Linux доступен только режим чтения .mdb; "

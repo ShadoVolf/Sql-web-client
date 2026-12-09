@@ -560,13 +560,13 @@ export default function Logs() {
                 <p className="mb-2">
                   <strong>Контекст:</strong>
                 </p>
-                <pre className="border rounded p-2 bg-light" style={{ maxHeight: 160, overflow: 'auto' }}>
+                <pre className="border rounded p-2 bg-body-tertiary" style={{ maxHeight: 160, overflow: 'auto' }}>
                   {detail.context || '-'}
                 </pre>
                 <p className="mb-2">
                   <strong>Стек:</strong>
                 </p>
-                <pre className="border rounded p-2 bg-light" style={{ maxHeight: 260, overflow: 'auto' }}>
+                <pre className="border rounded p-2 bg-body-tertiary" style={{ maxHeight: 260, overflow: 'auto' }}>
                   {detail.stack || '-'}
                 </pre>
               </div>

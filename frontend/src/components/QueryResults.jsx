@@ -165,7 +165,7 @@ export default function QueryResults({ result, connectionId }) {
                 onClick={() => setActiveTab(idx)}
               >
                 Оператор #{item.statement_index}{' '}
-                <span className="badge text-bg-light ms-1">
+                <span className="badge text-bg-secondary ms-1">
                   {item.kind === 'select' ? `${item.row_count} стр.` : `${item.row_count} изм.`}
                 </span>
               </button>
@@ -176,7 +176,7 @@ export default function QueryResults({ result, connectionId }) {
 
       {current && (
         <div className="d-flex flex-column gap-2">
-          <pre className="bg-light border rounded p-2 mb-0 small" style={{ maxHeight: 80, overflow: 'auto' }}>
+          <pre className="bg-body-tertiary border rounded p-2 mb-0 small" style={{ maxHeight: 80, overflow: 'auto' }}>
             {current.sql}
           </pre>
           <SingleResultView item={current} />

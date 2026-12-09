@@ -2,6 +2,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import ConnectionStatus from './ConnectionStatus.jsx';
 import ConnectionTree from './ConnectionTree.jsx';
 import { useAuth } from '../state/auth.jsx';
+import { useTheme } from '../state/theme.jsx';
 import { TableSelectionProvider } from '../state/table-selection.jsx';
 
 const sections = [
@@ -12,11 +13,13 @@ const sections = [
   { to: '/jobs', label: 'Задания' },
   { to: '/sync', label: 'Синхронизации' },
   { to: '/logs', label: 'Журналы' },
+  { to: '/settings', label: 'Настройки' },
 ];
 
 function LayoutFrame() {
   const onTables = useLocation().pathname.startsWith('/tables');
   const { user, logout } = useAuth();
+  const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
 
   async function handleLogout() {
@@ -48,9 +51,18 @@ function LayoutFrame() {
         )}
       </nav>
       <div className="flex-grow-1 d-flex flex-column min-w-0">
-        <header className="d-flex justify-content-between align-items-center border-bottom px-4 py-2 bg-light">
+        <header className="d-flex justify-content-between align-items-center border-bottom px-4 py-2 bg-body-tertiary">
           <span className="fw-semibold">Sql-web-client</span>
           <div className="d-flex align-items-center gap-3">
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-secondary"
+              onClick={toggleTheme}
+              title={theme === 'dark' ? 'Переключить на светлую тему' : 'Переключить на тёмную тему'}
+              aria-label="Переключить тему"
+            >
+              {theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
+            </button>
             <ConnectionStatus />
             {user && (
               <div className="d-flex align-items-center gap-2">

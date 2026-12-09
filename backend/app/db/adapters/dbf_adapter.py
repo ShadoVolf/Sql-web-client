@@ -277,16 +277,27 @@ def _strip_outer_parens(text: str) -> str:
 
 
 class DbfAdapter(ConnectionAdapter):
-    """Адаптер папки с .dbf файлами (каждый файл = таблица)."""
+    """Адаптер папки с .dbf файлами или отдельного файла .dbf (каждый файл = таблица).
+
+    Режим файла (P11.2): подключение указывает путь к отдельному .dbf-файлу,
+    и в списке таблиц оказывается ровно одна таблица с именем файла без
+    расширения. Остальная логика (зеркало в памяти, запись, транзакции)
+    не отличается от режима папки.
+    """
 
     kind = "dbf"
 
     def __init__(self, config: ConnectionConfig) -> None:
         super().__init__(config)
-        folder_raw = str(
+        raw = str(
             config.params.get("folder_path") or config.file_path or config.database or ""
         ).strip()
-        self._folder = Path(folder_raw) if folder_raw else None
+        self._single_file: Path | None = None
+        self._folder: Path | None = Path(raw) if raw else None
+        if self._folder is not None and self._folder.suffix.lower() == ".dbf":
+            # Указан отдельный файл .dbf, а не папка (P11.2)
+            self._single_file = self._folder
+            self._folder = self._folder.parent
         self._encoding = normalize_dbf_encoding(str(config.params.get("encoding") or "cp866"))
         self._connected = False
         self._mirror: sqlite3.Connection | None = None
@@ -296,8 +307,13 @@ class DbfAdapter(ConnectionAdapter):
     @property
     def folder_path(self) -> Path:
         if self._folder is None:
-            raise ConnectionFailedError("Не указана папка с файлами .dbf")
+            raise ConnectionFailedError("Не указан файл или папка .dbf (params.file_path / params.folder_path)")
         return self._folder
+
+    @property
+    def single_file(self) -> Path | None:
+        """Путь к отдельному .dbf-файлу в режиме одного файла (P11.2)."""
+        return self._single_file
 
     @property
     def encoding(self) -> str:
@@ -305,12 +321,18 @@ class DbfAdapter(ConnectionAdapter):
 
     @property
     def is_connected(self) -> bool:
+        if self._single_file is not None:
+            return self._connected and self._single_file.is_file()
         return self._connected and self._folder is not None and self._folder.is_dir()
 
     def connect(self) -> None:
-        folder = self.folder_path
-        if not folder.exists() or not folder.is_dir():
-            raise ConnectionFailedError(f"Папка DBF не найдена: {folder}")
+        if self._single_file is not None:
+            if not self._single_file.is_file():
+                raise ConnectionFailedError(f"DBF-файл не найден: {self._single_file}")
+        else:
+            folder = self.folder_path
+            if not folder.exists() or not folder.is_dir():
+                raise ConnectionFailedError(f"Папка DBF не найдена: {folder}")
         self._connected = True
         self._reset_mirror()
 
@@ -321,6 +343,8 @@ class DbfAdapter(ConnectionAdapter):
         self._in_transaction = False
 
     def ping(self) -> bool:
+        if self._single_file is not None:
+            return self._single_file.is_file()
         return self._folder is not None and self._folder.is_dir()
 
     def test_connection(self) -> TestConnectionResult:
@@ -329,10 +353,14 @@ class DbfAdapter(ConnectionAdapter):
             self.connect()
             files = self._scan_dbf_files()
             latency_ms = int((monotonic() - started) * 1000)
+            if self._single_file is not None:
+                ver = f"DBF-файл {self._single_file.name} ({self._encoding})"
+            else:
+                ver = f"DBF ({self._encoding}, файлов: {len(files)})"
             return TestConnectionResult(
                 ok=True,
                 latency_ms=latency_ms,
-                server_version=f"DBF ({self._encoding}, файлов: {len(files)})",
+                server_version=ver,
             )
         except Exception as exc:
             latency_ms = int((monotonic() - started) * 1000)
@@ -405,6 +433,11 @@ class DbfAdapter(ConnectionAdapter):
         self._loaded_tables.discard(table_name.casefold())
 
     def _scan_dbf_files(self) -> list[Path]:
+        if self._single_file is not None:
+            # Режим одного файла: в списке таблиц только он (P11.2)
+            if not self._single_file.is_file():
+                raise ConnectionFailedError(f"DBF-файл не найден: {self._single_file}")
+            return [self._single_file]
         folder = self.folder_path
         if not folder.is_dir():
             raise ConnectionFailedError(f"Папка DBF не найдена: {folder}")
