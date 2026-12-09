@@ -1,5 +1,7 @@
 """Точка входа сервера Sql-web-client."""
 
+import asyncio
+import contextlib
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -20,6 +22,7 @@ from app.core.config import get_settings
 from app.core.errors import install_error_handlers
 from app.core.logging import setup_logging
 from app.db.init_db import init_db
+from app.services.events import ws_events_bridge
 from app.services.monitor import StatusMonitor
 from app.services.pool import ConnectionPoolManager, PoolSettings
 from app.services.scheduler import JobSchedulerService
@@ -66,6 +69,10 @@ async def lifespan(app: FastAPI):
     if settings.scheduler_enabled:
         job_scheduler.start()
 
+    # Мост событий ws_events: каждый воркер рассылает события своим клиентам (P5.9)
+    events_task = asyncio.create_task(ws_events_bridge(ws_manager))
+    app.state.events_bridge_task = events_task
+
     logger.info(
         "Старт %s v%s (env=%s, port=%s)",
         settings.app_name,
@@ -76,6 +83,9 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        events_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await events_task
         await job_scheduler.stop()
         await staging_cleanup.stop()
         await monitor.stop()

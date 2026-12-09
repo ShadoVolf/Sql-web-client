@@ -2,6 +2,8 @@
 //
 // Клиент при обрыве соединения автоматически переподключается
 // с нарастающей задержкой (экспоненциальная задержка с ограничением).
+// subscribe отслеживает состояние соединения, subscribeMessages -
+// события сервера (job_started, job_finished, server_status и другие, P5.9).
 
 const RECONNECT_BASE_MS = 1000; // начальная задержка
 const RECONNECT_MAX_MS = 30000; // потолок задержки
@@ -13,6 +15,7 @@ class Connection {
     this.attempt = 0;
     this.timer = null;
     this.listeners = new Set();
+    this.messageListeners = new Set();
   }
 
   #buildUrl() {
@@ -50,6 +53,18 @@ class Connection {
     this.socket.onerror = () => {
       this.socket.close();
     };
+
+    this.socket.onmessage = (event) => {
+      let data = null;
+      try {
+        data = JSON.parse(event.data);
+      } catch (err) {
+        data = null;
+      }
+      if (data && typeof data === 'object') {
+        this.messageListeners.forEach((listener) => listener(data));
+      }
+    };
   }
 
   #scheduleReconnect() {
@@ -67,6 +82,13 @@ class Connection {
     listener(this.isConnected());
     if (!this.socket) this.connect();
     return () => this.listeners.delete(listener);
+  }
+
+  // Подписка на события сервера: job_started, job_finished, server_status и другие (P5.9).
+  subscribeMessages(listener) {
+    this.messageListeners.add(listener);
+    if (!this.socket) this.connect();
+    return () => this.messageListeners.delete(listener);
   }
 }
 
