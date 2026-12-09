@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, Query, Request, status
+from fastapi import APIRouter, Depends, Query, Request, status
 
+from app.api.deps import require_editor
 from app.core.errors import AppError
 from app.models.jobs import (
     JobCreate,
@@ -84,7 +85,12 @@ async def api_next_runs(
     return [JobNextRunResponse(**item) for item in items]
 
 
-@router.post("", response_model=JobResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=JobResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_editor)],
+)
 async def api_create_job(payload: JobCreate, request: Request) -> JobResponse:
     actor = resolve_request_user(request)
 
@@ -143,6 +149,7 @@ async def api_list_runs_for_job(
     "/{job_id}/run",
     response_model=JobManualRunResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_editor)],
 )
 async def api_run_job_now(job_id: int, request: Request) -> JobManualRunResponse:
     """Ручной запуск задания (P5.7).
@@ -215,7 +222,9 @@ async def api_update_job(job_id: int, payload: JobUpdate, request: Request) -> J
     return await asyncio.to_thread(_run)
 
 
-@router.delete("/{job_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{job_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_editor)]
+)
 async def api_delete_job(job_id: int, request: Request) -> None:
     actor = resolve_request_user(request)
 

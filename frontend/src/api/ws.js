@@ -4,6 +4,10 @@
 // с нарастающей задержкой (экспоненциальная задержка с ограничением).
 // subscribe отслеживает состояние соединения, subscribeMessages -
 // события сервера (job_started, job_finished, server_status и другие, P5.9).
+// Access-токен сессии передается параметром ?token=... (P8.1); при каждом
+// подключении берется актуальный токен.
+
+import { getAccessToken } from './tokens.js';
 
 const RECONNECT_BASE_MS = 1000; // начальная задержка
 const RECONNECT_MAX_MS = 30000; // потолок задержки
@@ -20,7 +24,12 @@ class Connection {
 
   #buildUrl() {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return proto + '//' + window.location.host + '/ws/events';
+    let url = proto + '//' + window.location.host + '/ws/events';
+    const token = getAccessToken();
+    if (token) {
+      url += '?token=' + encodeURIComponent(token);
+    }
+    return url;
   }
 
   isConnected() {
@@ -37,6 +46,7 @@ class Connection {
       this.socket.onclose = null;
       this.socket.close();
     }
+    this.url = this.#buildUrl(); // актуальный токен при каждом подключении
     this.socket = new WebSocket(this.url);
     this.#notify();
 

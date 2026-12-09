@@ -1,4 +1,8 @@
-"""Репозиторий подключений к источникам данных в служебной БД (P1.9)."""
+"""Репозиторий подключений к источникам данных в служебной БД (P1.9).
+
+С Этапа 8 у подключений есть min_role (P8.6): минимальная роль пользователя,
+при которой подключение видно и доступно (viewer < editor < admin).
+"""
 
 from __future__ import annotations
 
@@ -8,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from app.core.auth import ROLE_RANK
 from app.core.errors import AppError
 from app.core.security import decrypt_secret, encrypt_secret
 from app.db.adapters.base import ConnectionConfig
@@ -27,6 +32,7 @@ class StoredConnection:
     params: dict[str, Any]
     has_password: bool
     read_only: bool
+    min_role: str
     created_at: str
     updated_at: str
 
@@ -37,6 +43,8 @@ def _row_to_stored(row: sqlite3.Row) -> StoredConnection:
         params = json.loads(params_raw)
     except json.JSONDecodeError:
         params = {}
+    keys = row.keys() if hasattr(row, "keys") else []
+    min_role = str(row["min_role"]) if "min_role" in keys else "viewer"
     return StoredConnection(
         id=int(row["id"]),
         name=str(row["name"]),
@@ -44,9 +52,36 @@ def _row_to_stored(row: sqlite3.Row) -> StoredConnection:
         params=params,
         has_password=bool(row["encrypted_password"]),
         read_only=bool(row["read_only"]),
+        min_role=min_role if min_role in ROLE_RANK else "viewer",
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
     )
+
+
+def _validate_min_role(min_role: str) -> str:
+    normalized = min_role.strip().lower()
+    if normalized not in ROLE_RANK:
+        raise AppError(
+            code="invalid_role",
+            message=f"Минимальная роль подключения должна быть одной из: {', '.join(ROLE_RANK)}",
+            http_status=400,
+        )
+    return normalized
+
+
+def connection_visible_for(stored: StoredConnection, role: str) -> bool:
+    """Подключение видно ролям не ниже его min_role (P8.6)."""
+    return ROLE_RANK.get(role, -1) >= ROLE_RANK.get(stored.min_role, 0)
+
+
+def ensure_connection_access(stored: StoredConnection, role: str) -> None:
+    """Скрывает подключение от ролей ниже min_role; ошибка 404 не раскрывает факт."""
+    if not connection_visible_for(stored, role):
+        raise AppError(
+            code="connection_not_found",
+            message=f"Подключение id={stored.id} не найдено",
+            http_status=404,
+        )
 
 
 def _validate_kind(kind: str) -> str:
@@ -105,9 +140,11 @@ def create_connection(
     params: dict[str, Any] | None = None,
     password: str = "",
     read_only: bool = False,
+    min_role: str = "viewer",
     db_path: Path | None = None,
 ) -> StoredConnection:
     normalized_kind = _validate_kind(kind)
+    normalized_min_role = _validate_min_role(min_role)
     clean_name = name.strip()
     if not clean_name:
         raise AppError(
@@ -135,9 +172,16 @@ def create_connection(
     try:
         with service_db_session(db_path) as conn:
             cur = conn.execute(
-                "INSERT INTO connections (name, kind, params, encrypted_password, read_only) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (clean_name, normalized_kind, params_json, encrypted, int(read_only)),
+                "INSERT INTO connections (name, kind, params, encrypted_password, read_only, min_role) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    clean_name,
+                    normalized_kind,
+                    params_json,
+                    encrypted,
+                    int(read_only),
+                    normalized_min_role,
+                ),
             )
             conn_id = cur.lastrowid
             row = conn.execute("SELECT * FROM connections WHERE id = ?", (conn_id,)).fetchone()
@@ -151,10 +195,18 @@ def create_connection(
     return _row_to_stored(row)
 
 
-def list_connections(db_path: Path | None = None) -> list[StoredConnection]:
+def list_connections(
+    db_path: Path | None = None,
+    *,
+    role: str | None = None,
+) -> list[StoredConnection]:
+    """Список подключений; с ролью - только видимые ей (P8.6)."""
     with service_db_session(db_path) as conn:
         rows = conn.execute("SELECT * FROM connections ORDER BY id").fetchall()
-    return [_row_to_stored(row) for row in rows]
+    items = [_row_to_stored(row) for row in rows]
+    if role is None:
+        return items
+    return [item for item in items if connection_visible_for(item, role)]
 
 
 def get_connection(connection_id: int, db_path: Path | None = None) -> StoredConnection:
@@ -197,6 +249,7 @@ def update_connection(
     params: dict[str, Any] | None = None,
     password: str | None = None,
     read_only: bool | None = None,
+    min_role: str | None = None,
     db_path: Path | None = None,
 ) -> StoredConnection:
     with service_db_session(db_path) as conn:
@@ -228,14 +281,25 @@ def update_connection(
         else:
             new_encrypted = existing["encrypted_password"]
         new_read_only = int(read_only) if read_only is not None else int(existing["read_only"])
+        existing_keys = existing.keys()
+        current_min_role = str(existing["min_role"]) if "min_role" in existing_keys else "viewer"
+        new_min_role = _validate_min_role(min_role) if min_role is not None else current_min_role
 
         try:
             conn.execute(
                 "UPDATE connections "
                 "SET name = ?, kind = ?, params = ?, encrypted_password = ?, "
-                "read_only = ?, updated_at = datetime('now') "
+                "read_only = ?, min_role = ?, updated_at = datetime('now') "
                 "WHERE id = ?",
-                (new_name, new_kind, new_params, new_encrypted, new_read_only, connection_id),
+                (
+                    new_name,
+                    new_kind,
+                    new_params,
+                    new_encrypted,
+                    new_read_only,
+                    new_min_role,
+                    connection_id,
+                ),
             )
         except sqlite3.IntegrityError as exc:
             raise AppError(

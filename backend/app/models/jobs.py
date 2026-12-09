@@ -11,7 +11,12 @@ ScheduleType = Literal["once", "cron", "interval"]
 
 
 class JobCreate(BaseModel):
-    """Параметры создания задания."""
+    """Параметры создания задания.
+
+    payload для типов query/script может содержать confirm_no_where=true -
+    подтверждение выполнения UPDATE/DELETE без WHERE (проверка P3.11,
+    примененная и к заданиям в P8.4).
+    """
 
     name: str = Field(min_length=1, max_length=200)
     type: JobType

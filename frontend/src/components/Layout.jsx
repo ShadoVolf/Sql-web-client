@@ -1,6 +1,7 @@
-import { NavLink, Outlet, useLocation } from 'react-router-dom';
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import ConnectionStatus from './ConnectionStatus.jsx';
 import ConnectionTree from './ConnectionTree.jsx';
+import { useAuth } from '../state/auth.jsx';
 import { TableSelectionProvider } from '../state/table-selection.jsx';
 
 const sections = [
@@ -15,6 +16,13 @@ const sections = [
 
 function LayoutFrame() {
   const onTables = useLocation().pathname.startsWith('/tables');
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
+
+  async function handleLogout() {
+    await logout();
+    navigate('/login', { replace: true });
+  }
 
   return (
     <div className="d-flex vh-100">
@@ -42,7 +50,22 @@ function LayoutFrame() {
       <div className="flex-grow-1 d-flex flex-column min-w-0">
         <header className="d-flex justify-content-between align-items-center border-bottom px-4 py-2 bg-light">
           <span className="fw-semibold">Sql-web-client</span>
-          <ConnectionStatus />
+          <div className="d-flex align-items-center gap-3">
+            <ConnectionStatus />
+            {user && (
+              <div className="d-flex align-items-center gap-2">
+                <span className="badge bg-secondary">{user.role}</span>
+                <span>{user.login}</span>
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary btn-sm"
+                  onClick={handleLogout}
+                >
+                  Выйти
+                </button>
+              </div>
+            )}
+          </div>
         </header>
         <main className="flex-grow-1 overflow-auto p-4">
           <Outlet />

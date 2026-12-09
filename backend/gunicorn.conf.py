@@ -32,6 +32,14 @@ graceful_timeout = 30
 keepalive = 5
 
 bind = f"{settings.host}:{settings.port}"
+
+# HTTPS (P8.5): если в config.ini заданы ssl_certfile и ssl_keyfile, TLS
+# обслуживает сам воркер UvicornWorker; иначе терминирует reverse proxy
+# (docs/security.md).
+if settings.ssl_certfile and settings.ssl_keyfile:
+    certfile = settings.ssl_certfile
+    keyfile = settings.ssl_keyfile
+
 accesslog = "-"
 errorlog = "-"
 loglevel = settings.log_level.lower()

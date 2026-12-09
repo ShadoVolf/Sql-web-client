@@ -7,9 +7,10 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, File, Form, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 
+from app.api.deps import require_admin, require_editor, visible_connection
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.db.adapters.base import ConnectionConfig
@@ -80,7 +81,10 @@ async def api_inspect_dbf_folder(
     return await asyncio.to_thread(_run)
 
 
-@router.post("/dbf/{connection_id}/import-staging")
+@router.post(
+    "/dbf/{connection_id}/import-staging",
+    dependencies=[Depends(require_editor), Depends(visible_connection)],
+)
 async def api_import_dbf_staging(
     connection_id: int,
     request: Request,
@@ -130,7 +134,7 @@ async def api_mdb_upload_limits() -> dict[str, Any]:
     return await asyncio.to_thread(get_mdb_upload_limits)
 
 
-@router.post("/mdb/upload")
+@router.post("/mdb/upload", dependencies=[Depends(require_editor)])
 async def api_upload_mdb(
     request: Request,
     file: Annotated[UploadFile, File()],
@@ -181,7 +185,10 @@ async def api_upload_mdb(
         await file.close()
 
 
-@router.post("/mdb/{connection_id}/import-staging")
+@router.post(
+    "/mdb/{connection_id}/import-staging",
+    dependencies=[Depends(require_editor), Depends(visible_connection)],
+)
 async def api_import_mdb_staging(
     connection_id: int,
     request: Request,
@@ -248,7 +255,7 @@ async def api_list_staging() -> dict[str, Any]:
     }
 
 
-@router.post("/staging/cleanup")
+@router.post("/staging/cleanup", dependencies=[Depends(require_admin)])
 async def api_cleanup_staging(
     request: Request,
     payload: StagingCleanupRequest | None = None,

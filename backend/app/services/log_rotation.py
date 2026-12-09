@@ -57,7 +57,13 @@ def _archive_cutoff_month(archive_retention_months: int) -> str:
 
 
 def _archive_table_name(table: str, month: str) -> str:
-    """Имя архивной таблицы: operation_log + 2025-11 -> operation_log_202511."""
+    """Имя архивной таблицы: operation_log + 2025-11 -> operation_log_202511.
+
+    Месяц проверяется формату YYYY-MM (P8.4): имя таблицы строится из него
+    интерполяцией, поэтому произвольные значения исключаются до подстановки.
+    """
+    if not re.match(r"^\d{4}-\d{2}$", month):
+        raise ValueError(f"Недопустимый месяц архивной таблицы: {month!r}")
     return f"{table}_{month.replace('-', '')}"
 
 

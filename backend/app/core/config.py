@@ -46,6 +46,10 @@ port = 8000
 app_env = production
 log_level = INFO
 workers = 2
+# HTTPS (P8.5): пути к сертификату и ключу PEM - и uvicorn/run.py, и
+# gunicorn обслуживают TLS сами. Пусто - HTTP (TLS терминирует reverse proxy).
+# ssl_certfile = /etc/ssl/sqlweb/server.crt
+# ssl_keyfile = /etc/ssl/sqlweb/server.key
 
 [database]
 # Служебная SQLite: пользователи, подключения, задания, журналы
@@ -57,9 +61,20 @@ database_path = data/sqlweb.db
 # static_dir = ../frontend/dist
 
 [security]
-# Смените перед продуктивным использованием
+# Смените перед продуктивным использованием; ключи должны быть разными
+# (P8.3): secret_key подписывает JWT-сессии, fernet_key шифрует пароли
+# подключений к БД
 secret_key = change-me-jwt
 fernet_key = change-me-fernet
+# Пароль администратора admin, создаваемого при первом старте с пустой
+# таблицей users (P8.1); смените пароль при первом входе
+admin_initial_password = admin
+# Проверка JWT-сессий на всех /api-эндпоинтах (P8.1). Отключать можно только
+# для локальной разработки и тестов: без входа доступа нет.
+auth_required = true
+# Срок жизни access-токена (минуты) и refresh-токена (дни)
+access_token_minutes = 30
+refresh_token_days = 7
 
 [pool]
 pool_max_size = 5
@@ -168,6 +183,10 @@ class Settings(BaseSettings):
     port: int = 8000
     log_level: str = "INFO"
 
+    # HTTPS (P8.5): сертификат и ключ PEM; пусто - HTTP без TLS
+    ssl_certfile: str = ""
+    ssl_keyfile: str = ""
+
     # Служебная БД SQLite (пользователи, подключения, задания, журналы)
     database_path: Path = BASE_DIR / "data" / "sqlweb.db"
     # DDL служебных таблиц (P0.7)
@@ -182,6 +201,13 @@ class Settings(BaseSettings):
     # Ключи безопасности (заполняются до релиза; разные по назначению)
     secret_key: str = "change-me-jwt"
     fernet_key: str = "change-me-fernet"
+
+    # Авторизация (P8.1): JWT-сессии. auth_required=false - только локальная
+    # разработка и тесты; в prod без входа доступа нет.
+    auth_required: bool = True
+    access_token_minutes: int = 30
+    refresh_token_days: int = 7
+    admin_initial_password: str = "admin"
 
     # Пул соединений к целевым БД (P1.6)
     pool_max_size: int = 5

@@ -16,7 +16,8 @@ from app.services.audit import log_error, log_operation
 from app.services.connections import get_connection_config
 from app.services.events import publish_event
 from app.services.jobs import JobRecord, get_job
-from app.services.queries import execute_query, execute_script
+from app.services.queries import execute_query, execute_script, split_script_statements
+from app.services.query_safety import ensure_where_safety
 
 logger = logging.getLogger(__name__)
 
@@ -106,11 +107,19 @@ def execute_job_payload(
     config = get_connection_config(job.connection_id, db_path=db_path)
 
     if job.type == "query":
+        sql = str(job.payload["sql"])
+        # Задание выполняется без ручного подтверждения, поэтому защита
+        # UPDATE/DELETE без WHERE та же, что и в режиме SQL-запросов (P3.11,
+        # P8.4): подтверждение хранится в payload (confirm_no_where).
+        ensure_where_safety(
+            split_script_statements(sql),
+            confirm_no_where=bool(job.payload.get("confirm_no_where", False)),
+        )
         result = execute_query(
             pool_manager=pool_manager,
             connection_id=job.connection_id,
             config=config,
-            sql=job.payload["sql"],
+            sql=sql,
             limit=job.payload.get("limit"),
             timeout_ms=job.payload.get("timeout_ms"),
         )
@@ -122,11 +131,16 @@ def execute_job_payload(
             "message": result.message,
         }
 
+    sql_script = str(job.payload["script"])
+    ensure_where_safety(
+        split_script_statements(sql_script),
+        confirm_no_where=bool(job.payload.get("confirm_no_where", False)),
+    )
     result = execute_script(
         pool_manager=pool_manager,
         connection_id=job.connection_id,
         config=config,
-        sql=job.payload["script"],
+        sql=sql_script,
         timeout_ms=job.payload.get("timeout_ms"),
     )
     rows_affected = sum(

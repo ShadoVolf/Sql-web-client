@@ -6,8 +6,9 @@ import asyncio
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Query, Response
+from fastapi import APIRouter, Depends, Query, Response
 
+from app.api.deps import require_admin
 from app.services.audit import (
     count_error_log,
     count_operation_log,
@@ -15,6 +16,7 @@ from app.services.audit import (
     list_error_log,
     list_operation_log,
 )
+from app.services.auth import count_login_log, list_login_log
 from app.services.export import export_rows_to_csv
 from app.services.log_rotation import rotate_logs
 
@@ -46,6 +48,7 @@ _ERROR_CSV_COLUMNS = (
     "stack",
     "context",
 )
+_LOGIN_CSV_COLUMNS = ("id", "ts", "user", "event", "ip", "user_agent", "details")
 
 
 def _csv_response(columns: tuple[str, ...], items: list[dict[str, Any]], filename: str) -> Response:
@@ -177,6 +180,47 @@ async def api_export_error_log(
     return _csv_response(_ERROR_CSV_COLUMNS, items, _export_filename("error_log"))
 
 
+@router.get("/logins")
+async def api_list_login_log(
+    user: str | None = Query(default=None),
+    event: str | None = Query(default=None, pattern="^(login|logout|refresh|login_failed)$"),
+    date_from: str | None = Query(default=None, pattern=_DATE_PATTERN),
+    date_to: str | None = Query(default=None, pattern=_DATE_PATTERN),
+    limit: int = Query(default=50, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    """Журнал входов: кто, когда, откуда, события входа/выхода (P8.7)."""
+    filters: dict[str, Any] = {
+        "user": user,
+        "event": event,
+        "date_from": date_from,
+        "date_to": date_to,
+    }
+    items = await asyncio.to_thread(list_login_log, limit=limit, offset=offset, **filters)
+    total = await asyncio.to_thread(count_login_log, **filters)
+    return {"items": items, "total": total}
+
+
+@router.get("/logins/export")
+async def api_export_login_log(
+    user: str | None = Query(default=None),
+    event: str | None = Query(default=None, pattern="^(login|logout|refresh|login_failed)$"),
+    date_from: str | None = Query(default=None, pattern=_DATE_PATTERN),
+    date_to: str | None = Query(default=None, pattern=_DATE_PATTERN),
+    limit: int = Query(default=10000, ge=1, le=50000),
+) -> Response:
+    """Экспорт журнала входов в CSV с теми же фильтрами (P8.7)."""
+    items = await asyncio.to_thread(
+        list_login_log,
+        user=user,
+        event=event,
+        date_from=date_from,
+        date_to=date_to,
+        limit=limit,
+    )
+    return _csv_response(_LOGIN_CSV_COLUMNS, items, _export_filename("login_log"))
+
+
 @router.get("/meta")
 async def api_logs_meta() -> dict[str, Any]:
     """Значения для выпадающих списков фильтров: типы, статусы, источники, пользователи."""
@@ -194,7 +238,7 @@ async def api_logs_meta() -> dict[str, Any]:
     }
 
 
-@router.post("/rotate")
+@router.post("/rotate", dependencies=[Depends(require_admin)])
 async def api_rotate_logs() -> dict[str, Any]:
     """Запускает ротацию журналов вручную: архивация по месяцам, лимит размера БД."""
     return await asyncio.to_thread(rotate_logs)

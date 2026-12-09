@@ -7,9 +7,10 @@ import re
 from dataclasses import asdict
 from time import monotonic
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
 
+from app.api.deps import require_editor, visible_connection
 from app.models.connections import ColumnItemResponse, IndexItemResponse
 from app.models.tables import (
     SortSpec,
@@ -26,7 +27,11 @@ from app.services.metrics import measure_access
 from app.services.pool import ConnectionPoolManager
 from app.services.tables import apply_changes, describe_table, export_table_csv, read_table
 
-router = APIRouter(prefix="/api/connections", tags=["tables"])
+router = APIRouter(
+    prefix="/api/connections",
+    tags=["tables"],
+    dependencies=[Depends(visible_connection)],  # видимость подключений (P8.6)
+)
 
 
 def _get_pool_manager(request: Request) -> ConnectionPoolManager:
@@ -144,7 +149,11 @@ async def api_read_rows_get(
     return await asyncio.to_thread(_read, request, connection_id, payload, actor)
 
 
-@router.post("/{connection_id}/changes", response_model=TableChangeResponse)
+@router.post(
+    "/{connection_id}/changes",
+    response_model=TableChangeResponse,
+    dependencies=[Depends(require_editor)],
+)
 async def api_apply_changes(
     connection_id: int,
     payload: TableChangeRequest,

@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS connections (
     params             TEXT    NOT NULL DEFAULT '{}',  -- JSON с параметрами подключения
     encrypted_password TEXT,                            -- Fernet (P1.9)
     read_only          INTEGER NOT NULL DEFAULT 0,
+    min_role           TEXT    NOT NULL DEFAULT 'viewer'
+                       CHECK (min_role IN ('viewer', 'editor', 'admin')),  -- видимость по ролям (P8.6)
     created_at         TEXT    NOT NULL DEFAULT (datetime('now')),
     updated_at         TEXT    NOT NULL DEFAULT (datetime('now'))
 );
@@ -182,3 +184,30 @@ CREATE INDEX IF NOT EXISTS idx_server_status_connection  ON server_status (conne
 CREATE INDEX IF NOT EXISTS idx_server_status_checked     ON server_status (checked_at);
 CREATE INDEX IF NOT EXISTS idx_access_metrics_connection ON access_metrics (connection_id);
 CREATE INDEX IF NOT EXISTS idx_access_metrics_ts         ON access_metrics (ts);
+
+-- JWT-сессии: refresh-токены хранятся хэшем и отзываются при выходе (P8.1)
+CREATE TABLE IF NOT EXISTS auth_sessions (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    refresh_hash TEXT    NOT NULL,
+    created_at   TEXT    NOT NULL DEFAULT (datetime('now')),
+    expires_at   TEXT    NOT NULL,
+    revoked_at   TEXT
+);
+
+-- Журнал входов: кто, когда, откуда, событие входа/выхода (P8.7)
+CREATE TABLE IF NOT EXISTS login_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts         TEXT    NOT NULL DEFAULT (datetime('now')),
+    user       TEXT,
+    event      TEXT    NOT NULL CHECK (event IN ('login', 'logout', 'refresh', 'login_failed')),
+    ip         TEXT,
+    user_agent TEXT,
+    details    TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_user    ON auth_sessions (user_id);
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_hash    ON auth_sessions (refresh_hash);
+CREATE INDEX IF NOT EXISTS idx_login_log_ts          ON login_log (ts);
+CREATE INDEX IF NOT EXISTS idx_login_log_user        ON login_log (user);
+CREATE INDEX IF NOT EXISTS idx_login_log_event       ON login_log (event);

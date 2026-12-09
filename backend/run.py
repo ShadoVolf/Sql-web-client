@@ -18,12 +18,17 @@ def main() -> None:
     ini_path = ensure_default_config_ini()
     settings = get_settings()
     print(f"Настройки: {ini_path}")
-    print(f"Веб-интерфейс: http://{settings.host}:{settings.port}")
+    scheme = "https" if settings.ssl_certfile and settings.ssl_keyfile else "http"
+    print(f"Веб-интерфейс: {scheme}://{settings.host}:{settings.port}")
     uvicorn.run(
         "app.main:app",
         host=settings.host,
         port=settings.port,
         log_level=settings.log_level.lower(),
+        # HTTPS (P8.5): сертификаты задаются в config.ini ([server]);
+        # без них TLS-терминацию выполняет reverse proxy (docs/security.md)
+        ssl_certfile=settings.ssl_certfile or None,
+        ssl_keyfile=settings.ssl_keyfile or None,
     )
 
 

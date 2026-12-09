@@ -7,9 +7,10 @@ import re
 from dataclasses import asdict
 from time import monotonic
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
 
+from app.api.deps import require_viewer, visible_connection
 from app.core.errors import AppError
 from app.models.queries import (
     ActiveQueryInfo,
@@ -227,6 +228,7 @@ async def api_query_limits() -> QueryLimitsResponse:
 @router.post(
     "/api/connections/{connection_id}/query",
     response_model=QueryExecuteResponse,
+    dependencies=[Depends(visible_connection)],
 )
 async def api_execute_query(
     connection_id: int,
@@ -244,6 +246,7 @@ async def api_execute_query(
 @router.post(
     "/api/connections/{connection_id}/script",
     response_model=ScriptExecuteResponse,
+    dependencies=[Depends(visible_connection)],
 )
 async def api_execute_script(
     connection_id: int,
@@ -258,7 +261,11 @@ async def api_execute_script(
     )
 
 
-@router.post("/api/queries/{query_id}/cancel", response_model=QueryCancelResponse)
+@router.post(
+    "/api/queries/{query_id}/cancel",
+    response_model=QueryCancelResponse,
+    dependencies=[Depends(require_viewer)],
+)
 async def api_cancel_query(query_id: str, request: Request) -> QueryCancelResponse:
     pool_mgr = _get_pool_manager(request)
     cancelled = await asyncio.to_thread(pool_mgr.cancel_query, query_id)
@@ -287,7 +294,11 @@ async def api_list_query_history(
     return [QueryHistoryItem(**item) for item in items]
 
 
-@router.post("/api/queries/history/{history_id}/rerun", response_model=QueryRerunResponse)
+@router.post(
+    "/api/queries/history/{history_id}/rerun",
+    response_model=QueryRerunResponse,
+    dependencies=[Depends(require_viewer)],
+)
 async def api_rerun_query_history(
     history_id: int,
     request: Request,
@@ -344,6 +355,7 @@ async def api_rerun_query_history(
 @router.post(
     "/api/connections/{connection_id}/explain",
     response_model=QueryExplainResponse,
+    dependencies=[Depends(visible_connection)],
 )
 async def api_explain_query(
     connection_id: int,

@@ -8,6 +8,10 @@ from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from app.core.auth import decode_access_token
+from app.core.config import get_settings
+from app.core.errors import AppError
+
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["ws"])
 
@@ -52,7 +56,20 @@ ws_manager = WebSocketManager()
 
 @router.websocket("/ws/events")
 async def events_ws(websocket: WebSocket) -> None:
-    """Поддерживает постоянное соединение для уведомлений о статусах и заданиях."""
+    """Поддерживает постоянное соединение для уведомлений о статусах и заданиях.
+
+    При включенной авторизации (P8.1) соединение принимает access-токен в
+    параметре ?token=...; без корректного токена соединение закрывается.
+    """
+    if get_settings().auth_required:
+        token = (websocket.query_params.get("token") or "").strip()
+        try:
+            payload = decode_access_token(token)
+        except AppError:
+            await websocket.close(code=4401)
+            return
+        websocket.state.user = str(payload.get("sub", "anonymous"))
+        websocket.state.role = str(payload.get("role", "viewer"))
     await ws_manager.connect(websocket)
     try:
         await websocket.send_json({"type": "connected", "status": "ok"})

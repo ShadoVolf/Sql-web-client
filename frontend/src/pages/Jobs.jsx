@@ -38,6 +38,7 @@ const EMPTY_FORM = {
   sql: '',
   script: '',
   syncTaskId: '',
+  confirmNoWhere: false,
   scheduleType: 'interval',
   onceValue: '',
   cronValue: '0 3 * * *',
@@ -127,8 +128,20 @@ function jobEventText(event) {
 }
 
 function buildPayload(form) {
-  if (form.type === 'query') return { sql: form.sql };
-  if (form.type === 'script') return { script: form.script };
+  if (form.type === 'query') {
+    return {
+      sql: form.sql,
+      // Подтверждение UPDATE/DELETE без WHERE (P8.4): без него сервер
+      // отклоняет задание с ошибкой missing_where_confirmation
+      confirm_no_where: form.confirmNoWhere,
+    };
+  }
+  if (form.type === 'script') {
+    return {
+      script: form.script,
+      confirm_no_where: form.confirmNoWhere,
+    };
+  }
   return { sync_task_id: Number(form.syncTaskId) };
 }
 
@@ -147,6 +160,7 @@ function formFromJob(job) {
   form.connectionId = job.connection_id != null ? String(job.connection_id) : '';
   form.sql = payload.sql || '';
   form.script = payload.script || '';
+  form.confirmNoWhere = Boolean(payload.confirm_no_where);
   form.syncTaskId = payload.sync_task_id != null ? String(payload.sync_task_id) : '';
   form.scheduleType = job.schedule_type;
   if (job.schedule_type === 'once') form.onceValue = toLocalInputValue(job.schedule_value);
@@ -636,6 +650,18 @@ export default function Jobs() {
                       <div className="form-text">
                         Запрос выполняется от имени сервера; укажите полное имя таблицы при
                         необходимости.
+                      </div>
+                      <div className="form-check form-check-sm mt-2">
+                        <input
+                          className="form-check-input"
+                          type="checkbox"
+                          id="job-confirm-no-where"
+                          checked={form.confirmNoWhere}
+                          onChange={(e) => patchForm({ confirmNoWhere: e.target.checked })}
+                        />
+                        <label className="form-check-label" htmlFor="job-confirm-no-where">
+                          Подтверждаю UPDATE/DELETE без WHERE (затронуты все строки таблицы)
+                        </label>
                       </div>
                     </div>
                   )}

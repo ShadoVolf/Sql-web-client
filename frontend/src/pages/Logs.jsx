@@ -4,8 +4,10 @@ import { fetchConnections } from '../api/queries.js';
 import {
   errorsCsvUrl,
   fetchErrors,
+  fetchLogins,
   fetchLogsMeta,
   fetchOperations,
+  loginsCsvUrl,
   operationsCsvUrl,
   rotateLogs,
 } from '../api/logs.js';
@@ -18,9 +20,17 @@ const EMPTY_FILTERS = {
   action: '',
   source: '',
   status: '',
+  event: '',
   dateFrom: '',
   dateTo: '',
 };
+
+const LOGIN_EVENTS = [
+  { value: 'login', label: 'Вход' },
+  { value: 'logout', label: 'Выход' },
+  { value: 'refresh', label: 'Обновление сессии' },
+  { value: 'login_failed', label: 'Неудачный вход' },
+];
 
 // Отрисовывает длинный текст с переносами; пустое значение - прочерк.
 function LongText({ value, max = 120 }) {
@@ -42,6 +52,7 @@ export default function Logs() {
   const [connections, setConnections] = useState([]);
   const [operations, setOperations] = useState({ items: [], total: 0 });
   const [errors, setErrors] = useState({ items: [], total: 0 });
+  const [logins, setLogins] = useState({ items: [], total: 0 });
   const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -92,6 +103,17 @@ export default function Logs() {
               status: filterValues.status || undefined,
             })
           );
+        } else if (activeTab === 'logins') {
+          setLogins(
+            await fetchLogins({
+              user: common.user,
+              event: filterValues.event || undefined,
+              dateFrom: common.dateFrom,
+              dateTo: common.dateTo,
+              limit: common.limit,
+              offset: common.offset,
+            })
+          );
         } else {
           setErrors(
             await fetchErrors({
@@ -139,9 +161,16 @@ export default function Logs() {
       action: tab === 'operations' ? applied.action : undefined,
       status: tab === 'operations' ? applied.status : undefined,
       source: tab === 'errors' ? applied.source : undefined,
+      event: tab === 'logins' ? applied.event : undefined,
     };
-    const url =
-      tab === 'operations' ? operationsCsvUrl(exportFilters) : errorsCsvUrl(exportFilters);
+    let url;
+    if (tab === 'operations') {
+      url = operationsCsvUrl(exportFilters);
+    } else if (tab === 'logins') {
+      url = loginsCsvUrl(exportFilters);
+    } else {
+      url = errorsCsvUrl(exportFilters);
+    }
     const link = document.createElement('a');
     link.href = url;
     link.download = '';
@@ -169,9 +198,10 @@ export default function Logs() {
     }
   };
 
-  const total = tab === 'operations' ? operations.total : errors.total;
+  const total = tab === 'operations' ? operations.total : tab === 'logins' ? logins.total : errors.total;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
-  const items = tab === 'operations' ? operations.items : errors.items;
+  const items = tab === 'operations' ? operations.items : tab === 'logins' ? logins.items : errors.items;
+  const colSpan = tab === 'operations' ? 9 : tab === 'logins' ? 6 : 7;
 
   return (
     <div>
@@ -208,6 +238,15 @@ export default function Logs() {
             Ошибки
           </button>
         </li>
+        <li className="nav-item">
+          <button
+            type="button"
+            className={'nav-link' + (tab === 'logins' ? ' active' : '')}
+            onClick={() => switchTab('logins')}
+          >
+            Входы
+          </button>
+        </li>
       </ul>
 
       <form className="row g-2 align-items-end border border-top-0 p-3 mb-3" onSubmit={submitFilters}>
@@ -226,21 +265,23 @@ export default function Logs() {
             ))}
           </datalist>
         </div>
-        <div className="col-6 col-md-3">
-          <label className="form-label form-text">Подключение</label>
-          <select
-            className="form-select form-select-sm"
-            value={filters.connectionId}
-            onChange={(e) => setFilters({ ...filters, connectionId: e.target.value })}
-          >
-            <option value="">любое</option>
-            {connections.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </div>
+        {tab !== 'logins' && (
+          <div className="col-6 col-md-3">
+            <label className="form-label form-text">Подключение</label>
+            <select
+              className="form-select form-select-sm"
+              value={filters.connectionId}
+              onChange={(e) => setFilters({ ...filters, connectionId: e.target.value })}
+            >
+              <option value="">любое</option>
+              {connections.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
         {tab === 'operations' ? (
           <>
             <div className="col-6 col-md-2">
@@ -274,6 +315,22 @@ export default function Logs() {
               </select>
             </div>
           </>
+        ) : tab === 'logins' ? (
+          <div className="col-6 col-md-2">
+            <label className="form-label form-text">Событие</label>
+            <select
+              className="form-select form-select-sm"
+              value={filters.event}
+              onChange={(e) => setFilters({ ...filters, event: e.target.value })}
+            >
+              <option value="">любое</option>
+              {LOGIN_EVENTS.map((e) => (
+                <option key={e.value} value={e.value}>
+                  {e.label}
+                </option>
+              ))}
+            </select>
+          </div>
         ) : (
           <div className="col-6 col-md-2">
             <label className="form-label form-text">Источник</label>
@@ -336,6 +393,15 @@ export default function Logs() {
                 <th>Статус</th>
                 <th>Детали</th>
               </tr>
+            ) : tab === 'logins' ? (
+              <tr>
+                <th>Время</th>
+                <th>Пользователь</th>
+                <th>Событие</th>
+                <th>IP</th>
+                <th>User-Agent</th>
+                <th>Детали</th>
+              </tr>
             ) : (
               <tr>
                 <th>Время</th>
@@ -351,14 +417,14 @@ export default function Logs() {
           <tbody>
             {loading && (
               <tr>
-                <td colSpan={9} className="text-muted">
+                <td colSpan={colSpan} className="text-muted">
                   Загрузка...
                 </td>
               </tr>
             )}
             {!loading && items.length === 0 && (
               <tr>
-                <td colSpan={9} className="text-muted">
+                <td colSpan={colSpan} className="text-muted">
                   Записей не найдено
                 </td>
               </tr>
@@ -388,6 +454,38 @@ export default function Logs() {
                   </td>
                 </tr>
               ))}
+            {!loading &&
+              tab === 'logins' &&
+              logins.items.map((item) => {
+                const event = LOGIN_EVENTS.find((e) => e.value === item.event);
+                return (
+                  <tr key={item.id}>
+                    <td className="text-nowrap">{item.ts}</td>
+                    <td>{item.user}</td>
+                    <td>
+                      <span
+                        className={
+                          'badge ' +
+                          (item.event === 'login'
+                            ? 'bg-success'
+                            : item.event === 'login_failed'
+                              ? 'bg-danger'
+                              : 'bg-secondary')
+                        }
+                      >
+                        {event ? event.label : item.event}
+                      </span>
+                    </td>
+                    <td>{item.ip || '-'}</td>
+                    <td>
+                      <LongText value={item.user_agent} max={60} />
+                    </td>
+                    <td>
+                      <LongText value={item.details} />
+                    </td>
+                  </tr>
+                );
+              })}
             {!loading &&
               tab === 'errors' &&
               errors.items.map((item) => (

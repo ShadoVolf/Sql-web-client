@@ -7,8 +7,9 @@ from dataclasses import asdict
 from time import monotonic
 from typing import Any
 
-from fastapi import APIRouter, Query, Request, status
+from fastapi import APIRouter, Depends, Query, Request, status
 
+from app.api.deps import current_role, require_admin
 from app.api.ws import ws_manager
 from app.db.adapters import create_adapter
 from app.models.connections import (
@@ -32,6 +33,7 @@ from app.services.connections import (
     build_connection_config,
     create_connection,
     delete_connection,
+    ensure_connection_access,
     get_connection,
     get_connection_config,
     list_connections,
@@ -78,6 +80,7 @@ def _to_connection_response(
         params=stored.params,
         has_password=stored.has_password,
         read_only=stored.read_only,
+        min_role=stored.min_role,
         created_at=stored.created_at,
         updated_at=stored.updated_at,
         latest_status=status_obj,
@@ -85,15 +88,22 @@ def _to_connection_response(
 
 
 @router.get("", response_model=list[ConnectionResponse])
-async def api_list_connections() -> list[ConnectionResponse]:
+async def api_list_connections(request: Request) -> list[ConnectionResponse]:
+    """Список подключений, видимых текущей роли (P8.6)."""
+    role = current_role(request)
     items, statuses = await asyncio.gather(
-        asyncio.to_thread(list_connections),
+        asyncio.to_thread(list_connections, None, role=role),
         asyncio.to_thread(get_latest_statuses),
     )
     return [_to_connection_response(item, statuses) for item in items]
 
 
-@router.post("", response_model=ConnectionResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=ConnectionResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_admin)],
+)
 async def api_create_connection(payload: ConnectionCreate, request: Request) -> ConnectionResponse:
     """Создает подключение; факт и ошибки пишутся в operation_log/error_log (P7.1)."""
     actor = resolve_request_user(request)
@@ -107,13 +117,18 @@ async def api_create_connection(payload: ConnectionCreate, request: Request) -> 
                 params=payload.params,
                 password=payload.password,
                 read_only=payload.read_only,
+                min_role=payload.min_role,
             )
             log_operation(
                 user=actor,
                 connection_id=created.id,
                 action="connection_create",
                 object_name=created.name,
-                details={"kind": created.kind, "read_only": created.read_only},
+                details={
+                    "kind": created.kind,
+                    "read_only": created.read_only,
+                    "min_role": created.min_role,
+                },
                 duration_ms=int((monotonic() - started) * 1000),
             )
             return _to_connection_response(created, {})
@@ -132,7 +147,7 @@ async def api_create_connection(payload: ConnectionCreate, request: Request) -> 
     return await asyncio.to_thread(_run)
 
 
-@router.post("/test", response_model=TestConnectionResponse)
+@router.post("/test", response_model=TestConnectionResponse, dependencies=[Depends(require_admin)])
 async def api_test_unsaved_connection(
     payload: ConnectionTestPayload,
     request: Request,
@@ -176,15 +191,26 @@ async def api_test_unsaved_connection(
 
 
 @router.get("/{connection_id}", response_model=ConnectionResponse)
-async def api_get_connection(connection_id: int) -> ConnectionResponse:
+async def api_get_connection(connection_id: int, request: Request) -> ConnectionResponse:
+    role = current_role(request)
+
+    def _run() -> StoredConnection:
+        stored = get_connection(connection_id)
+        ensure_connection_access(stored, role)  # видимость по ролям (P8.6)
+        return stored
+
     item, statuses = await asyncio.gather(
-        asyncio.to_thread(get_connection, connection_id),
+        asyncio.to_thread(_run),
         asyncio.to_thread(get_latest_statuses),
     )
     return _to_connection_response(item, statuses)
 
 
-@router.put("/{connection_id}", response_model=ConnectionResponse)
+@router.put(
+    "/{connection_id}",
+    response_model=ConnectionResponse,
+    dependencies=[Depends(require_admin)],
+)
 async def api_update_connection(
     connection_id: int,
     payload: ConnectionUpdate,
@@ -203,13 +229,18 @@ async def api_update_connection(
                 params=payload.params,
                 password=payload.password,
                 read_only=payload.read_only,
+                min_role=payload.min_role,
             )
             log_operation(
                 user=actor,
                 connection_id=connection_id,
                 action="connection_update",
                 object_name=updated.name,
-                details={"kind": updated.kind, "read_only": updated.read_only},
+                details={
+                    "kind": updated.kind,
+                    "read_only": updated.read_only,
+                    "min_role": updated.min_role,
+                },
                 duration_ms=int((monotonic() - started) * 1000),
             )
             return updated
@@ -231,7 +262,11 @@ async def api_update_connection(
     return _to_connection_response(updated, statuses)
 
 
-@router.delete("/{connection_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{connection_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_admin)],
+)
 async def api_delete_connection(connection_id: int, request: Request) -> None:
     """Удаляет подключение; факт и ошибки пишутся в журналы (P7.1)."""
     actor = resolve_request_user(request)

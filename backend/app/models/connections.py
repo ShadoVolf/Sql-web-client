@@ -13,6 +13,7 @@ class ConnectionCreate(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     password: str = ""
     read_only: bool = False
+    min_role: str = Field(default="viewer", pattern="^(admin|editor|viewer)$")
 
 
 class ConnectionUpdate(BaseModel):
@@ -21,6 +22,7 @@ class ConnectionUpdate(BaseModel):
     params: dict[str, Any] | None = None
     password: str | None = None
     read_only: bool | None = None
+    min_role: str | None = Field(default=None, pattern="^(admin|editor|viewer)$")
 
 
 class ConnectionTestPayload(BaseModel):
@@ -44,6 +46,7 @@ class ConnectionResponse(BaseModel):
     params: dict[str, Any]
     has_password: bool
     read_only: bool
+    min_role: str = "viewer"
     created_at: str
     updated_at: str
     latest_status: ServerStatusInfo | None = None

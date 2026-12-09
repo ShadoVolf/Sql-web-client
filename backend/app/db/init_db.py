@@ -23,6 +23,8 @@ def _migrate_service_db(conn: sqlite3.Connection) -> None:
         # таблица: [(колонка, DDL-описание)]
         "sync_tasks": [("options", "TEXT NOT NULL DEFAULT '{}'")],
         "sync_runs": [("message", "TEXT")],
+        # видимость подключений по ролям (P8.6): минимальная роль для доступа
+        "connections": [("min_role", "TEXT NOT NULL DEFAULT 'viewer'")],
     }
     for table, columns in migrations.items():
         existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}

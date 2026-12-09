@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from fastapi import APIRouter, Query, Request, status
+from fastapi import APIRouter, Depends, Query, Request, status
 
+from app.api.deps import require_editor
 from app.core.errors import AppError
 from app.models.sync import (
     SyncCompareRequest,
@@ -123,7 +124,12 @@ async def api_list_sync_tasks() -> list[SyncTaskResponse]:
     return [await asyncio.to_thread(_to_response, task) for task in tasks]
 
 
-@router.post("/tasks", response_model=SyncTaskResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/tasks",
+    response_model=SyncTaskResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_editor)],
+)
 async def api_create_sync_task(payload: SyncTaskCreate, request: Request) -> SyncTaskResponse:
     actor = resolve_request_user(request)
 
@@ -217,7 +223,11 @@ async def api_update_sync_task(
     return await asyncio.to_thread(_run)
 
 
-@router.delete("/tasks/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/tasks/{task_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_editor)],
+)
 async def api_delete_sync_task(task_id: int, request: Request) -> None:
     actor = resolve_request_user(request)
 
@@ -273,6 +283,7 @@ async def api_compare_task_structures(task_id: int, request: Request) -> dict[st
     "/tasks/{task_id}/run",
     response_model=SyncRunStartResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_editor)],
 )
 async def api_run_sync_task(task_id: int, request: Request) -> SyncRunStartResponse:
     """Ручной запуск синхронизации в фоне (P6.4-P6.7)."""
@@ -285,6 +296,7 @@ async def api_run_sync_task(task_id: int, request: Request) -> SyncRunStartRespo
     "/tasks/{task_id}/dry-run",
     response_model=SyncRunStartResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_editor)],
 )
 async def api_dry_run_sync_task(task_id: int, request: Request) -> SyncRunStartResponse:
     """Пробный прогон: отчет о планируемых изменениях без записи (P6.13)."""

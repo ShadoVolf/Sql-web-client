@@ -57,6 +57,28 @@ export async function fetchLogsMeta() {
   return response.data;
 }
 
+// Журнал входов: события login/logout/refresh/login_failed (P8.7).
+export async function fetchLogins(filters = {}) {
+  const { user, event, dateFrom, dateTo, limit, offset } = filters;
+  const response = await api.get(
+    '/logs/logins' +
+      toQuery({
+        user,
+        event,
+        date_from: dateFrom,
+        date_to: dateTo,
+        limit,
+        offset,
+      })
+  );
+  return response.data;
+}
+
+// Ссылка на CSV-экспорт журнала входов с теми же фильтрами (P8.7).
+export function loginsCsvUrl(filters = {}) {
+  return '/api/logs/logins/export' + toQuery(filters);
+}
+
 // Ссылка на CSV-экспорт журнала операций с теми же фильтрами (P7.5).
 export function operationsCsvUrl(filters = {}) {
   return '/api/logs/operations/export' + toQuery(filters);

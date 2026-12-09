@@ -19,10 +19,13 @@ class SqlStatement:
 
 
 def quote_ident(kind: str, name: str) -> str:
-    """Экранирует идентификатор в синтаксисе конкретной СУБД."""
+    """Экранирует идентификатор в синтаксисе конкретной СУБД.
+
+    mdb (MS Access через ODBC) использует квадратные скобки, как MSSQL (P8.4).
+    """
     if kind == "mysql":
         return "`" + name.replace("`", "``") + "`"
-    if kind == "mssql":
+    if kind in ("mssql", "mdb"):
         return "[" + name.replace("]", "]]") + "]"
     return '"' + name.replace('"', '""') + '"'
 
