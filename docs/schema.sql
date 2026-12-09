@@ -106,13 +106,14 @@ CREATE TABLE IF NOT EXISTS ws_events (
 CREATE TABLE IF NOT EXISTS sync_tasks (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     name              TEXT    NOT NULL UNIQUE,
-    source            TEXT    NOT NULL,  -- "connection_id:schema.table"
-    target            TEXT    NOT NULL,
+    source            TEXT    NOT NULL,  -- JSON: {"connection_id", "database", "table"}
+    target            TEXT    NOT NULL,  -- JSON того же формата, что source
     mode              TEXT    NOT NULL
                       CHECK (mode IN ('replace', 'upsert', 'insert_missing', 'track_changes')),
-    key_columns       TEXT    NOT NULL DEFAULT '[]',  -- JSON: список ключевых колонок
+    key_columns       TEXT    NOT NULL DEFAULT '[]',  -- JSON: ключевые колонки источника
     column_map        TEXT    NOT NULL DEFAULT '{}',  -- JSON: карта колонок источник -> приемник
     auto_add_columns  INTEGER NOT NULL DEFAULT 1,
+    options           TEXT    NOT NULL DEFAULT '{}',  -- JSON: batch_size, change_detection, mod_column (P6.1)
     enabled           INTEGER NOT NULL DEFAULT 1,
     created_at        TEXT    NOT NULL DEFAULT (datetime('now'))
 );
@@ -126,6 +127,7 @@ CREATE TABLE IF NOT EXISTS sync_runs (
     mode          TEXT    NOT NULL,
     status        TEXT    NOT NULL DEFAULT 'running'
                   CHECK (status IN ('running', 'ok', 'error', 'dry_run')),
+    message       TEXT,                              -- итоговая сводка прогона
     stats         TEXT
 );
 

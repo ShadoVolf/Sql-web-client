@@ -36,8 +36,7 @@ def db(tmp_path: Path) -> Path:
 def test_publish_and_fetch_events(db: Path) -> None:
     assert publish_event({"type": "job_started", "job_id": 1}, db_path=db) is not None
     assert (
-        publish_event({"type": "job_finished", "job_id": 1, "status": "ok"}, db_path=db)
-        is not None
+        publish_event({"type": "job_finished", "job_id": 1, "status": "ok"}, db_path=db) is not None
     )
     last = fetch_last_event_id(db_path=db)
     assert last >= 2

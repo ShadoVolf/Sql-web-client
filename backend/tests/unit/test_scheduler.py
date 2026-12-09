@@ -178,19 +178,20 @@ def test_execute_job_payload_script(env) -> None:
     assert stats["rows_affected"] == 2
 
 
-def test_execute_job_payload_sync_not_ready(env) -> None:
+def test_execute_job_payload_sync_missing_task(env) -> None:
+    """Задание типа sync с несуществующей задачей - понятная ошибка (Этап 6)."""
     job = create_job(
         name="payload-sync",
         type="sync",
         connection_id=None,
-        payload={"sync_task_id": 1},
+        payload={"sync_task_id": 99999},
         schedule_type="interval",
         schedule_value="60",
         db_path=env["db"],
     )
     with pytest.raises(AppError) as err:
         execute_job_payload(job, env["pool"], db_path=env["db"])
-    assert err.value.code == "sync_not_implemented"
+    assert err.value.code == "sync_task_not_found"
 
 
 def test_run_job_once_error_is_recorded(env) -> None:

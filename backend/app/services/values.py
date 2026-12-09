@@ -72,6 +72,11 @@ def _family(data_type: str) -> str:
     return "text"
 
 
+def family_of(data_type: str) -> str:
+    """Семейство типов колонки (integer, decimal, float, bool, date, time, datetime, binary, text)."""
+    return _family(data_type)
+
+
 def _char_limit(column: ColumnInfo) -> int | None:
     if column.max_length and column.max_length > 0:
         return column.max_length

@@ -47,6 +47,7 @@ from app.services.schedules import (
     parse_interval_value,
     parse_once_value,
 )
+from app.services.sync_runs import fail_stale_sync_runs
 
 logger = logging.getLogger(__name__)
 
@@ -243,6 +244,9 @@ class JobSchedulerService:
         stale = fail_stale_runs(self.db_path)
         if stale:
             logger.warning("Отмечено зависших запусков после сбоя: %s", stale)
+        stale_sync = fail_stale_sync_runs(self.db_path)
+        if stale_sync:
+            logger.warning("Отмечено зависших прогонов синхронизации после сбоя: %s", stale_sync)
         jobs = list_jobs(self.db_path)
         known_ids = {job.id for job in jobs}
 

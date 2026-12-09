@@ -15,6 +15,7 @@ from app.api.files import router as files_router
 from app.api.health import router as health_router
 from app.api.jobs import router as jobs_router
 from app.api.queries import router as queries_router
+from app.api.sync import router as sync_router
 from app.api.tables import router as tables_router
 from app.api.ws import router as ws_router
 from app.api.ws import ws_manager
@@ -108,6 +109,7 @@ def create_app() -> FastAPI:
     app.include_router(connections_router)
     app.include_router(files_router)
     app.include_router(jobs_router)
+    app.include_router(sync_router)
     app.include_router(tables_router)
     app.include_router(ws_router)
 

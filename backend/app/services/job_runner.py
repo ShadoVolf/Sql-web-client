@@ -91,12 +91,17 @@ def execute_job_payload(
     pool_manager: Any,
     db_path: Any = None,
 ) -> dict[str, Any]:
-    """Выполняет полезную нагрузку задания (запрос или сценарий) и возвращает статистику."""
+    """Выполняет полезную нагрузку задания (запрос, сценарий, синхронизацию)."""
     if job.type == "sync":
-        raise AppError(
-            code="sync_not_implemented",
-            message="Выполнение заданий синхронизации будет добавлено на Этапе 6",
-            http_status=400,
+        from app.services.sync_engine import run_sync_by_task_id
+
+        # синхронизация по расписанию: движок Этапа 6 пишет свой журнал
+        # sync_runs/sync_details, задание фиксирует сводку в job_runs
+        return run_sync_by_task_id(
+            job.payload["sync_task_id"],
+            pool_manager,
+            db_path=db_path,
+            user="scheduler",
         )
     config = get_connection_config(job.connection_id, db_path=db_path)
 

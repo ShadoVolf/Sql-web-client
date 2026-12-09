@@ -1,0 +1,183 @@
+"""Pydantic-схемы синхронизации данных (P6.1)."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, model_validator
+
+SyncMode = Literal["replace", "upsert", "insert_missing", "track_changes"]
+ChangeDetection = Literal["checksum", "mod_column"]
+
+SYNC_MODES: tuple[str, ...] = ("replace", "upsert", "insert_missing", "track_changes")
+KEYED_SYNC_MODES: tuple[str, ...] = ("upsert", "insert_missing", "track_changes")
+
+
+class SyncEndpoint(BaseModel):
+    """Точка синхронизации: подключение, база и таблица.
+
+    Таблица может содержать схему через точку (dbo.users); database для
+    MySQL - имя базы, для SQLite - вложенная схема (обычно null).
+    """
+
+    connection_id: int = Field(ge=1)
+    database: str | None = Field(default=None, max_length=200)
+    table: str = Field(min_length=1, max_length=300)
+
+
+class SyncTaskOptions(BaseModel):
+    """Дополнительные параметры прогона синхронизации."""
+
+    batch_size: int = Field(default=500, ge=1, le=5000, description="Размер пакета строк")
+    change_detection: ChangeDetection = Field(
+        default="checksum",
+        description="Способ поиска изменений в режиме track_changes",
+    )
+    mod_column: str | None = Field(
+        default=None,
+        max_length=300,
+        description="Колонка модификации для change_detection=mod_column",
+    )
+
+    @model_validator(mode="after")
+    def _check_mod_column(self) -> SyncTaskOptions:
+        if self.change_detection == "mod_column" and not (self.mod_column or "").strip():
+            raise ValueError(
+                "options.mod_column: укажите колонку модификации "
+                "(updated_at, version и т.п.) для отслеживания изменений"
+            )
+        if self.change_detection == "checksum" and self.mod_column:
+            raise ValueError(
+                "options.mod_column используется только при change_detection=mod_column"
+            )
+        return self
+
+
+class SyncTaskCreate(BaseModel):
+    """Параметры создания задачи синхронизации."""
+
+    name: str = Field(min_length=1, max_length=200)
+    source: SyncEndpoint
+    target: SyncEndpoint
+    mode: SyncMode
+    key_columns: list[str] = Field(default_factory=list, max_length=20)
+    column_map: dict[str, str] = Field(default_factory=dict)
+    auto_add_columns: bool = True
+    options: SyncTaskOptions = Field(default_factory=SyncTaskOptions)
+    enabled: bool = True
+
+
+class SyncTaskUpdate(BaseModel):
+    """Частичное обновление задачи синхронизации."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    source: SyncEndpoint | None = None
+    target: SyncEndpoint | None = None
+    mode: SyncMode | None = None
+    key_columns: list[str] | None = Field(default=None, max_length=20)
+    column_map: dict[str, str] | None = None
+    auto_add_columns: bool | None = None
+    options: SyncTaskOptions | None = None
+    enabled: bool | None = None
+
+
+class SyncTaskResponse(BaseModel):
+    """Публичное представление задачи синхронизации."""
+
+    id: int
+    name: str
+    source: dict[str, Any]
+    target: dict[str, Any]
+    mode: SyncMode
+    key_columns: list[str] = Field(default_factory=list)
+    column_map: dict[str, str] = Field(default_factory=dict)
+    auto_add_columns: bool = True
+    options: dict[str, Any] = Field(default_factory=dict)
+    enabled: bool = True
+    source_name: str | None = None
+    target_name: str | None = None
+    running: bool = False
+    created_at: str | None = None
+
+
+class StructureColumnDiff(BaseModel):
+    """Одна колонка в отчете сравнения структур (P6.2)."""
+
+    source_column: str
+    target_column: str
+    source_type: str
+    target_type: str | None = None
+    suggested_type: str | None = None
+    family: str | None = None
+
+
+class StructureReport(BaseModel):
+    """Отчет о сравнении структур таблиц источника и приемника (P6.2)."""
+
+    source: dict[str, Any]
+    target: dict[str, Any]
+    mapping: dict[str, str]
+    missing_in_target: list[StructureColumnDiff]
+    missing_in_source: list[dict[str, str]]
+    type_mismatches: list[StructureColumnDiff]
+    key_issues: list[str]
+    can_sync: bool
+    auto_add_columns: bool
+    columns_to_add: list[StructureColumnDiff]
+
+
+class SyncRunStartResponse(BaseModel):
+    """Ответ запуска прогона синхронизации (обычного или пробного)."""
+
+    sync_task_id: int
+    run_id: int
+    status: str = "running"
+    message: str = "Синхронизация запущена; ход выполнения - в журнале прогонов"
+    dry_run: bool = False
+
+
+class SyncRunResponse(BaseModel):
+    """Запись журнала прогонов синхронизации (P6.10, P6.12)."""
+
+    id: int
+    sync_task_id: int
+    task_name: str
+    mode: SyncMode
+    dry_run: bool = False
+    started_at: str | None = None
+    finished_at: str | None = None
+    status: Literal["running", "ok", "error", "dry_run"] = "running"
+    message: str | None = None
+    stats: dict[str, Any] = Field(default_factory=dict)
+    duration_ms: int | None = None
+
+
+class SyncDetailResponse(BaseModel):
+    """Строка детального журнала прогона (P6.10)."""
+
+    id: int
+    sync_run_id: int
+    ts: str | None = None
+    level: Literal["info", "warning", "error"] = "info"
+    row_key: str | None = None
+    action: str | None = None
+    message: str | None = None
+
+
+class SyncDetailsPage(BaseModel):
+    """Страница детального журнала с общим числом строк и статистикой действий."""
+
+    items: list[SyncDetailResponse] = Field(default_factory=list)
+    total: int = 0
+    counts: dict[str, int] = Field(default_factory=dict)
+
+
+class SyncCompareRequest(BaseModel):
+    """Разовое сравнение структур до сохранения задачи (мастер синхронизации)."""
+
+    source: SyncEndpoint
+    target: SyncEndpoint
+    mode: SyncMode = "upsert"
+    key_columns: list[str] = Field(default_factory=list, max_length=20)
+    column_map: dict[str, str] = Field(default_factory=dict)
+    auto_add_columns: bool = True
