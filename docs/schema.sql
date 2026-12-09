@@ -94,6 +94,14 @@ CREATE TABLE IF NOT EXISTS job_runs (
     stats       TEXT
 );
 
+-- События для WebSocket-рассылки (P5.9): публикует любой воркер,
+-- каждый воркер рассылает своим клиентам
+CREATE TABLE IF NOT EXISTS ws_events (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts      TEXT    NOT NULL DEFAULT (datetime('now')),
+    payload TEXT    NOT NULL   -- JSON события
+);
+
 -- Настройки синхронизаций
 CREATE TABLE IF NOT EXISTS sync_tasks (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -152,22 +160,23 @@ CREATE TABLE IF NOT EXISTS access_metrics (
 );
 
 -- Индексы на ts, connection_id, user во всех таблицах журналов
-CREATE INDEX IF NOT EXISTS idx_operation_log_ts            ON operation_log (ts);
-CREATE INDEX IF NOT EXISTS idx_operation_log_connection    ON operation_log (connection_id);
-CREATE INDEX IF NOT EXISTS idx_operation_log_user          ON operation_log (user);
-CREATE INDEX IF NOT EXISTS idx_error_log_ts                ON error_log (ts);
-CREATE INDEX IF NOT EXISTS idx_error_log_connection        ON error_log (connection_id);
-CREATE INDEX IF NOT EXISTS idx_error_log_user              ON error_log (user);
-CREATE INDEX IF NOT EXISTS idx_query_history_ts            ON query_history (ts);
-CREATE INDEX IF NOT EXISTS idx_query_history_connection    ON query_history (connection_id);
-CREATE INDEX IF NOT EXISTS idx_query_history_user          ON query_history (user);
-CREATE INDEX IF NOT EXISTS idx_jobs_next_run               ON jobs (next_run);
-CREATE INDEX IF NOT EXISTS idx_job_runs_job                ON job_runs (job_id);
-CREATE INDEX IF NOT EXISTS idx_job_runs_started            ON job_runs (started_at);
-CREATE INDEX IF NOT EXISTS idx_sync_runs_task              ON sync_runs (sync_task_id);
-CREATE INDEX IF NOT EXISTS idx_sync_details_run            ON sync_details (sync_run_id);
-CREATE INDEX IF NOT EXISTS idx_sync_details_ts             ON sync_details (ts);
-CREATE INDEX IF NOT EXISTS idx_server_status_connection    ON server_status (connection_id);
-CREATE INDEX IF NOT EXISTS idx_server_status_checked       ON server_status (checked_at);
-CREATE INDEX IF NOT EXISTS idx_access_metrics_connection   ON access_metrics (connection_id);
-CREATE INDEX IF NOT EXISTS idx_access_metrics_ts           ON access_metrics (ts);
+CREATE INDEX IF NOT EXISTS idx_operation_log_ts          ON operation_log (ts);
+CREATE INDEX IF NOT EXISTS idx_operation_log_connection  ON operation_log (connection_id);
+CREATE INDEX IF NOT EXISTS idx_operation_log_user        ON operation_log (user);
+CREATE INDEX IF NOT EXISTS idx_error_log_ts              ON error_log (ts);
+CREATE INDEX IF NOT EXISTS idx_error_log_connection      ON error_log (connection_id);
+CREATE INDEX IF NOT EXISTS idx_error_log_user            ON error_log (user);
+CREATE INDEX IF NOT EXISTS idx_query_history_ts         ON query_history (ts);
+CREATE INDEX IF NOT EXISTS idx_query_history_connection  ON query_history (connection_id);
+CREATE INDEX IF NOT EXISTS idx_query_history_user        ON query_history (user);
+CREATE INDEX IF NOT EXISTS idx_jobs_next_run             ON jobs (next_run);
+CREATE INDEX IF NOT EXISTS idx_job_runs_job              ON job_runs (job_id);
+CREATE INDEX IF NOT EXISTS idx_job_runs_started          ON job_runs (started_at);
+CREATE INDEX IF NOT EXISTS idx_ws_events_id              ON ws_events (id);
+CREATE INDEX IF NOT EXISTS idx_sync_runs_task            ON sync_runs (sync_task_id);
+CREATE INDEX IF NOT EXISTS idx_sync_details_run          ON sync_details (sync_run_id);
+CREATE INDEX IF NOT EXISTS idx_sync_details_ts           ON sync_details (ts);
+CREATE INDEX IF NOT EXISTS idx_server_status_connection  ON server_status (connection_id);
+CREATE INDEX IF NOT EXISTS idx_server_status_checked     ON server_status (checked_at);
+CREATE INDEX IF NOT EXISTS idx_access_metrics_connection ON access_metrics (connection_id);
+CREATE INDEX IF NOT EXISTS idx_access_metrics_ts         ON access_metrics (ts);
