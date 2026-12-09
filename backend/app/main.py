@@ -11,9 +11,11 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from app.api.connections import router as connections_router
+from app.api.dashboard import router as dashboard_router
 from app.api.files import router as files_router
 from app.api.health import router as health_router
 from app.api.jobs import router as jobs_router
+from app.api.logs import router as logs_router
 from app.api.queries import router as queries_router
 from app.api.sync import router as sync_router
 from app.api.tables import router as tables_router
@@ -24,6 +26,7 @@ from app.core.errors import install_error_handlers
 from app.core.logging import setup_logging
 from app.db.init_db import init_db
 from app.services.events import ws_events_bridge
+from app.services.log_rotation import LogRotationService
 from app.services.monitor import StatusMonitor
 from app.services.pool import ConnectionPoolManager, PoolSettings
 from app.services.scheduler import JobSchedulerService
@@ -70,6 +73,14 @@ async def lifespan(app: FastAPI):
     if settings.scheduler_enabled:
         job_scheduler.start()
 
+    # Ротация журналов служебной БД: архивация по месяцам, лимит размера (P7.6)
+    log_rotation = LogRotationService(
+        interval_seconds=settings.logs_rotation_interval_seconds,
+    )
+    app.state.log_rotation = log_rotation
+    if settings.logs_enabled:
+        log_rotation.start()
+
     # Мост событий ws_events: каждый воркер рассылает события своим клиентам (P5.9)
     events_task = asyncio.create_task(ws_events_bridge(ws_manager))
     app.state.events_bridge_task = events_task
@@ -89,6 +100,7 @@ async def lifespan(app: FastAPI):
             await events_task
         await job_scheduler.stop()
         await staging_cleanup.stop()
+        await log_rotation.stop()
         await monitor.stop()
         pool_manager.close_all()
         logger.info("Остановка %s", settings.app_name)
@@ -111,6 +123,8 @@ def create_app() -> FastAPI:
     app.include_router(jobs_router)
     app.include_router(sync_router)
     app.include_router(tables_router)
+    app.include_router(logs_router)
+    app.include_router(dashboard_router)
     app.include_router(ws_router)
 
     # Рантайм без Node.js и nginx: собранный фронтенд раздает сам Python-сервер (P5.11).

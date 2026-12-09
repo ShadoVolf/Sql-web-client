@@ -59,6 +59,22 @@ def install_error_handlers(app: FastAPI) -> None:
     async def unhandled_handler(request: Request, exc: Exception) -> JSONResponse:
         # Изоляция сбоев: ошибка одного запроса не останавливает сервер.
         logger.exception("Необработанная ошибка на %s %s", request.method, request.url.path)
+        # Необработанные сбои дублируются в error_log (P7.2); сбой журналирования
+        # не должен помешать ответу клиенту.
+        try:
+            from app.services.audit import log_error, resolve_request_user
+
+            log_error(
+                user=resolve_request_user(request),
+                connection_id=None,
+                source="api",
+                message=str(exc) or type(exc).__name__,
+                error_code="internal_error",
+                exc=exc,
+                context={"method": request.method, "path": request.url.path},
+            )
+        except Exception:
+            logger.warning("Не удалось записать необработанную ошибку в error_log", exc_info=True)
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content=jsonable_encoder(

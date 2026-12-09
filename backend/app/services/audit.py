@@ -39,16 +39,21 @@ def log_operation(
     details: dict[str, Any] | str | None = None,
     rows_affected: int | None = None,
     duration_ms: int | None = None,
+    status: str = "ok",
     db_path: Path | None = None,
 ) -> None:
-    """Записывает успешную операцию в operation_log."""
+    """Записывает успешную операцию в operation_log.
+
+    status='error' используется для операций, завершившихся известной ошибкой,
+    но не попавших в error_log (например, проверка связи с недоступным сервером).
+    """
     details_text = json.dumps(details, ensure_ascii=False) if isinstance(details, dict) else details
     try:
         with service_db_session(db_path) as conn:
             conn.execute(
                 "INSERT INTO operation_log "
                 "(user, connection_id, action, object, details, rows_affected, duration_ms, status) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, 'ok')",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     user or "anonymous",
                     connection_id,
@@ -57,6 +62,7 @@ def log_operation(
                     details_text,
                     rows_affected,
                     max(0, int(duration_ms)) if duration_ms is not None else None,
+                    status if status in ("ok", "error") else "ok",
                 ),
             )
     except Exception:
@@ -111,55 +117,206 @@ def log_error(
         )
 
 
-def list_operation_log(
+def _log_where(
     *,
-    connection_id: int | None = None,
-    action: str | None = None,
-    limit: int = 100,
-    db_path: Path | None = None,
-) -> list[dict[str, Any]]:
-    """Возвращает последние записи журнала операций."""
+    connection_id: int | None,
+    user: str | None,
+    date_from: str | None,
+    date_to: str | None,
+) -> tuple[list[str], list[Any]]:
+    """Общие условия фильтрации журналов: подключение, пользователь, период.
+
+    Период задается датами "YYYY-MM-DD"; date_to включительно (сравнение
+    по ts < date_to + 1 день, ts хранится в формате datetime('now')).
+    """
     clauses: list[str] = []
     params: list[Any] = []
     if connection_id is not None:
         clauses.append("connection_id = ?")
         params.append(connection_id)
+    if user:
+        clauses.append("user = ?")
+        params.append(user)
+    if date_from:
+        clauses.append("ts >= ?")
+        params.append(f"{date_from} 00:00:00")
+    if date_to:
+        clauses.append("ts < ?")
+        params.append(f"{date_to} 23:59:59.999999")
+    return clauses, params
+
+
+def _operation_where(
+    *,
+    connection_id: int | None,
+    user: str | None,
+    action: str | None,
+    status: str | None,
+    date_from: str | None,
+    date_to: str | None,
+) -> tuple[str, list[Any]]:
+    clauses, params = _log_where(
+        connection_id=connection_id,
+        user=user,
+        date_from=date_from,
+        date_to=date_to,
+    )
     if action:
         clauses.append("action = ?")
         params.append(action)
-    where_sql = f"WHERE {' AND '.join(clauses)} " if clauses else ""
-    safe_limit = max(1, min(limit, 500))
-    params.append(safe_limit)
+    if status:
+        clauses.append("status = ?")
+        params.append(status)
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    return where_sql, params
+
+
+def _error_where(
+    *,
+    connection_id: int | None,
+    user: str | None,
+    source: str | None,
+    date_from: str | None,
+    date_to: str | None,
+) -> tuple[str, list[Any]]:
+    clauses, params = _log_where(
+        connection_id=connection_id,
+        user=user,
+        date_from=date_from,
+        date_to=date_to,
+    )
+    if source:
+        clauses.append("source = ?")
+        params.append(source)
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    return where_sql, params
+
+
+def list_operation_log(
+    *,
+    connection_id: int | None = None,
+    action: str | None = None,
+    user: str | None = None,
+    status: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Возвращает записи журнала операций с фильтрами (P7.4)."""
+    where_sql, params = _operation_where(
+        connection_id=connection_id,
+        user=user,
+        action=action,
+        status=status,
+        date_from=date_from,
+        date_to=date_to,
+    )
+    safe_limit = max(1, min(limit, 1000))
+    safe_offset = max(0, offset)
+    params.extend((safe_limit, safe_offset))
     with service_db_session(db_path) as conn:
         rows = conn.execute(
             "SELECT id, ts, user, connection_id, action, object, details, "
             "rows_affected, duration_ms, status "
-            f"FROM operation_log {where_sql}"
-            "ORDER BY id DESC LIMIT ?",
+            f"FROM operation_log {where_sql} "
+            "ORDER BY id DESC LIMIT ? OFFSET ?",
             params,
         ).fetchall()
     return [dict(row) for row in rows]
 
 
+def count_operation_log(
+    *,
+    connection_id: int | None = None,
+    action: str | None = None,
+    user: str | None = None,
+    status: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    db_path: Path | None = None,
+) -> int:
+    """Число записей журнала операций по фильтрам (для пагинации UI)."""
+    where_sql, params = _operation_where(
+        connection_id=connection_id,
+        user=user,
+        action=action,
+        status=status,
+        date_from=date_from,
+        date_to=date_to,
+    )
+    with service_db_session(db_path) as conn:
+        row = conn.execute(
+            f"SELECT COUNT(*) AS cnt FROM operation_log {where_sql}", params
+        ).fetchone()
+    assert row is not None
+    return int(row["cnt"])
+
+
 def list_error_log(
     *,
     connection_id: int | None = None,
+    user: str | None = None,
+    source: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
     limit: int = 100,
+    offset: int = 0,
     db_path: Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Возвращает последние записи журнала ошибок."""
-    safe_limit = max(1, min(limit, 500))
+    """Возвращает записи журнала ошибок с фильтрами (P7.2, P7.4)."""
+    where_sql, params = _error_where(
+        connection_id=connection_id,
+        user=user,
+        source=source,
+        date_from=date_from,
+        date_to=date_to,
+    )
+    safe_limit = max(1, min(limit, 1000))
+    safe_offset = max(0, offset)
+    params.extend((safe_limit, safe_offset))
     with service_db_session(db_path) as conn:
-        if connection_id is not None:
-            rows = conn.execute(
-                "SELECT id, ts, user, connection_id, source, error_code, message, stack, context "
-                "FROM error_log WHERE connection_id = ? ORDER BY id DESC LIMIT ?",
-                (connection_id, safe_limit),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT id, ts, user, connection_id, source, error_code, message, stack, context "
-                "FROM error_log ORDER BY id DESC LIMIT ?",
-                (safe_limit,),
-            ).fetchall()
+        rows = conn.execute(
+            "SELECT id, ts, user, connection_id, source, error_code, message, stack, context "
+            f"FROM error_log {where_sql} "
+            "ORDER BY id DESC LIMIT ? OFFSET ?",
+            params,
+        ).fetchall()
     return [dict(row) for row in rows]
+
+
+def count_error_log(
+    *,
+    connection_id: int | None = None,
+    user: str | None = None,
+    source: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    db_path: Path | None = None,
+) -> int:
+    """Число записей журнала ошибок по фильтрам (для пагинации UI)."""
+    where_sql, params = _error_where(
+        connection_id=connection_id,
+        user=user,
+        source=source,
+        date_from=date_from,
+        date_to=date_to,
+    )
+    with service_db_session(db_path) as conn:
+        row = conn.execute(f"SELECT COUNT(*) AS cnt FROM error_log {where_sql}", params).fetchone()
+    assert row is not None
+    return int(row["cnt"])
+
+
+def distinct_log_values(column: str, table: str, db_path: Path | None = None) -> list[str]:
+    """Различные значения колонки журнала для выпадающих списков фильтров UI."""
+    allowed = {"operation_log": ("action", "user", "status"), "error_log": ("source", "user")}
+    if table not in allowed or column not in allowed[table]:
+        raise ValueError(f"Недопустимый запрос DISTINCT: {table}.{column}")
+    with service_db_session(db_path) as conn:
+        rows = conn.execute(
+            f"SELECT DISTINCT {column} AS value FROM {table} "
+            f"WHERE {column} IS NOT NULL AND {column} != '' ORDER BY {column} LIMIT 200"
+        ).fetchall()
+    return [str(row["value"]) for row in rows]

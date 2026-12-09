@@ -90,6 +90,18 @@ scheduler_timezone = Europe/Moscow
 scheduler_enabled = true
 scheduler_resync_seconds = 15
 scheduler_misfire_grace_seconds = 300
+
+[logs]
+# Ротация журналов (Этап 7): записи старте logs_retention_months месяцев
+# переносятся в архивные таблицы <table>_YYYYMM, архивы старше
+# logs_archive_retention_months месяцев удаляются.
+logs_enabled = true
+logs_rotation_interval_seconds = 3600
+logs_retention_months = 6
+logs_archive_retention_months = 12
+# Ограничение размера служебной БД, МБ (0 - без ограничения):
+# при превышении сначала удаляются самые старые архивы, затем старые записи журналов.
+logs_max_db_size_mb = 500
 """
 
 
@@ -200,6 +212,13 @@ class Settings(BaseSettings):
     scheduler_enabled: bool = True
     scheduler_resync_seconds: int = 15
     scheduler_misfire_grace_seconds: int = 300
+
+    # Ротация и архивация журналов (Этап 7)
+    logs_enabled: bool = True
+    logs_rotation_interval_seconds: int = 3600
+    logs_retention_months: int = 6
+    logs_archive_retention_months: int = 12
+    logs_max_db_size_mb: int = 500
 
     # Плановая перезагрузка воркеров gunicorn (P0.4)
     workers: int = 2

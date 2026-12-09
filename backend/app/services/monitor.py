@@ -11,6 +11,7 @@ from typing import Any
 from app.api.ws import WebSocketManager, ws_manager
 from app.db.adapters import create_adapter
 from app.db.service_db import service_db_session
+from app.services.audit import log_error
 from app.services.connections import get_connection_config, list_connections
 from app.services.metrics import record_access_metric
 
@@ -93,6 +94,17 @@ def check_connection_status(
             db_path=db_path,
         )
         saved["server_version"] = result.server_version
+        if not result.ok and result.error:
+            # Недоступность сервера БД дублируется в журнал ошибок (P7.2)
+            log_error(
+                user="monitor",
+                connection_id=connection_id,
+                source="monitor",
+                message=result.error,
+                error_code="server_down",
+                context={"name": connection_name, "kind": connection_kind},
+                db_path=db_path,
+            )
     except Exception as exc:
         saved = record_server_status(
             connection_id=connection_id,
@@ -102,6 +114,16 @@ def check_connection_status(
             db_path=db_path,
         )
         saved["server_version"] = None
+        log_error(
+            user="monitor",
+            connection_id=connection_id,
+            source="monitor",
+            message=str(exc) or type(exc).__name__,
+            error_code="server_check_failed",
+            exc=exc,
+            context={"name": connection_name, "kind": connection_kind},
+            db_path=db_path,
+        )
 
     if connection_name:
         saved["name"] = connection_name

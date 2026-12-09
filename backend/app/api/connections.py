@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import asdict
+from time import monotonic
 from typing import Any
 
 from fastapi import APIRouter, Query, Request, status
@@ -25,6 +26,7 @@ from app.models.connections import (
     TableTreeNode,
     TestConnectionResponse,
 )
+from app.services.audit import log_error, log_operation, resolve_request_user
 from app.services.connections import (
     StoredConnection,
     build_connection_config,
@@ -92,30 +94,83 @@ async def api_list_connections() -> list[ConnectionResponse]:
 
 
 @router.post("", response_model=ConnectionResponse, status_code=status.HTTP_201_CREATED)
-async def api_create_connection(payload: ConnectionCreate) -> ConnectionResponse:
-    created = await asyncio.to_thread(
-        create_connection,
-        name=payload.name,
-        kind=payload.kind,
-        params=payload.params,
-        password=payload.password,
-        read_only=payload.read_only,
-    )
-    return _to_connection_response(created, {})
+async def api_create_connection(payload: ConnectionCreate, request: Request) -> ConnectionResponse:
+    """Создает подключение; факт и ошибки пишутся в operation_log/error_log (P7.1)."""
+    actor = resolve_request_user(request)
+    started = monotonic()
+
+    def _run() -> ConnectionResponse:
+        try:
+            created = create_connection(
+                name=payload.name,
+                kind=payload.kind,
+                params=payload.params,
+                password=payload.password,
+                read_only=payload.read_only,
+            )
+            log_operation(
+                user=actor,
+                connection_id=created.id,
+                action="connection_create",
+                object_name=created.name,
+                details={"kind": created.kind, "read_only": created.read_only},
+                duration_ms=int((monotonic() - started) * 1000),
+            )
+            return _to_connection_response(created, {})
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=None,
+                source="connections",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"name": payload.name, "kind": payload.kind},
+            )
+            raise
+
+    return await asyncio.to_thread(_run)
 
 
 @router.post("/test", response_model=TestConnectionResponse)
-async def api_test_unsaved_connection(payload: ConnectionTestPayload) -> TestConnectionResponse:
+async def api_test_unsaved_connection(
+    payload: ConnectionTestPayload,
+    request: Request,
+) -> TestConnectionResponse:
+    """Проверка связи для еще не сохраненного подключения; пишется в журнал (P7.1)."""
+    actor = resolve_request_user(request)
+    started = monotonic()
+
     def _run() -> TestConnectionResponse:
-        config = build_connection_config(
-            kind=payload.kind,
-            params=payload.params,
-            password=payload.password,
-            read_only=payload.read_only,
-        )
-        adapter = create_adapter(config)
-        result = adapter.test_connection()
-        return TestConnectionResponse(**asdict(result))
+        try:
+            config = build_connection_config(
+                kind=payload.kind,
+                params=payload.params,
+                password=payload.password,
+                read_only=payload.read_only,
+            )
+            adapter = create_adapter(config)
+            result = adapter.test_connection()
+            log_operation(
+                user=actor,
+                connection_id=None,
+                action="connection_test",
+                object_name=None,
+                details={"kind": payload.kind, "ok": result.ok},
+                duration_ms=int((monotonic() - started) * 1000),
+            )
+            return TestConnectionResponse(**asdict(result))
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=None,
+                source="connections",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"kind": payload.kind, "unsaved": True},
+            )
+            raise
 
     return await asyncio.to_thread(_run)
 
@@ -135,15 +190,42 @@ async def api_update_connection(
     payload: ConnectionUpdate,
     request: Request,
 ) -> ConnectionResponse:
-    updated = await asyncio.to_thread(
-        update_connection,
-        connection_id,
-        name=payload.name,
-        kind=payload.kind,
-        params=payload.params,
-        password=payload.password,
-        read_only=payload.read_only,
-    )
+    """Обновляет подключение; факт и ошибки пишутся в журналы (P7.1)."""
+    actor = resolve_request_user(request)
+    started = monotonic()
+
+    def _run() -> ConnectionResponse:
+        try:
+            updated = update_connection(
+                connection_id,
+                name=payload.name,
+                kind=payload.kind,
+                params=payload.params,
+                password=payload.password,
+                read_only=payload.read_only,
+            )
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="connection_update",
+                object_name=updated.name,
+                details={"kind": updated.kind, "read_only": updated.read_only},
+                duration_ms=int((monotonic() - started) * 1000),
+            )
+            return updated
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="connections",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"name": payload.name, "kind": payload.kind},
+            )
+            raise
+
+    updated = await asyncio.to_thread(_run)
     _get_pool_manager(request).invalidate(connection_id)
     statuses = await asyncio.to_thread(get_latest_statuses)
     return _to_connection_response(updated, statuses)
@@ -151,26 +233,85 @@ async def api_update_connection(
 
 @router.delete("/{connection_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def api_delete_connection(connection_id: int, request: Request) -> None:
-    await asyncio.to_thread(delete_connection, connection_id)
+    """Удаляет подключение; факт и ошибки пишутся в журналы (P7.1)."""
+    actor = resolve_request_user(request)
+
+    def _run() -> StoredConnection:
+        try:
+            stored = get_connection(connection_id)
+            delete_connection(connection_id)
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="connection_delete",
+                object_name=stored.name,
+                details={"kind": stored.kind},
+            )
+            return stored
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="connections",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+            )
+            raise
+
+    await asyncio.to_thread(_run)
     _get_pool_manager(request).invalidate(connection_id)
 
 
 @router.post("/{connection_id}/test", response_model=TestConnectionResponse)
-async def api_test_saved_connection(connection_id: int) -> TestConnectionResponse:
-    stored = await asyncio.to_thread(get_connection, connection_id)
-    status_row = await asyncio.to_thread(
-        check_connection_status,
-        stored.id,
-        stored.name,
-        stored.kind,
-    )
+async def api_test_saved_connection(
+    connection_id: int,
+    request: Request,
+) -> TestConnectionResponse:
+    """Проверка связи сохраненного подключения; результат пишется в журнал (P7.1)."""
+    actor = resolve_request_user(request)
+    started = monotonic()
+
+    def _run() -> tuple[TestConnectionResponse, dict[str, Any]]:
+        stored = get_connection(connection_id)
+        try:
+            status_row = check_connection_status(
+                stored.id,
+                stored.name,
+                stored.kind,
+            )
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="connection_test",
+                object_name=stored.name,
+                details={
+                    "ok": status_row["status"] == "up",
+                    "latency_ms": status_row["latency_ms"],
+                },
+                duration_ms=int((monotonic() - started) * 1000),
+            )
+            response = TestConnectionResponse(
+                ok=status_row["status"] == "up",
+                latency_ms=int(status_row["latency_ms"] or 0),
+                server_version=status_row.get("server_version"),
+                error=status_row.get("error"),
+            )
+            return response, status_row
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="connections",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+            )
+            raise
+
+    result, status_row = await asyncio.to_thread(_run)
     await ws_manager.broadcast({"type": "server_status", "data": status_row})
-    return TestConnectionResponse(
-        ok=status_row["status"] == "up",
-        latency_ms=int(status_row["latency_ms"] or 0),
-        server_version=status_row.get("server_version"),
-        error=status_row.get("error"),
-    )
+    return result
 
 
 @router.get("/{connection_id}/databases", response_model=list[str])

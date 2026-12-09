@@ -85,9 +85,11 @@ def test_table_read_write_and_errors_are_logged(
             assert err_resp.status_code == 409
 
             ops = list_operation_log(connection_id=conn_id, db_path=service_db)
-            assert len(ops) == 2
+            # Создание подключения тоже журналируется (P7.1): create + read + write
+            assert len(ops) == 3
             write_entry = ops[0]
             read_entry = ops[1]
+            create_entry = ops[2]
 
             assert write_entry["action"] == "table_write"
             assert write_entry["user"] == "bob"
@@ -101,6 +103,11 @@ def test_table_read_write_and_errors_are_logged(
             assert read_entry["object"] == "main.items"
             assert read_entry["rows_affected"] == 2
             assert read_entry["duration_ms"] >= 0
+
+            assert create_entry["action"] == "connection_create"
+            assert create_entry["user"] == "anonymous"
+            assert create_entry["object"] == "audit-sqlite"
+            assert create_entry["status"] == "ok"
 
             errors = list_error_log(connection_id=conn_id, db_path=service_db)
             assert len(errors) == 1
