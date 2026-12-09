@@ -6,8 +6,13 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
+
+# Экранирование LIKE в один проход: цепочка replace("\\").replace("%")...
+# повторно экранировала вставленные бэкслеши (дефект найден тестом P9.6).
+_LIKE_SPECIAL = re.compile(r"([\\%_])")
 
 
 @dataclass(slots=True, frozen=True)
@@ -41,8 +46,8 @@ def like_escape_clause() -> str:
 
 
 def escape_like(value: str) -> str:
-    """Экранирует \\, % и _ в пользовательском фрагменте LIKE."""
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    """Экранирует \\, % и _ в пользовательском фрагменте LIKE (один проход)."""
+    return _LIKE_SPECIAL.sub(lambda match: "\\" + match.group(1), value)
 
 
 def qualify_table(
