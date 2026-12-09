@@ -307,7 +307,9 @@ class DbfAdapter(ConnectionAdapter):
     @property
     def folder_path(self) -> Path:
         if self._folder is None:
-            raise ConnectionFailedError("Не указан файл или папка .dbf (params.file_path / params.folder_path)")
+            raise ConnectionFailedError(
+                "Не указан файл или папка .dbf (params.file_path / params.folder_path)"
+            )
         return self._folder
 
     @property

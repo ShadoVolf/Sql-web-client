@@ -20,9 +20,9 @@ from fastapi.testclient import TestClient
 
 from app.core.config import get_settings
 from app.db.adapters.base import ConnectionConfig, ReadOnlyViolationError
+from app.db.adapters.dbf_adapter import DbfAdapter
 from app.db.adapters.mdb_adapter import MdbAdapter
 from app.db.adapters.sqlite import SQLiteAdapter
-from app.db.adapters.dbf_adapter import DbfAdapter
 from app.main import create_app
 
 
@@ -59,9 +59,7 @@ def test_sqlite_folder_mode_lists_files_as_databases(tmp_path: Path) -> None:
     )
     (folder / "readme.txt").write_text("не файл БД")
 
-    adapter = SQLiteAdapter(
-        ConnectionConfig(kind="sqlite", params={"folder_path": str(folder)})
-    )
+    adapter = SQLiteAdapter(ConnectionConfig(kind="sqlite", params={"folder_path": str(folder)}))
     adapter.connect()
     try:
         assert adapter.is_folder_mode is True
@@ -143,7 +141,11 @@ def test_sqlite_folder_connection_api_tree(tmp_path: Path, monkeypatch: pytest.M
         with TestClient(app) as client:
             created = client.post(
                 "/api/connections",
-                json={"name": "sqlite-folder", "kind": "sqlite", "params": {"folder_path": str(folder)}},
+                json={
+                    "name": "sqlite-folder",
+                    "kind": "sqlite",
+                    "params": {"folder_path": str(folder)},
+                },
             )
             assert created.status_code == 201
             conn_id = created.json()["id"]
@@ -267,7 +269,6 @@ def _mock_mdbtools_folder(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def _fake_run(args: list[str], **_kwargs: object) -> SimpleNamespace:
         cmd = args[0]
-        file = args[2] if cmd == "mdb-schema" and args[1] != "-T" else args[-2]
         if cmd == "mdb-tables":
             if Path(args[-1]).name == "alpha.mdb":
                 return SimpleNamespace(returncode=0, stdout="Customers\nMSysObjects\n", stderr="")
@@ -327,7 +328,9 @@ def test_mdb_folder_mode_adapter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         assert rows[0][1] == "ООО Альфа"
 
         # SELECT через зеркало с квалифицированным именем "файл"."таблица"
-        qres = adapter.select('SELECT "CompanyName" FROM "alpha.mdb"."Customers" WHERE "ID" = ?', [1])
+        qres = adapter.select(
+            'SELECT "CompanyName" FROM "alpha.mdb"."Customers" WHERE "ID" = ?', [1]
+        )
         assert qres.rows == [["ООО Альфа"]]
 
         # Запись в режиме папки запрещена
@@ -337,9 +340,7 @@ def test_mdb_folder_mode_adapter(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         adapter.close()
 
 
-def test_mdb_folder_mode_api_tree_and_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_mdb_folder_mode_api_tree_and_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     service_db = tmp_path / "service.db"
     folder = tmp_path / "mdb-folder-api"
     folder.mkdir()

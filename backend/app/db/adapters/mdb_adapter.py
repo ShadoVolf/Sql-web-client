@@ -705,9 +705,7 @@ class MdbAdapter(ConnectionAdapter):
                         candidate = alt
                         break
             if not candidate.is_file():
-                raise QueryExecutionError(
-                    f"Файл .mdb '{database}' не найден в папке {folder}"
-                )
+                raise QueryExecutionError(f"Файл .mdb '{database}' не найден в папке {folder}")
             file = candidate
             # Имя таблицы может прийти с префиксом файла: "alpha.mdb"."Customers"
             prefix = candidate.name.casefold() + "."
@@ -1130,9 +1128,7 @@ class MdbAdapter(ConnectionAdapter):
                             f"{type_map.get(c.casefold(), 'TEXT')}"
                             for c in col_names
                         )
-                        self._mirror.execute(
-                            f"CREATE TABLE {schema_name}.{quoted_tbl} ({defs})"
-                        )
+                        self._mirror.execute(f"CREATE TABLE {schema_name}.{quoted_tbl} ({defs})")
                         if rows:
                             placeholders = ", ".join("?" for _ in col_names)
                             cols_sql = ", ".join(

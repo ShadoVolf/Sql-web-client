@@ -170,7 +170,11 @@ def test_viewer_forbidden_on_admin_and_editor_actions(client: TestClient) -> Non
 
     # viewer не управляет подключениями, ротацией и пользователями
     for method, url, payload in (
-        ("post", "/api/connections", {"name": "x", "kind": "sqlite", "params": {"database": ":memory:"}}),
+        (
+            "post",
+            "/api/connections",
+            {"name": "x", "kind": "sqlite", "params": {"database": ":memory:"}},
+        ),
         ("post", "/api/logs/rotate", None),
         ("get", "/api/users", None),
     ):
@@ -307,13 +311,23 @@ def test_connection_visibility_by_roles(client: TestClient) -> None:
 
     hidden = client.post(
         "/api/connections",
-        json={"name": "admin-only", "kind": "sqlite", "params": {"database": ":memory:"}, "min_role": "admin"},
+        json={
+            "name": "admin-only",
+            "kind": "sqlite",
+            "params": {"database": ":memory:"},
+            "min_role": "admin",
+        },
         headers=_headers(admin_token),
     )
     assert hidden.status_code == 201
     visible = client.post(
         "/api/connections",
-        json={"name": "for-all", "kind": "sqlite", "params": {"database": ":memory:"}, "min_role": "viewer"},
+        json={
+            "name": "for-all",
+            "kind": "sqlite",
+            "params": {"database": ":memory:"},
+            "min_role": "viewer",
+        },
         headers=_headers(admin_token),
     )
     assert visible.status_code == 201
@@ -339,7 +353,12 @@ def test_connection_visibility_by_roles(client: TestClient) -> None:
     # Некорректное значение min_role отклоняется
     bad = client.post(
         "/api/connections",
-        json={"name": "bad-role", "kind": "sqlite", "params": {"database": ":memory:"}, "min_role": "owner"},
+        json={
+            "name": "bad-role",
+            "kind": "sqlite",
+            "params": {"database": ":memory:"},
+            "min_role": "owner",
+        },
         headers=_headers(admin_token),
     )
     assert bad.status_code == 422
@@ -350,9 +369,7 @@ def test_service_level_visibility_helper(tmp_path: Path, monkeypatch) -> None:
     get_settings.cache_clear()
     try:
         init_db()
-        stored = create_connection(
-            "conn", "sqlite", {"database": ":memory:"}, min_role="editor"
-        )
+        stored = create_connection("conn", "sqlite", {"database": ":memory:"}, min_role="editor")
         assert get_connection(stored.id).min_role == "editor"
         # фильтрация списка по роли
         assert len(list_connections(role="viewer")) == 0
