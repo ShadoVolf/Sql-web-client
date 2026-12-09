@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import datetime as _dt
 import sqlite3
 import threading
 from collections.abc import Sequence
+from decimal import Decimal
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -22,6 +24,14 @@ from app.db.adapters.base import (
     TestConnectionResult,
     register_adapter,
 )
+
+# P9.6: параметры типа Decimal/date/datetime приходят из адаптеров других СУБД
+# (NUMERIC -> Decimal, DATETIME/DATE -> datetime/date) при синхронизации и
+# пакетной записи; стандартная привязка sqlite3 их не принимает (в Python 3.12
+# встроенные адаптеры даты удалены). Приводим к аффинности NUMERIC/TEXT сами.
+sqlite3.register_adapter(Decimal, float)
+sqlite3.register_adapter(_dt.date, lambda value: value.isoformat())
+sqlite3.register_adapter(_dt.datetime, lambda value: value.isoformat(sep=" "))
 
 
 def _unicode_lower(value: Any) -> str | None:
