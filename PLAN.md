@@ -1,11 +1,11 @@
 # План разработки Sql-web-client
 
-Версия плана: 1.4
+Версия плана: 1.5
 Дата: 2026-12-09
 Статус: план утвержден, работа по этапам
 Ведение отметок: чекбоксы в этом файле плюс отдельный issue на каждый этап
 
-История версий: 1.0 (2026-12-07) - исходный план; 1.2 (2026-12-09) - рантайм без Node.js и запуск сервера без параметров командной строки (P5.11, P5.12); 1.3 (2026-12-09) - Этап 6 выполнен, sync_tasks.options и sync_runs.message в служебной БД, подробности в CHANGELOG.md; 1.4 (2026-12-09) - Этап 7 выполнен, раздел [logs] в config.ini (retention, лимит размера БД), подробности в CHANGELOG.md.
+История версий: 1.0 (2026-12-07) - исходный план; 1.2 (2026-12-09) - рантайм без Node.js и запуск сервера без параметров командной строки (P5.11, P5.12); 1.3 (2026-12-09) - Этап 6 выполнен, sync_tasks.options и sync_runs.message в служебной БД, подробности в CHANGELOG.md; 1.4 (2026-12-09) - Этап 7 выполнен, раздел [logs] в config.ini (retention, лимит размера БД), подробности в CHANGELOG.md; 1.5 (2026-12-09) - Этап 8 выполнен: авторизация JWT, роли на эндпоинтах, раздел [security] в config.ini (ключи, auth_required, сроки жизни токенов), подключения получили min_role, журнал входов login_log, подробности в CHANGELOG.md.
 
 ## 1. Назначение приложения
 
@@ -96,7 +96,7 @@ Frontend (JavaScript):
 | Таблица | Назначение | Ключевые поля |
 |---|---|---|
 | users | пользователи и роли | id, login, password_hash, role, disabled |
-| connections | источники данных | id, name, kind (mysql, mssql, sqlite, db2, mdb, dbf), параметры, encrypted_password, read_only |
+| connections | источники данных | id, name, kind (mysql, mssql, sqlite, db2, mdb, dbf), параметры, encrypted_password, read_only, min_role |
 | operation_log | журнал всех операций | id, ts, user, connection_id, action, object, details, rows_affected, duration_ms, status |
 | error_log | журнал ошибок, отдельная таблица | id, ts, user, connection_id, source, error_code, message, stack, context |
 | query_history | история SQL-запросов | id, ts, user, connection_id, sql_text, duration_ms, row_count, status |
@@ -108,6 +108,8 @@ Frontend (JavaScript):
 | sync_details | детали прогона, по строкам | id, sync_run_id, ts, level, row_key, action, message |
 | server_status | статусы серверов БД | id, connection_id, checked_at, status, latency_ms, error |
 | access_metrics | время доступа к БД | id, connection_id, ts, operation, latency_ms |
+| auth_sessions | refresh-сессии JWT (P8.1) | id, user_id, refresh_hash, created_at, expires_at, revoked_at |
+| login_log | журнал входов (P8.7) | id, ts, user, event, ip, user_agent, details |
 
 Правила:
 
@@ -242,13 +244,13 @@ Frontend (JavaScript):
 
 ### Этап 8. Безопасность и доступ
 
-- [ ] P8.1 Авторизация: логин и пароль (bcrypt), JWT-сессии с обновлением, выход
-- [ ] P8.2 Роли admin, editor, viewer: проверка на каждом эндпоинте, редирект на страницу входа
-- [ ] P8.3 Шифрование паролей подключений к БД (Fernet, ключ в .env, отдельный от ключа JWT)
-- [ ] P8.4 Параметризованные запросы во всех операциях UI: защита от SQL-инъекций
-- [ ] P8.5 HTTPS: TLS-терминация опциональным reverse proxy или сертификаты uvicorn
-- [ ] P8.6 Права видимости подключений по ролям
-- [ ] P8.7 Аудит: кто, когда, что изменил (operation_log), журнал входов
+- [x] P8.1 Авторизация: логин и пароль (bcrypt), JWT-сессии с обновлением, выход
+- [x] P8.2 Роли admin, editor, viewer: проверка на каждом эндпоинте, редирект на страницу входа
+- [x] P8.3 Шифрование паролей подключений к БД (Fernet, ключ в .env, отдельный от ключа JWT)
+- [x] P8.4 Параметризованные запросы во всех операциях UI: защита от SQL-инъекций
+- [x] P8.5 HTTPS: TLS-терминация опциональным reverse proxy или сертификаты uvicorn
+- [x] P8.6 Права видимости подключений по ролям
+- [x] P8.7 Аудит: кто, когда, что изменил (operation_log), журнал входов
 
 Критерии: без входа доступа нет, роли ограничивают действия, все изменения аудируются.
 
