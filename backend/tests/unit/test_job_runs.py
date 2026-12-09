@@ -170,3 +170,47 @@ def test_api_job_runs_error_status(client: TestClient, running_env) -> None:
     assert runs[0]["status"] == "error"
     assert runs[0]["message"]
     assert runs[0]["stats"]["manual"] is False
+
+
+# ---------- Журналы запусков: operation_log и error_log (P5.10) ----------
+
+
+def test_run_writes_operation_and_error_logs(running_env) -> None:
+    from app.services.audit import list_error_log, list_operation_log
+    from app.services.jobs import update_job
+
+    # Успешный запуск: факт запуска фиксируется в operation_log
+    async def ok_scenario() -> dict:
+        return await run_job_once(
+            job_id=running_env["job"].id,
+            pool_manager=running_env["pool"],
+            db_path=running_env["db"],
+        )
+
+    asyncio.run(ok_scenario())
+    ops = list_operation_log(action="job_run", db_path=running_env["db"])
+    assert ops
+    entry = ops[0]
+    assert entry["action"] == "job_run"
+    assert entry["user"] == "scheduler"
+    assert entry["object"] == "insert-log"
+    assert entry["status"] == "ok"
+
+    # Ошибочный запуск: ошибка пишется в error_log
+    update_job(
+        running_env["job"].id,
+        payload={"sql": "INSERT INTO no_such_table VALUES (1)"},
+        db_path=running_env["db"],
+    )
+
+    async def err_scenario() -> dict:
+        return await run_job_once(
+            job_id=running_env["job"].id,
+            pool_manager=running_env["pool"],
+            db_path=running_env["db"],
+        )
+
+    result = asyncio.run(err_scenario())
+    assert result["status"] == "error"
+    errors = list_error_log(db_path=running_env["db"])
+    assert any(err["source"] == "jobs.run" for err in errors), "ошибка задания - в error_log"
