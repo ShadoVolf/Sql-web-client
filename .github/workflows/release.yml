@@ -1,0 +1,104 @@
+name: Release
+
+# Сборка релиза по тегу v* (P10.5): docker-образ в GHCR, exe через PyInstaller,
+# публикация GitHub Release с артефактами.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  docker:
+    name: Docker-образ в GHCR
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: backend/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  exe:
+    name: exe (PyInstaller, Windows x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Сборка фронтенда
+        working-directory: frontend
+        run: |
+          npm install
+          npm run build
+      - name: Зависимости и PyInstaller (pyodbc и ibm_db - драйверы MSSQL/Db2)
+        run: |
+          pip install -r backend/requirements.txt pyodbc ibm_db pyinstaller
+      - name: Сборка exe
+        working-directory: backend
+        run: pyinstaller sqlweb.spec --noconfirm
+      - name: Файлы рядом с exe (schema.sql, frontend-dist, config.ini.example)
+        shell: pwsh
+        run: |
+          $out = "backend/dist/SqlWebClient"
+          New-Item -ItemType Directory -Force -Path "$out/docs" | Out-Null
+          Copy-Item docs/schema.sql "$out/docs/schema.sql"
+          Copy-Item frontend/dist "$out/frontend-dist" -Recurse
+          Copy-Item backend/config.ini.example "$out/config.ini.example"
+          Copy-Item README.md "$out/README.md"
+      - name: ZIP-архив
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart("v")
+          Compress-Archive -Path "backend/dist/SqlWebClient/*" -DestinationPath "SqlWebClient-$version-windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exe-windows-x64
+          path: SqlWebClient-*-windows-x64.zip
+
+  release:
+    name: GitHub Release
+    needs: [exe]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: exe-windows-x64
+      - name: Публикация релиза
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="${TAG#v}"
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Sql-web-client $VERSION" \
+            --notes "Релиз $VERSION. Изменения - [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/main/CHANGELOG.md#$TAG). Установка: [README.md](https://github.com/$GITHUB_REPOSITORY#установка) (Docker, без Docker, exe); обновление и резервное копирование - [docs/upgrade.md](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/upgrade.md). Docker-образ: ghcr.io/$GITHUB_REPOSITORY:$VERSION. Архив exe: сборка PyInstaller (Windows x64), рядом с exe нужны docs/schema.sql и frontend-dist/ - они включены в архив." \
+            SqlWebClient-$VERSION-windows-x64.zip
