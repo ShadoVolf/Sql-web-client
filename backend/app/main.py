@@ -10,6 +10,7 @@ from time import monotonic
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.auth import router as auth_router
 from app.api.connections import router as connections_router
@@ -184,6 +185,34 @@ def install_auth_middleware(app: FastAPI) -> None:
         return await call_next(request)
 
 
+class SPAStaticFiles(StaticFiles):
+    """Раздача статики фронтенда с fallback на index.html для маршрутов SPA.
+
+    React-приложение использует BrowserRouter: страницы вроде /dashboard или
+    /tables существуют только на клиенте, файла в dist для них нет. Такой запрос
+    (без расширения файла) отдает index.html, поэтому обновление страницы и
+    прямые ссылки работают. Отсутствующие ассеты (.js, .css, .png) по-прежнему
+    возвращают 404 - молча отдать им HTML нельзя.
+    """
+
+    async def get_response(self, path: str, scope):  # type: ignore[no-untyped-def]
+        try:
+            response = await super().get_response(path, scope)
+        except StarletteHTTPException as exc:
+            if exc.status_code == 404 and not self._looks_like_asset(path):
+                return await super().get_response("index.html", scope)
+            raise
+        if response.status_code == 404 and not self._looks_like_asset(path):
+            return await super().get_response("index.html", scope)
+        return response
+
+    @staticmethod
+    def _looks_like_asset(path: str) -> bool:
+        """Похоже на ассет (последний сегмент содержит расширение файла)."""
+        last_segment = path.rsplit("/", 1)[-1]
+        return "." in last_segment
+
+
 def create_app() -> FastAPI:
     """Фабрика приложения: удобно для тестов и gunicorn."""
     setup_logging()
@@ -210,20 +239,23 @@ def create_app() -> FastAPI:
 
     # Рантайм без Node.js и nginx: собранный фронтенд раздает сам Python-сервер (P5.11).
     # Mount регистрируется последним, поэтому маршруты REST API и WebSocket срабатывают первыми.
+    # SPAStaticFiles отдает index.html для клиентских маршрутов (обновление страницы,
+    # прямые ссылки вроде /dashboard не дают 404).
     static_dir = Path(settings.static_dir)
     if static_dir.is_dir():
-        app.mount("/", StaticFiles(directory=static_dir, html=True), name="frontend")
+        app.mount("/", SPAStaticFiles(directory=static_dir, html=True), name="frontend")
     else:
 
         @app.get("/", tags=["service"])
         async def root() -> dict:
-            """Страница-заглушка: сервер работает, фронтенд не собран."""
+            """Страница-заглушка: сервер работает, статика фронтенда не найдена."""
             return {
                 "app": settings.app_name,
                 "version": settings.app_version,
                 "status": "ok",
-                "hint": "Фронтенд не собран: выполните npm run build в frontend/ "
-                "или задайте STATIC_DIR",
+                "hint": "Каталог статики фронтенда не найден: frontend/dist входит "
+                "в состав репозитория - обновите рабочую копию (git pull) или "
+                "задайте static_dir в config.ini ([web]) / переменную STATIC_DIR",
             }
 
     return app

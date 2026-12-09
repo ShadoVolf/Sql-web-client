@@ -36,6 +36,39 @@ def test_unknown_route_returns_json_404(api_app: TestClient) -> None:
     assert response.status_code == 404
 
 
+def test_spa_fallback_serves_index_html(tmp_path: Path, monkeypatch) -> None:
+    """Клиентские маршруты BrowserRouter (/dashboard и т.п.) отдают index.html.
+
+    Статика фронтенда раздается Python-сервером (P5.11): обновление страницы
+    и прямые ссылки на SPA-маршруты не должны возвращать 404, а отсутствующие
+    ассеты (.js, .css) должны возвращать 404, а не HTML.
+    """
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<html><body>SPA</body></html>", encoding="utf-8")
+    assets = dist / "assets"
+    assets.mkdir()
+    (assets / "app.js").write_text("console.log(1)", encoding="utf-8")
+    monkeypatch.setenv("STATIC_DIR", str(dist))
+    get_settings.cache_clear()
+    try:
+        client = TestClient(create_app())
+        # корень и клиентский маршрут отдают index.html
+        for path in ("/", "/dashboard", "/tables/123"):
+            response = client.get(path)
+            assert response.status_code == 200, path
+            assert "SPA" in response.text, path
+        # существующий ассет отдается как есть
+        response = client.get("/assets/app.js")
+        assert response.status_code == 200
+        assert "console.log" in response.text
+        # отсутствующий ассет - честный 404, а не HTML
+        response = client.get("/assets/missing.js")
+        assert response.status_code == 404
+    finally:
+        get_settings.cache_clear()
+
+
 def test_lifespan_initializes_db_and_uptime(tmp_path: Path, monkeypatch) -> None:
     db_path = tmp_path / "sqlweb.db"
     monkeypatch.setenv("DATABASE_PATH", str(db_path))

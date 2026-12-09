@@ -1,13 +1,6 @@
-# Sql-web-client: единый образ сервера (в рантайме только Python).
-# Статика фронтенда собирается Node.js ТОЛЬКО на этапе сборки образа;
-# в рантайме FastAPI раздает и REST API, и собранный фронтенд (P5.11).
-FROM node:20-slim AS frontend-build
-WORKDIR /build
-COPY frontend/package.json frontend/package-lock.json* ./
-RUN npm install
-COPY frontend/ ./
-RUN npm run build
-
+# Sql-web-client: единый образ сервера (только Python, без Node.js).
+# Собранная статика фронтенда (frontend/dist) входит в состав репозитория
+# и копируется в образ как есть; FastAPI раздает и REST API, и фронтенд (P5.11).
 FROM python:3.11-slim AS runtime
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -34,8 +27,8 @@ COPY backend/gunicorn.conf.py ./
 # DDL служебной БД для автоинициализации при первом старте (P0.7)
 COPY docs/schema.sql ./docs/schema.sql
 
-# Собранная статика фронтенда: раздается самим Python-сервером (P5.11)
-COPY --from=frontend-build /build/dist ./frontend/dist
+# Собранная статика фронтенда из репозитория: раздается самим Python-сервером (P5.11)
+COPY frontend/dist ./frontend/dist
 
 # Непривилегированный пользователь
 RUN useradd --create-home --shell /bin/bash appuser \

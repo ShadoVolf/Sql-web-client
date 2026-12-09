@@ -49,21 +49,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-      - name: Сборка фронтенда
-        working-directory: frontend
-        run: |
-          npm install
-          npm run build
       - name: Зависимости и PyInstaller (pyodbc и ibm_db - драйверы MSSQL/Db2)
         run: |
           pip install -r backend/requirements.txt pyodbc ibm_db pyinstaller
       - name: Сборка exe
         working-directory: backend
         run: pyinstaller sqlweb.spec --noconfirm
-      - name: Файлы рядом с exe (schema.sql, frontend-dist, config.ini.example)
+      - name: Файлы рядом с exe (schema.sql, frontend-dist из репозитория, config.ini.example)
         shell: pwsh
         run: |
           $out = "backend/dist/SqlWebClient"

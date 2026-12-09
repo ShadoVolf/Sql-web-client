@@ -33,7 +33,7 @@
 
 Принципы:
 
-- веб-сервер один и он на Python: FastAPI раздает REST API, WebSocket (`/ws`) и собранную статику фронтенда; nginx и Node.js в рантайме не нужны, Node.js - только инструмент сборки фронтенда;
+- веб-сервер один и он на Python: FastAPI раздает REST API, WebSocket (`/ws`) и собранную статику фронтенда; nginx и Node.js не нужны ни в рантайме, ни для установки - собранная статика (frontend/dist) входит в состав репозитория, Node.js требуется только при разработке самого UI;
 - сервер держит все подключения к источникам данных, клиенты к БД напрямую не обращаются; единый интерфейс адаптера для каждого типа источника;
 - состояние воркеров не хранится в памяти: все состояние - в служебной БД SQLite (`data/sqlweb.db`) и целевых СУБД, поэтому перезапуск воркера или всего сервера ничего не теряет;
 - gunicorn с воркерами UvicornWorker: сбой одного воркера не останавливает сервер, плановая перезагрузка воркеров защищает от утечек памяти; Docker с политикой `restart: unless-stopped`;
@@ -52,11 +52,14 @@ docker compose up -d --build
 # веб-интерфейс: http://localhost:8000
 ```
 
-Единый контейнер: образ собирает статику фронтенда (Node.js используется только на этапе сборки образа) и запускает Python-сервер, который раздает и API, и фронтенд. Служебная БД и файлы хранятся в томе `server-data` (`/srv/data` в контейнере). Тестовые СУБД для интеграционных проверок поднимаются профилем: `docker compose --profile integration up -d mysql mssql db2`.
+Единый контейнер: собранная статика фронтенда (frontend/dist) копируется из репозитория как есть, поэтому образ собирается без Node.js; в контейнере работает только Python-сервер, который раздает и API, и фронтенд. Служебная БД и файлы хранятся в томе `server-data` (`/srv/data` в контейнере). Тестовые СУБД для интеграционных проверок поднимаются профилем: `docker compose --profile integration up -d mysql mssql db2`.
 
 Для работы с .mdb в Linux-контейнер включен пакет mdbtools (только чтение).
 
 ### Вариант 2. Без Docker (Python 3.11+)
+
+Нужен только Python - Node.js не требуется: собранный web-интерфейс
+(frontend/dist) входит в состав репозитория и стартует вместе с сервером.
 
 ```bash
 git clone https://github.com/ShadoVolf/Sql-web-client.git
@@ -67,13 +70,7 @@ python -m venv .venv
 source .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -r backend/requirements.txt
 
-# 2. Собрать статическую часть (UI) (2a) или взять готовую (2b)
-# 2a. Сборка: Node.js 20+
-cd frontend && npm install && npm run build && cd ..
-
-# 2b. Если каталог frontend/dist уже собран - шаг пропускается
-
-# 3. Запуск
+# 2. Запуск (web-интерфейс доступен сразу: frontend/dist из репозитория)
 cd backend
 python run.py
 # веб-интерфейс: http://localhost:8000
@@ -83,18 +80,26 @@ python run.py
 
 ### Вариант 3. exe (PyInstaller, Windows)
 
-Сборка выполняется командой из `.github/workflows/release.yml` (job «exe») либо вручную на Windows:
+Сборка выполняется командой из `.github/workflows/release.yml` (job «exe»,
+без Node.js) либо вручную на Windows:
 
 ```powershell
 pip install -r backend/requirements.txt pyodbc ibm_db pyinstaller
 cd backend && pyinstaller sqlweb.spec
+Copy-Item ..\frontend\dist dist\SqlWebClient\frontend-dist -Recurse
 # dist/SqlWebClient/SqlWebClient.exe; config.ini и data/ создаются рядом с exe при первом запуске
 ```
 
+Статика фронтенда ищется рядом с exe в каталоге `frontend-dist`
+(backend/sqlweb.spec ее не включает - скопируйте frontend/dist из репозитория,
+как в примере выше; release.yml делает это автоматически).
+
 ## Запуск
 
-В рантайме работает только Python: Node.js не требуется. Node.js нужен
-исключительно для сборки фронтенда и разработки UI (npm run build / npm run dev).
+Web-интерфейс стартует вместе с сервером: собранная статика (frontend/dist)
+входит в состав репозитория, поэтому для установки и запуска нужен только
+Python. Node.js требуется исключительно для разработки UI (npm run build /
+npm run dev).
 
 ### Без параметров командной строки (P5.12)
 
@@ -121,7 +126,10 @@ cd backend && gunicorn
 cd frontend && npm install && npm run dev
 ```
 
-Vite (порт 5173) проксирует /api и /ws на localhost:8000.
+Vite (порт 5173) проксирует /api и /ws на localhost:8000. После изменения UI
+пересоберите статику и закоммитьте ее, чтобы сервер продолжал раздавать
+актуальный интерфейс без Node.js: `npm run build`, затем включите обновленный
+frontend/dist в коммит.
 
 ## Настройка: config.ini и .env
 

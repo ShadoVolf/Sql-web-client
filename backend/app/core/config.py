@@ -177,7 +177,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "Sql-web-client"
-    app_version: str = "1.0.0"
+    app_version: str = "1.0.1"
     app_env: str = "development"  # development | production
     host: str = "0.0.0.0"
     port: int = 8000

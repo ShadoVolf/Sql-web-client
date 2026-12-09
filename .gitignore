@@ -11,6 +11,10 @@ __pycache__/
 build/
 develop-eggs/
 dist/
+# Собранная статика фронтенда коммитится (P5.11, v1.0.1): сервер стартует
+# с web-интерфейсом без Node.js - как static/ в RoketBot
+!frontend/dist/
+!frontend/dist/**
 downloads/
 eggs/
 .eggs/
@@ -220,8 +224,9 @@ __marimo__/
 .streamlit/secrets.toml
 
 # Frontend (Node.js / Vite)
+# node_modules не хранится в репозитории, а собранная статика (frontend/dist)
+# коммитится: сервер стартует с web-интерфейсом без Node.js (как static/ в RoketBot)
 node_modules/
-frontend/dist/
 
 # Служебная БД SQLite времени выполнения
 backend/data/

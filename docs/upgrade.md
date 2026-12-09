@@ -88,11 +88,14 @@ cd /opt/sql-web-client
 git fetch --tags && git checkout v1.0.1   # требуемый тег
 # 4. Зависимости
 cd backend && pip install -r requirements.txt
-# если фронтенд изменился (см. CHANGELOG) - пересборка статики:
-cd ../frontend && npm install && npm run build
 # 5. Запуск
-cd ../backend && python run.py
+python run.py
 ```
+
+Пересборка статики при обновлении не нужна: собранный web-интерфейс
+(frontend/dist) входит в состав репозитория. Шаг `npm install && npm run build`
+в frontend/ требуется только если вы меняете исходники UI самостоятельно
+(после этого закоммитьте обновленный frontend/dist).
 
 При запуске сервер сам применит изменения схемы к служебной БД и восстановит
 задания (P5.5). Проверьте `/api/health` (версия, uptime) и журнал запусков
