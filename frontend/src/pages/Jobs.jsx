@@ -12,6 +12,7 @@ import {
   updateJob,
 } from '../api/jobs.js';
 import SqlEditor from '../components/SqlEditor.jsx';
+import { connection as wsConnection } from '../api/ws.js';
 
 const TYPE_LABELS = { query: 'Запрос', script: 'Сценарий', sync: 'Синхронизация' };
 
@@ -108,6 +109,23 @@ function runStatsText(run) {
   return parts.join(', ');
 }
 
+// Текст уведомления о событии задания, приходящем по WebSocket (P5.9)
+function jobEventText(event) {
+  if (event.type === 'job_started') {
+    return (
+      'Задание "' +
+      (event.job_name || '') +
+      '" запущено' +
+      (event.manual ? ' вручную' : ' по расписанию')
+    );
+  }
+  const status =
+    event.status === 'ok' ? 'завершено успешно' : 'завершено со статусом: ' + event.status;
+  const seconds =
+    event.duration_ms != null ? ' (' + (event.duration_ms / 1000).toFixed(1) + ' с)' : '';
+  return 'Задание "' + (event.job_name || '') + '" ' + status + seconds;
+}
+
 function buildPayload(form) {
   if (form.type === 'query') return { sql: form.sql };
   if (form.type === 'script') return { script: form.script };
@@ -140,7 +158,7 @@ function formFromJob(job) {
 
 // Страница заданий планировщика: список, создание, редактирование (P5.6),
 // журнал запусков, ручной запуск и переключение заданий (P5.7),
-// список ближайших запусков (P5.8).
+// список ближайших запусков (P5.8), уведомления по WebSocket (P5.9).
 export default function Jobs() {
   const [jobs, setJobs] = useState([]);
   const [connections, setConnections] = useState([]);
@@ -185,6 +203,33 @@ export default function Jobs() {
       .then(setConnections)
       .catch(() => {});
   }, [loadJobs, loadRuns, loadNextRuns]);
+
+  // Уведомления о заданиях по WebSocket: обновляем список, журнал и ближайшие запуски (P5.9)
+  useEffect(() => {
+    const unsubscribe = wsConnection.subscribeMessages((event) => {
+      if (!event || (event.type !== 'job_started' && event.type !== 'job_finished')) {
+        return;
+      }
+      if (event.type === 'job_finished' && event.status === 'error') {
+        setError(
+          'Задание "' +
+            (event.job_name || '') +
+            '" завершилось ошибкой: ' +
+            (event.message || 'нет описания')
+        );
+        setStatusMsg(null);
+      } else {
+        setError(null);
+        setStatusMsg(jobEventText(event));
+      }
+      loadJobs();
+      loadRuns(runsFilter || undefined);
+      loadNextRuns();
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, [loadJobs, loadRuns, loadNextRuns, runsFilter]);
 
   const selectedKind = useMemo(() => {
     const conn = connections.find((item) => String(item.id) === String(form.connectionId));
