@@ -12,6 +12,7 @@ from typing import Any
 
 from app.core.errors import AppError
 from app.db.service_db import open_service_db, service_db_session
+from app.services.audit import log_error, log_operation
 from app.services.connections import get_connection_config
 from app.services.events import publish_event
 from app.services.jobs import JobRecord, get_job
@@ -140,7 +141,7 @@ def execute_job_payload(
 
 
 def complete_once_job(job_id: int, db_path: Any = None) -> None:
-    """Отключает однократное задание после запуска (повторно не сработает)."""
+    """Отключает однократное задание после запуска (повторно не сработет)."""
     with service_db_session(db_path) as conn:
         conn.execute(
             "UPDATE jobs SET enabled = 0, next_run = NULL WHERE id = ? AND schedule_type = 'once'",
@@ -283,6 +284,23 @@ async def run_job_once(
         db_path,
     )
 
+    # Факт запуска фиксируется в operation_log (P5.10)
+    await asyncio.to_thread(
+        log_operation,
+        user=user,
+        connection_id=job.connection_id,
+        action="job_run",
+        object_name=job.name,
+        details={
+            "job_id": job.id,
+            "run_id": run_id,
+            "type": job.type,
+            "schedule_type": job.schedule_type,
+            "manual": manual,
+        },
+        db_path=db_path,
+    )
+
     started = monotonic()
     try:
         stats = await asyncio.to_thread(execute_job_payload, job, pool_manager, db_path)
@@ -311,6 +329,17 @@ async def run_job_once(
             "message": stats.get("message", ""),
             "stats": full_stats,
         }
+        if run_status == "error":
+            # Завершение ошибкой без исключения: изолированная ошибка SQL (P5.10)
+            await asyncio.to_thread(
+                log_error,
+                user=user,
+                connection_id=job.connection_id,
+                source="jobs.run",
+                message=str(stats.get("message") or "Задание завершилось ошибкой"),
+                context={"job_id": job.id, "run_id": run_id, "manual": manual},
+                db_path=db_path,
+            )
     except Exception as exc:  # ошибка изолируется: планировщик продолжает работу
         wall_ms = int((monotonic() - started) * 1000)
         await asyncio.to_thread(
@@ -322,6 +351,18 @@ async def run_job_once(
             db_path=db_path,
         )
         logger.exception("Задание id=%s (%s) завершилось ошибкой", job_id, job.name)
+        # Ошибка задания пишется в error_log (P5.10)
+        await asyncio.to_thread(
+            log_error,
+            user=user,
+            connection_id=job.connection_id,
+            source="jobs.run",
+            message=str(exc),
+            error_code=getattr(exc, "code", None),
+            exc=exc,
+            context={"job_id": job.id, "run_id": run_id, "manual": manual},
+            db_path=db_path,
+        )
         result = {
             "job_id": job_id,
             "run_id": run_id,
