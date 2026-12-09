@@ -1,0 +1,348 @@
+"""REST API синхронизации данных: задачи, сравнение структур, прогоны (Этап 6)."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from fastapi import APIRouter, Query, Request, status
+
+from app.core.errors import AppError
+from app.models.sync import (
+    SyncCompareRequest,
+    SyncDetailResponse,
+    SyncDetailsPage,
+    SyncRunResponse,
+    SyncRunStartResponse,
+    SyncTaskCreate,
+    SyncTaskResponse,
+    SyncTaskUpdate,
+)
+from app.services.audit import log_error, log_operation, resolve_request_user
+from app.services.pool import ConnectionPoolManager
+from app.services.sync_engine import compare_sync_task, run_sync
+from app.services.sync_runs import (
+    count_sync_details,
+    get_sync_run,
+    is_task_running,
+    list_sync_details,
+    list_sync_runs,
+    try_start_sync_run,
+)
+from app.services.sync_tasks import (
+    SyncTaskRecord,
+    connection_names,
+    create_sync_task,
+    delete_sync_task,
+    get_sync_task,
+    list_sync_tasks,
+    update_sync_task,
+)
+
+router = APIRouter(prefix="/api/sync", tags=["sync"])
+
+# Ссылки на фоновые прогоны, чтобы сборщик мусора их не убил
+_background_runs: set[asyncio.Task[None]] = set()
+
+
+def _get_pool_manager(request: Request) -> ConnectionPoolManager:
+    mgr = getattr(request.app.state, "pool_manager", None)
+    if mgr is None:
+        mgr = ConnectionPoolManager()
+        request.app.state.pool_manager = mgr
+    return mgr
+
+
+def _to_response(task: SyncTaskRecord) -> SyncTaskResponse:
+    source_name, target_name = connection_names(task)
+    return SyncTaskResponse(
+        id=task.id,
+        name=task.name,
+        source=task.source,
+        target=task.target,
+        mode=task.mode,
+        key_columns=task.key_columns,
+        column_map=task.column_map,
+        auto_add_columns=task.auto_add_columns,
+        options=task.options,
+        enabled=task.enabled,
+        source_name=source_name,
+        target_name=target_name,
+        running=is_task_running(task.id),
+        created_at=task.created_at,
+    )
+
+
+def _start_run(
+    request: Request,
+    task: SyncTaskRecord,
+    *,
+    dry_run: bool,
+    user: str,
+) -> SyncRunStartResponse:
+    """Регистрирует прогон и запускает его в фоне (P6.4-P6.7, P6.13)."""
+    run_id = try_start_sync_run(task.id, mode=task.mode, dry_run=dry_run)
+    if run_id is None:
+        raise AppError(
+            code="sync_task_already_running",
+            message=f"Задача синхронизации '{task.name}' уже выполняется",
+            http_status=409,
+        )
+    pool_manager = _get_pool_manager(request)
+    bg = asyncio.create_task(
+        asyncio.to_thread(
+            run_sync,
+            task,
+            pool_manager,
+            run_id=run_id,
+            dry_run=dry_run,
+            user=user,
+        )
+    )
+    _background_runs.add(bg)
+    bg.add_done_callback(_background_runs.discard)
+    if dry_run:
+        message = "Пробный прогон запущен; отчет - в журнале прогонов"
+    else:
+        message = "Синхронизация запущена; ход выполнения - в журнале прогонов"
+    return SyncRunStartResponse(
+        sync_task_id=task.id,
+        run_id=run_id,
+        status="running",
+        message=message,
+        dry_run=dry_run,
+    )
+
+
+# ---------- Задачи синхронизации (P6.1) ----------
+
+
+@router.get("/tasks", response_model=list[SyncTaskResponse])
+async def api_list_sync_tasks() -> list[SyncTaskResponse]:
+    tasks = await asyncio.to_thread(list_sync_tasks)
+    return [await asyncio.to_thread(_to_response, task) for task in tasks]
+
+
+@router.post("/tasks", response_model=SyncTaskResponse, status_code=status.HTTP_201_CREATED)
+async def api_create_sync_task(payload: SyncTaskCreate, request: Request) -> SyncTaskResponse:
+    actor = resolve_request_user(request)
+
+    def _run() -> SyncTaskResponse:
+        try:
+            task = create_sync_task(
+                name=payload.name,
+                source=payload.source.model_dump(),
+                target=payload.target.model_dump(),
+                mode=payload.mode,
+                key_columns=payload.key_columns,
+                column_map=payload.column_map,
+                auto_add_columns=payload.auto_add_columns,
+                options=payload.options.model_dump(),
+                enabled=payload.enabled,
+            )
+        except AppError:
+            raise
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=payload.target.connection_id,
+                source="sync.create",
+                message=str(exc),
+                exc=exc,
+            )
+            raise
+        log_operation(
+            user=actor,
+            connection_id=payload.target.connection_id,
+            action="sync_task_create",
+            object_name=task.name,
+            details={
+                "sync_task_id": task.id,
+                "mode": task.mode,
+                "source": task.source,
+                "target": task.target,
+            },
+        )
+        return _to_response(task)
+
+    return await asyncio.to_thread(_run)
+
+
+@router.get("/tasks/{task_id}", response_model=SyncTaskResponse)
+async def api_get_sync_task(task_id: int) -> SyncTaskResponse:
+    task = await asyncio.to_thread(get_sync_task, task_id)
+    return await asyncio.to_thread(_to_response, task)
+
+
+@router.patch("/tasks/{task_id}", response_model=SyncTaskResponse)
+async def api_update_sync_task(
+    task_id: int, payload: SyncTaskUpdate, request: Request
+) -> SyncTaskResponse:
+    actor = resolve_request_user(request)
+
+    def _run() -> SyncTaskResponse:
+        try:
+            task = update_sync_task(
+                task_id,
+                name=payload.name,
+                source=payload.source.model_dump() if payload.source is not None else None,
+                target=payload.target.model_dump() if payload.target is not None else None,
+                mode=payload.mode,
+                key_columns=payload.key_columns,
+                column_map=payload.column_map,
+                auto_add_columns=payload.auto_add_columns,
+                options=payload.options.model_dump() if payload.options is not None else None,
+                enabled=payload.enabled,
+            )
+        except AppError:
+            raise
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=payload.target.connection_id if payload.target is not None else None,
+                source="sync.update",
+                message=str(exc),
+                exc=exc,
+            )
+            raise
+        log_operation(
+            user=actor,
+            connection_id=int(task.target["connection_id"]),
+            action="sync_task_update",
+            object_name=task.name,
+            details={"sync_task_id": task.id, "enabled": task.enabled},
+        )
+        return _to_response(task)
+
+    return await asyncio.to_thread(_run)
+
+
+@router.delete("/tasks/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def api_delete_sync_task(task_id: int, request: Request) -> None:
+    actor = resolve_request_user(request)
+
+    def _run() -> None:
+        task = get_sync_task(task_id)
+        delete_sync_task(task_id)
+        log_operation(
+            user=actor,
+            connection_id=int(task.target["connection_id"]),
+            action="sync_task_delete",
+            object_name=task.name,
+            details={"sync_task_id": task.id},
+        )
+
+    await asyncio.to_thread(_run)
+
+
+# ---------- Сравнение структур (P6.2) ----------
+
+
+@router.post("/compare")
+async def api_compare_structures(payload: SyncCompareRequest, request: Request) -> dict[str, Any]:
+    """Сравнение структур таблиц источник -> приемник до сохранения задачи."""
+    pool_manager = _get_pool_manager(request)
+    task = SyncTaskRecord(
+        id=0,
+        name="compare",
+        source=payload.source.model_dump(),
+        target=payload.target.model_dump(),
+        mode=payload.mode,
+        key_columns=list(payload.key_columns),
+        column_map=dict(payload.column_map),
+        auto_add_columns=payload.auto_add_columns,
+        options={},
+        enabled=True,
+        created_at=None,
+    )
+    return await asyncio.to_thread(compare_sync_task, task, pool_manager)
+
+
+@router.post("/tasks/{task_id}/compare")
+async def api_compare_task_structures(task_id: int, request: Request) -> dict[str, Any]:
+    """Сравнение структур таблиц сохраненной задачи синхронизации."""
+    pool_manager = _get_pool_manager(request)
+    task = await asyncio.to_thread(get_sync_task, task_id)
+    return await asyncio.to_thread(compare_sync_task, task, pool_manager)
+
+
+# ---------- Прогоны (P6.4-P6.7, P6.13) ----------
+
+
+@router.post(
+    "/tasks/{task_id}/run",
+    response_model=SyncRunStartResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def api_run_sync_task(task_id: int, request: Request) -> SyncRunStartResponse:
+    """Ручной запуск синхронизации в фоне (P6.4-P6.7)."""
+    actor = resolve_request_user(request)
+    task = await asyncio.to_thread(get_sync_task, task_id)
+    return _start_run(request, task, dry_run=False, user=actor)
+
+
+@router.post(
+    "/tasks/{task_id}/dry-run",
+    response_model=SyncRunStartResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def api_dry_run_sync_task(task_id: int, request: Request) -> SyncRunStartResponse:
+    """Пробный прогон: отчет о планируемых изменениях без записи (P6.13)."""
+    actor = resolve_request_user(request)
+    task = await asyncio.to_thread(get_sync_task, task_id)
+    return _start_run(request, task, dry_run=True, user=actor)
+
+
+@router.get("/runs", response_model=list[SyncRunResponse])
+async def api_list_sync_runs(
+    sync_task_id: int | None = Query(default=None, description="Фильтр по задаче"),
+    limit: int = Query(default=50, ge=1, le=500),
+) -> list[SyncRunResponse]:
+    """Журнал прогонов всех задач или одной задачи (P6.10, P6.12)."""
+    runs = await asyncio.to_thread(list_sync_runs, sync_task_id=sync_task_id, limit=limit)
+    return [SyncRunResponse(**run) for run in runs]
+
+
+@router.get("/runs/{run_id}", response_model=SyncRunResponse)
+async def api_get_sync_run(run_id: int) -> SyncRunResponse:
+    """Один прогон со статистикой (P6.12)."""
+    run = await asyncio.to_thread(get_sync_run, run_id)
+    return SyncRunResponse(**run)
+
+
+@router.get("/runs/{run_id}/details", response_model=SyncDetailsPage)
+async def api_get_sync_run_details(
+    run_id: int,
+    level: str | None = Query(default=None, description="Фильтр по уровню"),
+    action: str | None = Query(default=None, description="Фильтр по действию"),
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+) -> SyncDetailsPage:
+    """Детальный журнал прогона по строкам и операциям (P6.10, P6.12)."""
+    await asyncio.to_thread(get_sync_run, run_id)  # 404, если прогона нет
+
+    def _run() -> SyncDetailsPage:
+        items = list_sync_details(run_id, level=level, action=action, limit=limit, offset=offset)
+        total = count_sync_details(run_id, level=level, action=action)
+        counts: dict[str, int] = {}
+        for item in items:
+            action_name = str(item.get("action") or "?")
+            counts[action_name] = counts.get(action_name, 0) + 1
+        return SyncDetailsPage(
+            items=[SyncDetailResponse(**item) for item in items],
+            total=total,
+            counts=counts,
+        )
+
+    return await asyncio.to_thread(_run)
+
+
+@router.get("/tasks/{task_id}/runs", response_model=list[SyncRunResponse])
+async def api_list_runs_for_task(
+    task_id: int,
+    limit: int = Query(default=50, ge=1, le=500),
+) -> list[SyncRunResponse]:
+    """Журнал прогонов одной задачи (P6.12)."""
+    await asyncio.to_thread(get_sync_task, task_id)  # 404, если задачи нет
+    runs = await asyncio.to_thread(list_sync_runs, sync_task_id=task_id, limit=limit)
+    return [SyncRunResponse(**run) for run in runs]

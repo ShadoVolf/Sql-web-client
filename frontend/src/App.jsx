@@ -5,6 +5,7 @@ import Files from './pages/Files.jsx';
 import Jobs from './pages/Jobs.jsx';
 import Placeholder from './pages/Placeholder.jsx';
 import Queries from './pages/Queries.jsx';
+import Syncs from './pages/Syncs.jsx';
 import Tables from './pages/Tables.jsx';
 
 export default function App() {
@@ -16,7 +17,7 @@ export default function App() {
         <Route path="/queries" element={<Queries />} />
         <Route path="/files" element={<Files />} />
         <Route path="/jobs" element={<Jobs />} />
-        <Route path="/sync" element={<Placeholder title="Синхронизации" />} />
+        <Route path="/sync" element={<Syncs />} />
         <Route path="/logs" element={<Placeholder title="Журналы" />} />
         <Route path="*" element={<Placeholder title="Страница не найдена" />} />
       </Route>

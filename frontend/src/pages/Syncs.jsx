@@ -1,0 +1,1480 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+import { createJob, fetchJobs } from '../api/jobs.js';
+import { fetchConnections, fetchConnectionTree } from '../api/queries.js';
+import {
+  compareStructures,
+  createSyncTask,
+  deleteSyncTask,
+  dryRunSyncTask,
+  fetchSyncRun,
+  fetchSyncRunDetails,
+  fetchSyncRuns,
+  fetchSyncTasks,
+  runSyncTask,
+  setSyncTaskEnabled,
+  updateSyncTask,
+} from '../api/sync.js';
+import { connection as wsConnection } from '../api/ws.js';
+
+const MODE_LABELS = {
+  replace: 'Полная замена',
+  upsert: 'Дополнение по индексу (upsert)',
+  insert_missing: 'Добавление недостающих',
+  track_changes: 'Отслеживание изменений',
+};
+
+const MODE_HINTS = {
+  replace: 'Все данные приемника заменяются данными источника в одной транзакции.',
+  upsert: 'Существующие строки обновляются по ключу, отсутствующие вставляются.',
+  insert_missing: 'Вставляются только строки, которых нет в приемнике по ключу.',
+  track_changes:
+    'Обновляются только измененные строки: контрольная сумма или колонка модификации; ' +
+    'каждое изменение пишется в журнал по строкам.',
+};
+
+const RUN_STATUS_BADGES = {
+  ok: 'success',
+  error: 'danger',
+  running: 'primary',
+  dry_run: 'info',
+};
+
+const RUN_STATUS_LABELS = {
+  ok: 'успех',
+  error: 'ошибка',
+  running: 'выполняется',
+  dry_run: 'пробный',
+};
+
+const DETAIL_ACTION_LABELS = {
+  insert: 'вставка',
+  update: 'обновление',
+  skip: 'пропуск',
+  convert: 'преобразование',
+  dry_run: 'сводка',
+  add_columns: 'создание колонок',
+  would_add_columns: 'создание колонок',
+  would_insert: 'вставка (план)',
+  would_update: 'обновление (план)',
+  target_only: 'нет в источнике',
+};
+
+const LEVEL_BADGES = { info: 'secondary', warning: 'warning', error: 'danger' };
+
+const EMPTY_WIZARD = {
+  id: null,
+  name: '',
+  source: { connectionId: '', database: '', table: '' },
+  target: { connectionId: '', database: '', table: '' },
+  mode: 'upsert',
+  keyColumns: [],
+  autoMap: true,
+  columnMap: {},
+  autoAddColumns: true,
+  batchSize: 500,
+  changeDetection: 'checksum',
+  modColumn: '',
+  scheduleType: 'none',
+  onceValue: '',
+  cronValue: '0 3 * * *',
+  intervalSeconds: 3600,
+  enabled: true,
+};
+
+function formatDateTime(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleString();
+}
+
+function formatDuration(ms) {
+  if (ms == null) return '—';
+  if (ms < 1000) return ms + ' мс';
+  return (ms / 1000).toFixed(2) + ' с';
+}
+
+function endpointText(task, side) {
+  const endpoint = task[side] || {};
+  const name = side === 'source' ? task.source_name : task.target_name;
+  const database = endpoint.database ? endpoint.database + '.' : '';
+  return `${name || 'подключение #' + (endpoint.connection_id || '?')} : ${database}${endpoint.table || '?'}`;
+}
+
+function tableValue(node) {
+  if (!node) return '';
+  return node.schema && node.schema !== node.name ? node.schema + '.' + node.name : node.name;
+}
+
+// Шаг мастера: выбор подключения, базы и таблицы (источник или приемник).
+function EndpointPicker({ label, value, onChange, connections, tree, treeLoading, treeError, onConnectionChange }) {
+  const databases = tree.databases || [];
+  const selectedDb = databases.find((db) => db.database === value.database);
+  const tables = selectedDb ? selectedDb.tables : [];
+
+  // После загрузки дерева автоматически выбирается первая база подключения.
+  useEffect(() => {
+    if (!value.connectionId || treeLoading) return;
+    if (databases.length > 0 && !databases.some((db) => db.database === value.database)) {
+      onChange({ ...value, database: databases[0].database, table: '' });
+    }
+    if (databases.length === 0 && value.database) {
+      onChange({ ...value, database: '', table: '' });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [databases, value.connectionId, treeLoading]);
+
+  return (
+    <div className="vstack gap-2">
+      <div className="fw-semibold">{label}</div>
+      <select
+        className="form-select form-select-sm"
+        value={value.connectionId}
+        onChange={(e) => onConnectionChange(e.target.value)}
+      >
+        <option value="">-- выберите подключение --</option>
+        {connections.map((conn) => (
+          <option key={conn.id} value={conn.id}>
+            {conn.name} ({conn.kind})
+          </option>
+        ))}
+      </select>
+      {treeLoading && <div className="form-text">Загрузка таблиц...</div>}
+      {treeError && <div className="text-danger small">{treeError}</div>}
+      {value.connectionId && !treeLoading && !treeError && (
+        <div className="row g-2">
+          <div className="col-md-5">
+            <label className="form-label small mb-0">База / схема</label>
+            <select
+              className="form-select form-select-sm"
+              value={value.database}
+              onChange={(e) => onChange({ ...value, database: e.target.value, table: '' })}
+            >
+              {databases.map((db) => (
+                <option key={db.database} value={db.database}>
+                  {db.database}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="col-md-7">
+            <label className="form-label small mb-0">Таблица</label>
+            <select
+              className="form-select form-select-sm"
+              value={value.table}
+              onChange={(e) => onChange({ ...value, table: e.target.value })}
+            >
+              <option value="">-- выберите таблицу --</option>
+              {tables.map((table) => (
+                <option key={tableValue(table)} value={tableValue(table)}>
+                  {tableValue(table)}
+                  {table.table_type === 'view' ? ' (представление)' : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Отчет о сравнении структур источник -> приемник (P6.2).
+function CompareReport({ report }) {
+  if (!report) return null;
+  const missing = report.missing_in_target || [];
+  const mismatches = report.type_mismatches || [];
+  const missingInSource = report.missing_in_source || [];
+  return (
+    <div className="vstack gap-2">
+      {report.key_issues.length > 0 && (
+        <div className="alert alert-warning py-2 mb-0 small">
+          {report.key_issues.map((issue) => (
+            <div key={issue}>{issue}</div>
+          ))}
+        </div>
+      )}
+      <div className="d-flex gap-2 flex-wrap small">
+        <span className={'badge ' + (report.can_sync ? 'text-bg-success' : 'text-bg-secondary')}>
+          {report.can_sync ? 'синхронизация возможна' : 'синхронизация невозможна'}
+        </span>
+        <span className="text-muted">
+          колонок в карте: {Object.keys(report.mapping || {}).length}
+        </span>
+      </div>
+      {missing.length > 0 && (
+        <div className="small">
+          <div className="fw-semibold">
+            Нет в приемнике ({missing.length})
+            {report.auto_add_columns ? ' - будут созданы автоматически' : ''}
+            :
+          </div>
+          <ul className="mb-0 ps-3">
+            {missing.map((item) => (
+              <li key={item.target_column}>
+                {item.source_column} ({item.source_type}) -&gt; {item.target_column}
+                {report.auto_add_columns ? ` как ${item.suggested_type}` : ''}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {mismatches.length > 0 && (
+        <div className="small">
+          <div className="fw-semibold">Различия типов ({mismatches.length}):</div>
+          <ul className="mb-0 ps-3">
+            {mismatches.map((item) => (
+              <li key={item.target_column}>
+                {item.source_column}: {item.source_type} -&gt; {item.target_type}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {missingInSource.length > 0 && (
+        <div className="small text-muted">
+          Колонки приемника вне карты ({missingInSource.length}):{' '}
+          {missingInSource.map((item) => item.target_column).join(', ')}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Мастер синхронизации: источник -> приемник -> режим -> ключи -> колонки -> расписание (P6.11).
+function SyncWizard({ initial, connections, onClose, onSaved }) {
+  const [step, setStep] = useState(initial.id ? 4 : 0);
+  const [form, setForm] = useState(initial);
+  const [srcTree, setSrcTree] = useState({ databases: [] });
+  const [dstTree, setDstTree] = useState({ databases: [] });
+  const [treeLoading, setTreeLoading] = useState(false);
+  const [treeError, setTreeError] = useState(null);
+  const [report, setReport] = useState(null);
+  const [comparing, setComparing] = useState(false);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const patch = (changes) => setForm((prev) => ({ ...prev, ...changes }));
+  const patchEndpoint = (side, changes) =>
+    setForm((prev) => ({ ...prev, [side]: { ...prev[side], ...changes } }));
+
+  const loadTree = useCallback(async (side, connectionId) => {
+    setTreeLoading(true);
+    setTreeError(null);
+    try {
+      const tree = await fetchConnectionTree(connectionId);
+      if (side === 'source') setSrcTree(tree);
+      else setDstTree(tree);
+    } catch (err) {
+      setTreeError(err.message || 'Не удалось загрузить таблицы подключения');
+    } finally {
+      setTreeLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (form.source.connectionId) loadTree('source', form.source.connectionId);
+    else setSrcTree({ databases: [] });
+  }, [form.source.connectionId, loadTree]);
+
+  useEffect(() => {
+    if (form.target.connectionId) loadTree('target', form.target.connectionId);
+    else setDstTree({ databases: [] });
+  }, [form.target.connectionId, loadTree]);
+
+  // Сравнение структур при входе в шаг ключей и колонок (P6.2).
+  useEffect(() => {
+    if (step !== 3 && step !== 4) return;
+    let cancelled = false;
+    const source = {
+      connection_id: Number(form.source.connectionId),
+      database: form.source.database || null,
+      table: form.source.table,
+    };
+    const target = {
+      connection_id: Number(form.target.connectionId),
+      database: form.target.database || null,
+      table: form.target.table,
+    };
+    setComparing(true);
+    compareStructures({
+      source,
+      target,
+      mode: form.mode,
+      key_columns: form.keyColumns,
+      column_map: form.autoMap ? {} : form.columnMap,
+      auto_add_columns: form.autoAddColumns,
+    })
+      .then((data) => {
+        if (!cancelled) {
+          setReport(data);
+          setError(null);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setReport(null);
+          setError(err.message || 'Не удалось сравнить структуры таблиц');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setComparing(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step]);
+
+  const sourceColumns = report ? report.source.columns : [];
+  const targetColumns = report ? report.target.columns : [];
+
+  function validateStep(current) {
+    if (current === 0) {
+      if (!form.name.trim()) return 'Укажите название задачи';
+      if (!form.source.connectionId) return 'Выберите подключение источника';
+      if (!form.source.table) return 'Выберите таблицу источника';
+    }
+    if (current === 1) {
+      if (!form.target.connectionId) return 'Выберите подключение приемника';
+      if (!form.target.table) return 'Выберите таблицу приемника';
+      if (
+        form.source.connectionId === form.target.connectionId &&
+        form.source.table === form.target.table &&
+        form.source.database === form.target.database
+      ) {
+        return 'Источник и приемник совпадают';
+      }
+    }
+    if (current === 3 && form.mode !== 'replace' && form.keyColumns.length === 0) {
+      return 'Выберите хотя бы одну ключевую колонку';
+    }
+    if (current === 4 && !form.autoMap && Object.keys(form.columnMap).length === 0) {
+      return 'Карта колонок пуста: включите автоматическую карту или задайте колонки вручную';
+    }
+    if (current === 5) {
+      if (form.scheduleType === 'once') {
+        if (!form.onceValue) return 'Укажите дату и время запуска';
+        if (Number.isNaN(new Date(form.onceValue).getTime())) return 'Некорректная дата запуска';
+      }
+      if (form.scheduleType === 'cron' && !form.cronValue.trim()) return 'Введите cron-выражение';
+      if (form.scheduleType === 'interval' && !(Number(form.intervalSeconds) >= 1)) {
+        return 'Интервал должен быть не меньше 1 секунды';
+      }
+    }
+    return null;
+  }
+
+  function goNext() {
+    const problem = validateStep(step);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setError(null);
+    setStep((prev) => Math.min(prev + 1, 5));
+  }
+
+  function goBack() {
+    setError(null);
+    setStep((prev) => Math.max(prev - 1, 0));
+  }
+
+  function toggleKey(columnName) {
+    setForm((prev) => ({
+      ...prev,
+      keyColumns: prev.keyColumns.includes(columnName)
+        ? prev.keyColumns.filter((item) => item !== columnName)
+        : [...prev.keyColumns, columnName],
+    }));
+  }
+
+  function setMapping(sourceColumn, targetColumn) {
+    setForm((prev) => {
+      const map = { ...prev.columnMap };
+      if (targetColumn) map[sourceColumn] = targetColumn;
+      else delete map[sourceColumn];
+      return { ...prev, columnMap: map };
+    });
+  }
+
+  async function handleSubmit() {
+    for (let index = 0; index <= 4; index += 1) {
+      const problem = validateStep(index);
+      if (problem) {
+        setError(problem);
+        setStep(index);
+        return;
+      }
+    }
+    const scheduleProblem = validateStep(5);
+    if (scheduleProblem) {
+      setError(scheduleProblem);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    const body = {
+      name: form.name.trim(),
+      source: {
+        connection_id: Number(form.source.connectionId),
+        database: form.source.database || null,
+        table: form.source.table,
+      },
+      target: {
+        connection_id: Number(form.target.connectionId),
+        database: form.target.database || null,
+        table: form.target.table,
+      },
+      mode: form.mode,
+      key_columns: form.mode === 'replace' ? form.keyColumns : form.keyColumns,
+      column_map: form.autoMap ? {} : form.columnMap,
+      auto_add_columns: form.autoAddColumns,
+      options: {
+        batch_size: Number(form.batchSize) || 500,
+        change_detection: form.changeDetection,
+        mod_column: form.changeDetection === 'mod_column' ? form.modColumn.trim() : null,
+      },
+      enabled: form.enabled,
+    };
+    try {
+      let task;
+      if (form.id) {
+        task = await updateSyncTask(form.id, body);
+      } else {
+        task = await createSyncTask(body);
+        if (form.scheduleType !== 'none') {
+          const scheduleValue =
+            form.scheduleType === 'once'
+              ? new Date(form.onceValue).toISOString()
+              : form.scheduleType === 'cron'
+                ? form.cronValue.trim()
+                : String(Math.max(1, Math.floor(Number(form.intervalSeconds) || 0)));
+          await createJob({
+            name: 'Синхронизация: ' + task.name,
+            type: 'sync',
+            connection_id: null,
+            payload: { sync_task_id: task.id },
+            schedule_type: form.scheduleType,
+            schedule_value: scheduleValue,
+          });
+        }
+      }
+      onSaved(task, form.id ? 'Задача обновлена' : 'Задача создана');
+    } catch (err) {
+      setError(err.message || 'Не удалось сохранить задачу');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const steps = ['Источник', 'Приемник', 'Режим', 'Ключи', 'Колонки', 'Расписание'];
+
+  return (
+    <div className="modal d-block" style={{ backgroundColor: 'rgba(0,0,0,0.5)' }} tabIndex={-1}>
+      <div className="modal-dialog modal-lg modal-dialog-scrollable">
+        <div className="modal-content">
+          <div className="modal-header">
+            <h5 className="modal-title">
+              {form.id ? 'Изменение задачи синхронизации' : 'Мастер синхронизации'}
+            </h5>
+            <button type="button" className="btn-close" onClick={onClose} />
+          </div>
+          <div className="modal-body d-flex flex-column gap-3">
+            <ul className="nav nav-pills nav-fill small">
+              {steps.map((title, index) => (
+                <li key={title} className="nav-item">
+                  <span
+                    className={
+                      'nav-link py-1' + (index === step ? ' active' : index < step ? ' text-success' : ' text-muted')
+                    }
+                  >
+                    {index + 1}. {title}
+                  </span>
+                </li>
+              ))}
+            </ul>
+
+            {error && <div className="alert alert-danger py-2 mb-0">{error}</div>}
+
+            {step === 0 && (
+              <>
+                <div>
+                  <label className="form-label">Название задачи</label>
+                  <input
+                    className="form-control form-control-sm"
+                    value={form.name}
+                    onChange={(e) => patch({ name: e.target.value })}
+                    placeholder="Например: клики из MySQL в SQLite"
+                  />
+                </div>
+                <EndpointPicker
+                  label="Источник: подключение, база, таблица"
+                  value={form.source}
+                  onChange={(changes) => patchEndpoint('source', changes)}
+                  onConnectionChange={(connectionId) =>
+                    patchEndpoint('source', { connectionId, database: '', table: '' })
+                  }
+                  connections={connections}
+                  tree={srcTree}
+                  treeLoading={treeLoading}
+                  treeError={treeError}
+                />
+              </>
+            )}
+
+            {step === 1 && (
+              <EndpointPicker
+                label="Приемник: подключение, база, таблица"
+                value={form.target}
+                onChange={(changes) => patchEndpoint('target', changes)}
+                onConnectionChange={(connectionId) =>
+                  patchEndpoint('target', { connectionId, database: '', table: '' })
+                }
+                connections={connections}
+                tree={dstTree}
+                treeLoading={treeLoading}
+                treeError={treeError}
+              />
+            )}
+
+            {step === 2 && (
+              <>
+                <div>
+                  <label className="form-label">Режим синхронизации</label>
+                  <select
+                    className="form-select form-select-sm"
+                    value={form.mode}
+                    onChange={(e) => patch({ mode: e.target.value })}
+                  >
+                    {Object.entries(MODE_LABELS).map(([value, label]) => (
+                      <option key={value} value={value}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="form-text">{MODE_HINTS[form.mode]}</div>
+                </div>
+                <div className="row g-3">
+                  <div className="col-md-4">
+                    <label className="form-label">Размер пакета строк</label>
+                    <input
+                      className="form-control form-control-sm"
+                      type="number"
+                      min="1"
+                      max="5000"
+                      value={form.batchSize}
+                      onChange={(e) => patch({ batchSize: e.target.value })}
+                    />
+                    <div className="form-text">Чтение и запись идут пакетами (P6.9).</div>
+                  </div>
+                  {form.mode === 'track_changes' && (
+                    <>
+                      <div className="col-md-4">
+                        <label className="form-label">Способ поиска изменений</label>
+                        <select
+                          className="form-select form-select-sm"
+                          value={form.changeDetection}
+                          onChange={(e) => patch({ changeDetection: e.target.value })}
+                        >
+                          <option value="checksum">Контрольная сумма строки</option>
+                          <option value="mod_column">Колонка модификации</option>
+                        </select>
+                      </div>
+                      {form.changeDetection === 'mod_column' && (
+                        <div className="col-md-4">
+                          <label className="form-label">Колонка модификации</label>
+                          <input
+                            className="form-control form-control-sm"
+                            value={form.modColumn}
+                            onChange={(e) => patch({ modColumn: e.target.value })}
+                            placeholder="updated_at или version"
+                          />
+                          <div className="form-text">
+                            Обновляется, если в источнике значение новее.
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+                <div className="form-check">
+                  <input
+                    className="form-check-input"
+                    type="checkbox"
+                    id="auto-add-columns"
+                    checked={form.autoAddColumns}
+                    onChange={(e) => patch({ autoAddColumns: e.target.checked })}
+                  />
+                  <label className="form-check-label" htmlFor="auto-add-columns">
+                    Автоматически создавать недостающие колонки приемника (P6.3)
+                  </label>
+                </div>
+              </>
+            )}
+
+            {step === 3 && (
+              <div>
+                <div className="fw-semibold mb-2">
+                  Ключевые колонки{form.mode === 'replace' ? ' (необязательны)' : ''}
+                </div>
+                {comparing && <div className="form-text">Сравнение структур...</div>}
+                {form.mode !== 'replace' && (
+                  <div className="form-text">
+                    Ключ определяет соответствие строк: обычно первичный ключ источника.
+                  </div>
+                )}
+                <div className="d-flex flex-wrap gap-2">
+                  {(sourceColumns.length ? sourceColumns : []).map((column) => (
+                    <div key={column.name} className="form-check">
+                      <input
+                        className="form-check-input"
+                        type="checkbox"
+                        id={'key-' + column.name}
+                        checked={form.keyColumns.includes(column.name)}
+                        onChange={() => toggleKey(column.name)}
+                      />
+                      <label className="form-check-label" htmlFor={'key-' + column.name}>
+                        {column.name}
+                        {column.primary_key ? ' 🔑' : ''}
+                        <span className="text-muted small"> ({column.type})</span>
+                      </label>
+                    </div>
+                  ))}
+                  {!comparing && sourceColumns.length === 0 && (
+                    <div className="text-muted small">
+                      Выберите таблицы на предыдущих шагах - здесь появятся колонки источника.
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {step === 4 && (
+              <div className="vstack gap-2">
+                <div className="d-flex align-items-center gap-3">
+                  <div className="form-check mb-0">
+                    <input
+                      className="form-check-input"
+                      type="checkbox"
+                      id="auto-map"
+                      checked={form.autoMap}
+                      onChange={(e) => patch({ autoMap: e.target.checked })}
+                    />
+                    <label className="form-check-label" htmlFor="auto-map">
+                      Автоматическая карта по именам колонок
+                    </label>
+                  </div>
+                </div>
+                {comparing && <div className="form-text">Сравнение структур...</div>}
+                {report && <CompareReport report={report} />}
+                {!form.autoMap && report && (
+                  <div className="table-responsive">
+                    <table className="table table-sm align-middle mb-0">
+                      <thead>
+                        <tr>
+                          <th>Колонка источника</th>
+                          <th>Колонка приемника</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sourceColumns.map((column) => (
+                          <tr key={column.name}>
+                            <td>
+                              {column.name} <span className="text-muted small">({column.type})</span>
+                            </td>
+                            <td>
+                              <select
+                                className="form-select form-select-sm"
+                                value={form.columnMap[column.name] || ''}
+                                onChange={(e) => setMapping(column.name, e.target.value)}
+                              >
+                                <option value="">-- не переносить --</option>
+                                {targetColumns.map((targetColumn) => (
+                                  <option key={targetColumn.name} value={targetColumn.name}>
+                                    {targetColumn.name}
+                                  </option>
+                                ))}
+                                {form.autoAddColumns && (
+                                  <option value={column.name}>создать &quot;{column.name}&quot;</option>
+                                )}
+                              </select>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {step === 5 && (
+              <div className="vstack gap-3">
+                <div>
+                  <label className="form-label">Расписание</label>
+                  <select
+                    className="form-select form-select-sm"
+                    value={form.scheduleType}
+                    onChange={(e) => patch({ scheduleType: e.target.value })}
+                  >
+                    <option value="none">Без расписания - только ручной запуск</option>
+                    <option value="once">Однократно</option>
+                    <option value="cron">Cron-выражение</option>
+                    <option value="interval">Интервал</option>
+                  </select>
+                  <div className="form-text">
+                    Расписание создается как задание планировщика типа &quot;синхронизация&quot;,
+                    его можно изменить на странице &quot;Задания&quot;.
+                  </div>
+                </div>
+                {form.scheduleType === 'once' && (
+                  <div>
+                    <label className="form-label">Дата и время запуска</label>
+                    <input
+                      className="form-control form-control-sm"
+                      type="datetime-local"
+                      value={form.onceValue}
+                      onChange={(e) => patch({ onceValue: e.target.value })}
+                    />
+                  </div>
+                )}
+                {form.scheduleType === 'cron' && (
+                  <div>
+                    <label className="form-label">Cron-выражение (минута час день месяц день недели)</label>
+                    <input
+                      className="form-control form-control-sm font-monospace"
+                      value={form.cronValue}
+                      onChange={(e) => patch({ cronValue: e.target.value })}
+                      placeholder="0 3 * * *"
+                    />
+                  </div>
+                )}
+                {form.scheduleType === 'interval' && (
+                  <div>
+                    <label className="form-label">Интервал, секунд</label>
+                    <input
+                      className="form-control form-control-sm"
+                      type="number"
+                      min="1"
+                      value={form.intervalSeconds}
+                      onChange={(e) => patch({ intervalSeconds: e.target.value })}
+                    />
+                    <div className="form-text">3600 - раз в час, 86400 - раз в сутки.</div>
+                  </div>
+                )}
+                <div className="form-check">
+                  <input
+                    className="form-check-input"
+                    type="checkbox"
+                    id="task-enabled-wizard"
+                    checked={form.enabled}
+                    onChange={(e) => patch({ enabled: e.target.checked })}
+                  />
+                  <label className="form-check-label" htmlFor="task-enabled-wizard">
+                    Задача включена
+                  </label>
+                </div>
+              </div>
+            )}
+          </div>
+          <div className="modal-footer">
+            <button type="button" className="btn btn-sm btn-secondary" onClick={goBack} disabled={step === 0}>
+              Назад
+            </button>
+            {step < 5 ? (
+              <button type="button" className="btn btn-sm btn-primary" onClick={goNext}>
+                Далее
+              </button>
+            ) : (
+              <button type="button" className="btn btn-sm btn-primary" onClick={handleSubmit} disabled={busy}>
+                {busy ? 'Сохранение...' : form.id ? 'Сохранить' : 'Создать задачу'}
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Детальный просмотр прогона: статистика и журнал по строкам (P6.12, P6.10).
+function RunDetailsModal({ runId, onClose }) {
+  const [run, setRun] = useState(null);
+  const [details, setDetails] = useState({ items: [], total: 0 });
+  const [level, setLevel] = useState('');
+  const [action, setAction] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+
+  const loadRun = useCallback(async () => {
+    try {
+      setRun(await fetchSyncRun(runId));
+    } catch (err) {
+      setError(err.message || 'Не удалось загрузить прогон');
+    }
+  }, [runId]);
+
+  const loadDetails = useCallback(
+    async (offset = 0) => {
+      setLoading(true);
+      try {
+        const page = await fetchSyncRunDetails(runId, {
+          level: level || undefined,
+          action: action || undefined,
+          offset,
+        });
+        setDetails((prev) => ({
+          items: offset === 0 ? page.items : [...prev.items, ...page.items],
+          total: page.total,
+        }));
+      } catch (err) {
+        setError(err.message || 'Не удалось загрузить журнал прогона');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [runId, level, action]
+  );
+
+  useEffect(() => {
+    loadRun();
+    loadDetails(0);
+  }, [loadRun, loadDetails]);
+
+  if (error && !run) {
+    return (
+      <div className="modal d-block" style={{ backgroundColor: 'rgba(0,0,0,0.5)' }} tabIndex={-1}>
+        <div className="modal-dialog modal-lg">
+          <div className="modal-content">
+            <div className="modal-body">{error}</div>
+            <div className="modal-footer">
+              <button type="button" className="btn btn-sm btn-secondary" onClick={onClose}>
+                Закрыть
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const stats = (run && run.stats) || {};
+  const isDry = run && run.dry_run;
+  const statPairs = isDry
+    ? [
+        ['будет вставлено', stats.to_insert],
+        ['будет обновлено', stats.to_update],
+        ['будет удалено', stats.to_delete],
+        ['без изменений', stats.unchanged],
+        ['нет в источнике', stats.target_only],
+        ['ошибок', stats.failed],
+      ]
+    : [
+        ['вставлено', stats.inserted],
+        ['обновлено', stats.updated],
+        ['удалено', stats.deleted],
+        ['без изменений', stats.unchanged],
+        ['нет в источнике', stats.target_only],
+        ['ошибок', stats.failed],
+      ];
+
+  return (
+    <div className="modal d-block" style={{ backgroundColor: 'rgba(0,0,0,0.5)' }} tabIndex={-1}>
+      <div className="modal-dialog modal-xl modal-dialog-scrollable">
+        <div className="modal-content">
+          <div className="modal-header">
+            <h5 className="modal-title">
+              Прогон #{runId}
+              {run ? ` - ${run.task_name} (${MODE_LABELS[run.mode] || run.mode})` : ''}
+            </h5>
+            <button type="button" className="btn-close" onClick={onClose} />
+          </div>
+          <div className="modal-body d-flex flex-column gap-3">
+            {run && (
+              <>
+                <div className="d-flex flex-wrap gap-3 align-items-center">
+                  <span className={'badge ' + (RUN_STATUS_BADGES[run.status] || 'secondary')}>
+                    {RUN_STATUS_LABELS[run.status] || run.status}
+                  </span>
+                  <span className="small text-muted">
+                    начало: {formatDateTime(run.started_at)} · конец: {formatDateTime(run.finished_at)} ·{' '}
+                    {formatDuration(run.duration_ms)}
+                  </span>
+                  <button type="button" className="btn btn-sm btn-outline-secondary" onClick={loadRun}>
+                    Обновить
+                  </button>
+                </div>
+                {run.message && <div className="small">{run.message}</div>}
+                <div className="d-flex flex-wrap gap-3">
+                  {statPairs
+                    .filter(([, value]) => value != null)
+                    .map(([label, value]) => (
+                      <span key={label} className="badge text-bg-light border">
+                        {label}: <strong>{value}</strong>
+                      </span>
+                    ))}
+                  {stats.batch_size != null && (
+                    <span className="badge text-bg-light border">пакет: {stats.batch_size}</span>
+                  )}
+                  {Array.isArray(stats.added_columns) && stats.added_columns.length > 0 && (
+                    <span className="badge text-bg-light border">
+                      созданы колонки: {stats.added_columns.join(', ')}
+                    </span>
+                  )}
+                </div>
+                {Array.isArray(stats.would_add_columns) && stats.would_add_columns.length > 0 && (
+                  <div className="small">
+                    Будут созданы колонки:{' '}
+                    <span className="font-monospace">{stats.would_add_columns.join(', ')}</span>
+                  </div>
+                )}
+              </>
+            )}
+            <div className="d-flex align-items-center gap-2 flex-wrap">
+              <span className="fw-semibold small">Журнал по строкам (всего {details.total}):</span>
+              <select
+                className="form-select form-select-sm w-auto"
+                value={level}
+                onChange={(e) => setLevel(e.target.value)}
+              >
+                <option value="">все уровни</option>
+                <option value="info">info</option>
+                <option value="warning">warning</option>
+                <option value="error">error</option>
+              </select>
+              <select
+                className="form-select form-select-sm w-auto"
+                value={action}
+                onChange={(e) => setAction(e.target.value)}
+              >
+                <option value="">все действия</option>
+                {['insert', 'update', 'skip', 'error', 'would_insert', 'would_update', 'target_only'].map(
+                  (item) => (
+                    <option key={item} value={item}>
+                      {DETAIL_ACTION_LABELS[item] || item}
+                    </option>
+                  )
+                )}
+              </select>
+            </div>
+            <div className="table-responsive" style={{ maxHeight: 360 }}>
+              <table className="table table-sm table-hover align-middle mb-0">
+                <thead>
+                  <tr>
+                    <th>Время</th>
+                    <th>Уровень</th>
+                    <th>Действие</th>
+                    <th>Ключ строки</th>
+                    <th>Сообщение</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {details.items.map((item) => (
+                    <tr key={item.id}>
+                      <td className="text-nowrap small text-muted">{item.ts || '—'}</td>
+                      <td>
+                        <span className={'badge text-bg-' + (LEVEL_BADGES[item.level] || 'secondary')}>
+                          {item.level}
+                        </span>
+                      </td>
+                      <td className="small">{DETAIL_ACTION_LABELS[item.action] || item.action}</td>
+                      <td className="font-monospace small">{item.row_key || '—'}</td>
+                      <td className="small">{item.message || '—'}</td>
+                    </tr>
+                  ))}
+                  {details.items.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="text-muted">
+                        {loading ? 'Загрузка...' : 'Записей нет.'}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            {details.items.length < details.total && (
+              <div>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-secondary"
+                  disabled={loading}
+                  onClick={() => loadDetails(details.items.length)}
+                >
+                  Показать еще ({details.items.length} из {details.total})
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="modal-footer">
+            <button type="button" className="btn btn-sm btn-secondary" onClick={onClose}>
+              Закрыть
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function wizardFromTask(task) {
+  return {
+    id: task.id,
+    name: task.name,
+    source: {
+      connectionId: String(task.source.connection_id),
+      database: task.source.database || '',
+      table: task.source.table,
+    },
+    target: {
+      connectionId: String(task.target.connection_id),
+      database: task.target.database || '',
+      table: task.target.table,
+    },
+    mode: task.mode,
+    keyColumns: task.key_columns || [],
+    autoMap: Object.keys(task.column_map || {}).length === 0,
+    columnMap: task.column_map || {},
+    autoAddColumns: task.auto_add_columns,
+    batchSize: (task.options && task.options.batch_size) || 500,
+    changeDetection: (task.options && task.options.change_detection) || 'checksum',
+    modColumn: (task.options && task.options.mod_column) || '',
+    scheduleType: 'none',
+    onceValue: '',
+    cronValue: '0 3 * * *',
+    intervalSeconds: 3600,
+    enabled: task.enabled,
+  };
+}
+
+// Страница синхронизаций: список задач, мастер, журнал прогонов, прогресс (Этап 6).
+export default function Syncs() {
+  const [tasks, setTasks] = useState([]);
+  const [connections, setConnections] = useState([]);
+  const [runs, setRuns] = useState([]);
+  const [runsFilter, setRunsFilter] = useState('');
+  const [jobs, setJobs] = useState([]);
+  const [error, setError] = useState(null);
+  const [statusMsg, setStatusMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [wizard, setWizard] = useState(null);
+  const [runDetailsId, setRunDetailsId] = useState(null);
+  const [progress, setProgress] = useState(null);
+  const dryRunPoll = useRef(null);
+
+  const loadTasks = useCallback(async () => {
+    try {
+      setTasks(await fetchSyncTasks());
+    } catch (err) {
+      setError(err.message || 'Не удалось загрузить задачи синхронизации');
+    }
+  }, []);
+
+  const loadRuns = useCallback(async (taskId) => {
+    try {
+      setRuns(await fetchSyncRuns(taskId));
+    } catch (err) {
+      setError(err.message || 'Не удалось загрузить журнал прогонов');
+    }
+  }, []);
+
+  const loadJobs = useCallback(async () => {
+    try {
+      setJobs(await fetchJobs());
+    } catch (err) {
+      /* задания не критичны для страницы */
+    }
+  }, []);
+
+  useEffect(() => {
+    loadTasks();
+    loadRuns();
+    loadJobs();
+    fetchConnections()
+      .then(setConnections)
+      .catch(() => {});
+  }, [loadTasks, loadRuns, loadJobs]);
+
+  useEffect(
+    () => () => {
+      if (dryRunPoll.current) clearTimeout(dryRunPoll.current);
+    },
+    []
+  );
+
+  // Прогресс синхронизации приходит по WebSocket (P6.9).
+  useEffect(() => {
+    const unsubscribe = wsConnection.subscribeMessages((event) => {
+      if (!event || !String(event.type || '').startsWith('sync_')) return;
+      if (event.type === 'sync_progress') {
+        setProgress(event);
+        return;
+      }
+      if (event.type === 'sync_finished') {
+        setProgress(null);
+        if (event.status === 'error') {
+          setError(
+            'Синхронизация "' + (event.task_name || '') + '" завершилась ошибкой: ' +
+              (event.message || 'нет описания')
+          );
+          setStatusMsg(null);
+        } else {
+          setError(null);
+          setStatusMsg(
+            'Синхронизация "' + (event.task_name || '') + '" завершена: ' +
+              (event.message || 'готово')
+          );
+        }
+        loadTasks();
+        loadRuns(runsFilter || undefined);
+      }
+    });
+    return () => {
+      unsubscribe();
+    };
+  }, [loadTasks, loadRuns, runsFilter]);
+
+  function scheduleTextForTask(task) {
+    const linked = jobs.filter(
+      (job) => job.type === 'sync' && job.payload && job.payload.sync_task_id === task.id
+    );
+    if (linked.length === 0) return '—';
+    const job = linked[0];
+    if (job.schedule_type === 'once') return 'Однократно: ' + formatDateTime(job.schedule_value);
+    if (job.schedule_type === 'cron') return 'Cron: ' + job.schedule_value;
+    return 'Каждые ' + Math.round(Number(job.schedule_value) / 60) + ' мин.';
+  }
+
+  function openCreate() {
+    setError(null);
+    setStatusMsg(null);
+    setWizard({ ...EMPTY_WIZARD });
+  }
+
+  function openEdit(task) {
+    setError(null);
+    setStatusMsg(null);
+    setWizard(wizardFromTask(task));
+  }
+
+  async function handleDelete(task) {
+    if (!window.confirm('Удалить задачу "' + task.name + '"? Журнал прогонов будет удален.')) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      await deleteSyncTask(task.id);
+      setStatusMsg('Задача "' + task.name + '" удалена');
+      await Promise.all([loadTasks(), loadRuns(runsFilter || undefined)]);
+    } catch (err) {
+      setError(err.message || 'Не удалось удалить задачу');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleEnabled(task) {
+    setBusy(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      await setSyncTaskEnabled(task.id, !task.enabled);
+      setStatusMsg('Задача "' + task.name + '" ' + (task.enabled ? 'выключена' : 'включена'));
+      await loadTasks();
+    } catch (err) {
+      setError(err.message || 'Не удалось изменить состояние задачи');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRun(task) {
+    setBusy(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const started = await runSyncTask(task.id);
+      setStatusMsg('Синхронизация "' + task.name + '" запущена (прогон #' + started.run_id + ')');
+      await Promise.all([loadTasks(), loadRuns(runsFilter || undefined)]);
+    } catch (err) {
+      setError(err.message || 'Не удалось запустить синхронизацию');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function waitForDryRun(runId) {
+    const started = Date.now();
+    const poll = async () => {
+      try {
+        const run = await fetchSyncRun(runId);
+        if (run.status === 'running' && Date.now() - started < 120000) {
+          dryRunPoll.current = setTimeout(poll, 1000);
+          return;
+        }
+        setRunDetailsId(runId);
+        setStatusMsg('Пробный прогон завершен: ' + (run.message || 'отчет открыт'));
+      } catch (err) {
+        setError(err.message || 'Не удалось дождаться пробного прогона');
+      }
+    };
+    dryRunPoll.current = setTimeout(poll, 1000);
+  }
+
+  async function handleDryRun(task) {
+    setBusy(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const started = await dryRunSyncTask(task.id);
+      setStatusMsg('Пробный прогон "' + task.name + '" запущен (прогон #' + started.run_id + ')');
+      await loadRuns(runsFilter || undefined);
+      setBusy(false);
+      waitForDryRun(started.run_id);
+    } catch (err) {
+      setError(err.message || 'Не удалось запустить пробный прогон');
+      setBusy(false);
+    }
+  }
+
+  function handleRunsFilterChange(value) {
+    setRunsFilter(value);
+    loadRuns(value || undefined);
+  }
+
+  const progressPercent = useMemo(() => {
+    if (!progress || !progress.total) return null;
+    return Math.min(100, Math.round((progress.processed / progress.total) * 100));
+  }, [progress]);
+
+  return (
+    <div className="d-flex flex-column gap-3">
+      <div className="d-flex justify-content-between align-items-center">
+        <h1 className="h4 mb-0">Синхронизация данных</h1>
+        <button type="button" className="btn btn-sm btn-primary" onClick={openCreate}>
+          Создать синхронизацию
+        </button>
+      </div>
+
+      {error && <div className="alert alert-danger py-2 mb-0">{error}</div>}
+      {statusMsg && <div className="alert alert-success py-2 mb-0">{statusMsg}</div>}
+
+      {progress && (
+        <div className="card">
+          <div className="card-body py-2">
+            <div className="d-flex justify-content-between small">
+              <span>
+                {progress.task_name}: {progress.phase === 'reading_target' ? 'чтение приемника' : 'запись'}{' '}
+                - обработано {progress.processed}
+                {progress.total ? ' из ' + progress.total : ''} (вставлено {progress.inserted},
+                обновлено {progress.updated}, ошибок {progress.failed})
+              </span>
+              {progressPercent != null && <span>{progressPercent}%</span>}
+            </div>
+            <div className="progress mt-1" style={{ height: 6 }}>
+              <div
+                className="progress-bar"
+                style={{ width: (progressPercent || 5) + '%' }}
+                role="progressbar"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className="card">
+        <div className="card-header fw-semibold">Задачи синхронизации</div>
+        <div className="card-body p-0">
+          {tasks.length === 0 ? (
+            <div className="p-3 text-muted">
+              Задач пока нет. Создайте первую через мастер синхронизации.
+            </div>
+          ) : (
+            <div className="table-responsive">
+              <table className="table table-sm table-hover align-middle mb-0">
+                <thead>
+                  <tr>
+                    <th>Название</th>
+                    <th>Режим</th>
+                    <th>Источник</th>
+                    <th>Приемник</th>
+                    <th>Ключи</th>
+                    <th>Расписание</th>
+                    <th>Включена</th>
+                    <th className="text-end">Действия</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {tasks.map((task) => (
+                    <tr key={task.id}>
+                      <td className="fw-semibold">
+                        {task.name}
+                        {task.running && (
+                          <span className="badge text-bg-primary ms-1">выполняется</span>
+                        )}
+                      </td>
+                      <td>{MODE_LABELS[task.mode] || task.mode}</td>
+                      <td className="small">{endpointText(task, 'source')}</td>
+                      <td className="small">{endpointText(task, 'target')}</td>
+                      <td className="font-monospace small">
+                        {(task.key_columns || []).join(', ') || '—'}
+                      </td>
+                      <td className="text-nowrap small">{scheduleTextForTask(task)}</td>
+                      <td>
+                        <div className="form-check form-switch">
+                          <input
+                            className="form-check-input"
+                            type="checkbox"
+                            role="switch"
+                            checked={task.enabled}
+                            disabled={busy}
+                            onChange={() => handleToggleEnabled(task)}
+                            title={task.enabled ? 'Выключить задачу' : 'Включить задачу'}
+                          />
+                        </div>
+                      </td>
+                      <td className="text-end text-nowrap">
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-secondary me-1"
+                          disabled={busy}
+                          title="Пробный прогон без записи в приемник"
+                          onClick={() => handleDryRun(task)}
+                        >
+                          Пробный прогон
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-primary me-1"
+                          disabled={busy}
+                          title="Запустить синхронизацию"
+                          onClick={() => handleRun(task)}
+                        >
+                          Запустить
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-secondary me-1"
+                          onClick={() => openEdit(task)}
+                        >
+                          Изменить
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-danger"
+                          disabled={busy}
+                          onClick={() => handleDelete(task)}
+                        >
+                          Удалить
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-header d-flex justify-content-between align-items-center gap-2 fw-semibold">
+          <span>Журнал прогонов</span>
+          <div className="d-flex align-items-center gap-2">
+            <select
+              className="form-select form-select-sm w-auto"
+              value={runsFilter}
+              onChange={(e) => handleRunsFilterChange(e.target.value)}
+            >
+              <option value="">Все задачи</option>
+              {tasks.map((task) => (
+                <option key={task.id} value={task.id}>
+                  {task.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-secondary"
+              onClick={() => loadRuns(runsFilter || undefined)}
+            >
+              Обновить
+            </button>
+          </div>
+        </div>
+        <div className="card-body p-0">
+          {runs.length === 0 ? (
+            <div className="p-3 text-muted">Прогонов пока нет.</div>
+          ) : (
+            <div className="table-responsive">
+              <table className="table table-sm table-hover align-middle mb-0">
+                <thead>
+                  <tr>
+                    <th>Задача</th>
+                    <th>Режим</th>
+                    <th>Прогон</th>
+                    <th>Начало</th>
+                    <th>Статус</th>
+                    <th>Длительность</th>
+                    <th>Статистика</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {runs.map((run) => (
+                    <tr key={run.id}>
+                      <td className="fw-semibold">{run.task_name}</td>
+                      <td>{MODE_LABELS[run.mode] || run.mode}</td>
+                      <td className="small">{run.dry_run ? 'пробный' : 'рабочий'}</td>
+                      <td className="text-nowrap">{formatDateTime(run.started_at)}</td>
+                      <td>
+                        <span
+                          className={'badge text-bg-' + (RUN_STATUS_BADGES[run.status] || 'secondary')}
+                        >
+                          {RUN_STATUS_LABELS[run.status] || run.status}
+                        </span>
+                      </td>
+                      <td className="text-nowrap">{formatDuration(run.duration_ms)}</td>
+                      <td className="small text-nowrap">
+                        {run.dry_run
+                          ? `вставить ${run.stats.to_insert ?? '—'}, обновить ${run.stats.to_update ?? '—'}, удалить ${run.stats.to_delete ?? '—'}`
+                          : `вставлено ${run.stats.inserted ?? '—'}, обновлено ${run.stats.updated ?? '—'}, удалено ${run.stats.deleted ?? '—'}, ошибок ${run.stats.failed ?? 0}`}
+                      </td>
+                      <td className="text-end">
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-secondary"
+                          onClick={() => setRunDetailsId(run.id)}
+                        >
+                          Детали
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {wizard && (
+        <SyncWizard
+          initial={wizard}
+          connections={connections}
+          onClose={() => setWizard(null)}
+          onSaved={async () => {
+            setWizard(null);
+            setStatusMsg('Задача синхронизации сохранена');
+            await Promise.all([loadTasks(), loadRuns(runsFilter || undefined), loadJobs()]);
+          }}
+        />
+      )}
+      {runDetailsId && (
+        <RunDetailsModal runId={runDetailsId} onClose={() => setRunDetailsId(null)} />
+      )}
+    </div>
+  );
+}
