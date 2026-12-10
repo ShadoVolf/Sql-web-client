@@ -40,8 +40,19 @@ def placeholder(kind: str) -> str:
     return "%s" if kind == "mysql" else "?"
 
 
-def like_escape_clause() -> str:
-    """Единое экранирование спецсимволов LIKE."""
+def like_escape_clause(kind: str) -> str:
+    """Единое экранирование спецсимволов LIKE для конкретной СУБД.
+
+    Escape-символ везде - бэкслеш. Разница только в записи литерала:
+    в MySQL бэкслеш внутри строкового литерала сам экранирует следующий
+    символ, поэтому одинарный '\' рвал литерал и давал синтаксическую
+    ошибку SQL (1064) на всех LIKE-фильтрах «содержит»/«начинается с» и
+    полнотекстовом поиске. MySQL требует '\\', остальные СУБД (SQLite,
+    MSSQL, Db2, Access) - '\', потому что бэкслеш в литерале у них
+    не обрабатывается.
+    """
+    if kind == "mysql":
+        return "ESCAPE '\\\\'"
     return "ESCAPE '\\'"
 
 
@@ -123,12 +134,12 @@ def build_filter_clause(
         return f"{quoted_column} <= {ph}", [value]
     if op == "contains":
         pattern = f"%{escape_like(str(value))}%"
-        return f"{text_expr(kind, quoted_column)} LIKE {ph} {like_escape_clause()}", [
+        return f"{text_expr(kind, quoted_column)} LIKE {ph} {like_escape_clause(kind)}", [
             pattern.lower()
         ]
     if op == "starts":
         pattern = f"{escape_like(str(value))}%"
-        return f"{text_expr(kind, quoted_column)} LIKE {ph} {like_escape_clause()}", [
+        return f"{text_expr(kind, quoted_column)} LIKE {ph} {like_escape_clause(kind)}", [
             pattern.lower()
         ]
     raise ValueError(f"Неизвестный оператор фильтра: {op}")

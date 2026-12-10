@@ -7,8 +7,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import get_settings
+from app.db.adapters.base import ConnectionConfig
+from app.db.adapters.sqlite import SQLiteAdapter
 from app.main import create_app
+from app.models.tables import ColumnFilter
 from app.services.sql_dialect import build_select_sql, quote_ident
+from app.services.tables import read_table
 
 
 def _prepare(path: Path) -> None:
@@ -124,6 +128,39 @@ def test_unknown_table_and_column(client: TestClient) -> None:
     )
     assert bad_column.status_code == 400
     assert bad_column.json()["error"]["code"] == "invalid_column"
+
+
+def test_read_table_like_filters_survive_special_characters() -> None:
+    """Регрессия: %, _ и \\ в значениях фильтров не ломают SQL и не расширяют шаблон."""
+    adapter = SQLiteAdapter(ConnectionConfig(kind="sqlite", database=":memory:"))
+    adapter.connect()
+    conn = adapter._conn
+    conn.execute('CREATE TABLE items ("id" INTEGER PRIMARY KEY, "title" TEXT)')
+    conn.executemany(
+        "INSERT INTO items (title) VALUES (?)",
+        [("100% готово",), ("a_b",), ("back\\slash",), ("просто строка",)],
+    )
+
+    def titles(op: str, value: str) -> list[str]:
+        page = read_table(
+            adapter,
+            kind="sqlite",
+            table="items",
+            filters=[ColumnFilter(column="title", op=op, value=value)],
+        )
+        return [row["title"] for row in page.rows]
+
+    # % в значении не должен совпадать со всеми строками
+    assert titles("contains", "100%") == ["100% готово"]
+    # _ в значении не выступает одиночным wildcard
+    assert titles("contains", "a_b") == ["a_b"]
+    # бэкслеш в значении ищется буквально, запрос не падает
+    assert titles("contains", "back\\") == ["back\\slash"]
+    assert titles("starts", "back\\") == ["back\\slash"]
+
+    # полнотекстовый поиск с тем же шаблоном
+    page = read_table(adapter, kind="sqlite", table="items", search="back\\")
+    assert [row["title"] for row in page.rows] == ["back\\slash"]
 
 
 def test_dialect_select_shapes() -> None:

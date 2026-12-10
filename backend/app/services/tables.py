@@ -162,7 +162,7 @@ def _compile_where(
         for column in columns:
             ors.append(
                 f"{text_expr(kind, quote_ident(kind, column.name))} "
-                f"LIKE {placeholder(kind)} {like_escape_clause()}"
+                f"LIKE {placeholder(kind)} {like_escape_clause(kind)}"
             )
             search_params.append(pattern)
         if ors:

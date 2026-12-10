@@ -15,6 +15,7 @@ from app.services.sql_dialect import (
     build_limit,
     build_order_by,
     escape_like,
+    like_escape_clause,
     placeholder,
     qualify_table,
     quote_ident,
@@ -120,7 +121,9 @@ def test_filter_clause_comparison_binds_value_as_parameter(op: str, sql_op: str)
 
 def test_filter_clause_contains_lowercases_and_escapes_like() -> None:
     clause, params = build_filter_clause("mysql", "`title`", "contains", "РК%50")
-    assert clause == "LOWER(CAST(`title` AS CHAR)) LIKE %s ESCAPE '\\'"
+    # MySQL: в строковом литерале бэкслеш экранирует следующий символ,
+    # поэтому escape-символ записывается двумя бэкслешами (like_escape_clause).
+    assert clause == "LOWER(CAST(`title` AS CHAR)) LIKE %s ESCAPE '\\\\'"
     assert params == ["%рк\\%50%"]
 
 
@@ -128,6 +131,35 @@ def test_filter_clause_starts_anchors_prefix() -> None:
     clause, params = build_filter_clause("dbf", '"NAME"', "starts", "Резонатор")
     assert clause == "LOWER(CAST(\"NAME\" AS TEXT)) LIKE ? ESCAPE '\\'"
     assert params == ["резонатор%"]
+
+
+def test_like_escape_clause_mysql_doubles_backslash_others_single() -> None:
+    # Регрессия: одинарный '\' в MySQL экранировал кавычку, строковый литерал
+    # не закрывался и СУБД возвращала синтаксическую ошибку 1064 на всех
+    # LIKE-фильтрах «содержит»/«начинается с» и полнотекстовом поиске.
+    assert like_escape_clause("mysql") == "ESCAPE '\\\\'"
+    for kind in ("sqlite", "mssql", "db2", "mdb", "dbf"):
+        assert like_escape_clause(kind) == "ESCAPE '\\'"
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected_tail"),
+    [
+        ("sqlite", "LIKE ? ESCAPE '\\'"),
+        ("dbf", "LIKE ? ESCAPE '\\'"),
+        ("mssql", "LIKE ? ESCAPE '\\'"),
+        ("db2", "LIKE ? ESCAPE '\\'"),
+        ("mysql", "LIKE %s ESCAPE '\\\\'"),
+    ],
+)
+def test_filter_clause_like_escape_literal_is_closed(kind: str, expected_tail: str) -> None:
+    """Литерал ESCAPE обязан быть корректно закрыт для своего диалекта.
+
+    Для MySQL это два бэкслеша (бэкслеш экранирует сам себя), для остальных -
+    один; иначе строковый литерал не закрывается и СУБД отдает ошибку SQL.
+    """
+    clause, _ = build_filter_clause(kind, quote_ident(kind, "name"), "contains", "ив")
+    assert clause.endswith(expected_tail)
 
 
 def test_filter_clause_unknown_operator_raises() -> None:
