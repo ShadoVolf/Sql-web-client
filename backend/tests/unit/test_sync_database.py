@@ -207,7 +207,7 @@ def test_apply_blocked_for_read_only_target(env: dict) -> None:
     ro = create_connection(
         "ro",
         "sqlite",
-        {"file_path": env["dst_db"]},
+        {"file_path": str(env["dst_db"])},
         read_only=True,
         db_path=env["db"],
     )
