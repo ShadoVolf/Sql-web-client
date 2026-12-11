@@ -110,6 +110,99 @@ def test_mdt_insert_update_delete(tmp_path: Path) -> None:
         adapter.close()
 
 
+# ---------- Этап 15: доступ к таблице MDT из грида и псевдо-база "dbf" ----------
+
+
+def test_mdt_read_table_with_pseudo_database(tmp_path: Path) -> None:
+    """Регрессия Этапа 15: «Ошибка чтения DBF: no such table: dbf.010211-1a4».
+
+    Дерево источников показывает единственную базу "dbf" (list_databases),
+    и грид читает таблицу с database="dbf": квалификатор не должен попадать
+    в SQL зеркала (010211-1a4.MDT, 2209253).
+    """
+    from app.services.tables import read_table
+
+    _make_mdt(tmp_path / "010211-1a4.MDT")
+    adapter = DbfAdapter(
+        ConnectionConfig(
+            kind="dbf",
+            file_path=str(tmp_path / "010211-1a4.MDT"),
+            params={"folder_path": str(tmp_path / "010211-1a4.MDT"), "encoding": "cp866"},
+        )
+    )
+    adapter.connect()
+    try:
+        assert adapter.list_databases() == ["dbf"]
+        page = read_table(
+            adapter,
+            kind="dbf",
+            table="010211-1a4",
+            database="dbf",
+            page=1,
+            page_size=50,
+        )
+        assert page.total == 2
+        assert {row["NAME"] for row in page.rows} == {"Иванов", "Петров"}
+
+        # вторая страница пуста, общее количество не «двигается»
+        page2 = read_table(
+            adapter,
+            kind="dbf",
+            table="010211-1a4",
+            database="dbf",
+            page=2,
+            page_size=50,
+        )
+        assert page2.rows == []
+        assert page2.total == 2
+    finally:
+        adapter.close()
+
+
+def test_mdt_select_accepts_dbf_pseudo_schema(tmp_path: Path) -> None:
+    """SQL оператора может ссылаться на таблицы через псевдо-базу "dbf"."""
+    _make_mdt(tmp_path / "010211-1a4.MDT")
+    adapter = DbfAdapter(
+        ConnectionConfig(
+            kind="dbf",
+            file_path=str(tmp_path / "010211-1a4.MDT"),
+            params={"folder_path": str(tmp_path / "010211-1a4.MDT"), "encoding": "cp866"},
+        )
+    )
+    adapter.connect()
+    try:
+        for sql in (
+            'SELECT COUNT(*) FROM "010211-1a4"',
+            'SELECT COUNT(*) FROM "dbf"."010211-1a4"',
+            'SELECT COUNT(*) FROM dbf."010211-1a4"',
+            'SELECT COUNT(*) FROM DBF."010211-1a4"',
+            'SELECT COUNT(*) FROM dbf."010211-1a4" WHERE dbf.NAME LIKE ?',
+        ):
+            res = adapter.select(sql, ["%"]) if "?" in sql else adapter.select(sql)
+            assert res.rows == [[2]], sql
+    finally:
+        adapter.close()
+
+
+def test_strip_dbf_pseudo_schema_rules() -> None:
+    """Перезапись dbf.<имя> не трогает литералы и чужие идентификаторы."""
+    from app.db.adapters.dbf_adapter import strip_dbf_pseudo_schema
+
+    assert strip_dbf_pseudo_schema('SELECT * FROM dbf."010211-1a4"') == 'SELECT * FROM "010211-1a4"'
+    assert (
+        strip_dbf_pseudo_schema('SELECT * FROM "dbf"."010211-1a4"') == 'SELECT * FROM "010211-1a4"'
+    )
+    assert strip_dbf_pseudo_schema("SELECT * FROM dbf.measure") == 'SELECT * FROM "measure"'
+    # расширение .mdt/.dbf - файловая запись, как в _resolve_dbf_file
+    assert strip_dbf_pseudo_schema("SELECT * FROM dbf.measure.mdt") == 'SELECT * FROM "measure"'
+    # строковые литералы и чужие идентификаторы не меняются
+    literal = "SELECT 'текст dbf.x внутри' FROM \"t\""
+    assert strip_dbf_pseudo_schema(literal) == literal
+    assert strip_dbf_pseudo_schema("SELECT * FROM mydbf.col") == "SELECT * FROM mydbf.col"
+    assert strip_dbf_pseudo_schema("SELECT dbf.measure - 1") == 'SELECT "measure" - 1'
+    assert strip_dbf_pseudo_schema("SELECT 1") == "SELECT 1"
+
+
 # ---------- API файлов: обозреватель и загрузка ----------
 
 
@@ -244,3 +337,152 @@ def test_save_dbf_upload_empty_stream() -> None:
 
     with pytest.raises(AppError):
         save_dbf_upload(filename="empty.mdt", stream=BytesIO(b""), content_length=0)
+
+
+# ---------- Этап 15: автоимя подключения по файлу и числовой индекс ----------
+
+
+@pytest.fixture()
+def isolated_client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """Клиент API со служебной БД в tmp_path (не в data/ репозитория)."""
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "service.db"))
+    monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "uploads"))
+    monkeypatch.setenv("MDB_MAX_UPLOAD_MB", "10")
+    monkeypatch.setenv("MONITOR_ENABLED", "false")
+    get_settings.cache_clear()
+    app = create_app()
+    with TestClient(app) as tc:
+        yield tc, tmp_path
+
+
+def _upload_mdt(tc, path: Path, name: str | None, encoding: str = "cp866"):
+    with path.open("rb") as fh:
+        data = {"encoding": encoding, "read_only": "True"}
+        if name is not None:
+            data["name"] = name
+        resp = tc.post(
+            "/api/files/dbf/upload",
+            files={"file": (path.name, fh, "application/octet-stream")},
+            data=data,
+        )
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def test_mdt_upload_name_numeric_index(isolated_client, tmp_path: Path) -> None:
+    """Повторная загрузка с тем же именем получает числовой индекс, не uuid."""
+    tc, base = isolated_client
+    upload_file = base / "010211-1a4.MDT"
+    _make_mdt(upload_file)
+
+    first = _upload_mdt(tc, upload_file, "Измерения")
+    assert first["connection_name"] == "Измерения"
+
+    second = _upload_mdt(tc, upload_file, "Измерения")
+    assert second["connection_name"] == "Измерения (2)"
+
+    third = _upload_mdt(tc, upload_file, "Измерения")
+    assert third["connection_name"] == "Измерения (3)"
+
+    # без имени - по имени файла
+    fourth = _upload_mdt(tc, upload_file, None)
+    assert fourth["connection_name"] == "010211-1a4"
+
+
+def test_mdt_connection_auto_name_and_index(isolated_client, tmp_path: Path) -> None:
+    """POST /api/connections: пустое имя для dbf берется из файла, дубликат - индекс."""
+    tc, base = isolated_client
+    mdt = base / "010211-1a4.MDT"
+    _make_mdt(mdt)
+
+    def create(name: str):
+        resp = tc.post(
+            "/api/connections",
+            json={
+                "name": name,
+                "kind": "dbf",
+                "params": {"folder_path": str(mdt), "encoding": "cp866"},
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        return resp.json()
+
+    # пустое имя - автоматически по имени файла (поле оператора исправимо)
+    assert create("")["name"] == "010211-1a4"
+    # повтор с пустым именом - числовой индекс
+    assert create("")["name"] == "010211-1a4 (2)"
+    # явное имя сохраняется, дубликат - следующий свободный индекс
+    assert create("Измерения")["name"] == "Измерения"
+    assert create("Измерения")["name"] == "Измерения (2)"
+
+    names = [c["name"] for c in tc.get("/api/connections").json()]
+    assert names == [
+        "010211-1a4",
+        "010211-1a4 (2)",
+        "Измерения",
+        "Измерения (2)",
+    ]
+
+
+def test_connection_name_case_insensitive_index(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """unique_connection_name не различает регистр при поиске дубликата."""
+    from app.core.security import generate_fernet_key
+    from app.db.init_db import init_db
+    from app.services.connections import create_connection, unique_connection_name
+
+    db_path = tmp_path / "service.db"
+    monkeypatch.setenv("DATABASE_PATH", str(db_path))
+    monkeypatch.setenv("FERNET_KEY", generate_fernet_key())
+    get_settings.cache_clear()
+    init_db()
+    try:
+        create_connection(
+            name="Measure",
+            kind="dbf",
+            params={"folder_path": str(tmp_path / "measure.mdt")},
+            db_path=db_path,
+        )
+        # другой регистр считается дубликатом - индекс, а не ошибка UNIQUE
+        assert unique_connection_name("measure", db_path=db_path) == "measure (2)"
+        assert unique_connection_name("новое", db_path=db_path) == "новое"
+        created = create_connection(
+            name="MEASURE",
+            kind="dbf",
+            params={"folder_path": str(tmp_path / "measure2.mdt")},
+            db_path=db_path,
+        )
+        assert created.name == "MEASURE (2)"
+    finally:
+        get_settings.cache_clear()
+
+
+def test_connection_name_empty_for_other_kind_still_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Пустое имя подключения недопустимо для всех видов, кроме dbf."""
+    from app.core.security import generate_fernet_key
+    from app.db.init_db import init_db
+    from app.services.connections import create_connection
+
+    db_path = tmp_path / "service.db"
+    monkeypatch.setenv("DATABASE_PATH", str(db_path))
+    monkeypatch.setenv("FERNET_KEY", generate_fernet_key())
+    get_settings.cache_clear()
+    init_db()
+    try:
+        with pytest.raises(AppError) as exc_info:
+            create_connection(
+                name="  ",
+                kind="sqlite",
+                params={"file_path": str(tmp_path / "x.db")},
+                db_path=db_path,
+            )
+        assert exc_info.value.code == "invalid_connection_name"
+    finally:
+        get_settings.cache_clear()

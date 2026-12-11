@@ -16,10 +16,28 @@ from app.core.auth import ROLE_RANK
 from app.core.errors import AppError
 from app.core.security import decrypt_secret, encrypt_secret
 from app.db.adapters.base import ConnectionConfig
-from app.db.adapters.dbf_adapter import normalize_dbf_encoding
+from app.db.adapters.dbf_adapter import DBF_FILE_EXTENSIONS, normalize_dbf_encoding
 from app.db.service_db import service_db_session
 
 ALLOWED_KINDS = ("mysql", "mssql", "sqlite", "db2", "mdb", "dbf")
+
+
+def unique_connection_name(base: str, *, db_path: Path | None = None) -> str:
+    """Возвращает свободное имя подключения: base, base (2), base (3), ...
+
+    При совпадении с существующим именем (сравнение без учета регистра)
+    добавляется числовой индекс в первом свободном номере, как в проводнике.
+    Используется для файловых подключений (.dbf/.mdt/.mdb), имя которых
+    генерируется по имени файла (Этап 15).
+    """
+    clean = base.strip() or "Подключение"
+    existing = {c.name.strip().casefold() for c in list_connections(db_path=db_path)}
+    if clean.casefold() not in existing:
+        return clean
+    index = 2
+    while f"{clean} ({index})".casefold() in existing:
+        index += 1
+    return f"{clean} ({index})"
 
 
 @dataclass(slots=True)
@@ -138,6 +156,21 @@ def build_connection_config(
     )
 
 
+def _dbf_auto_name_from_path(params: dict[str, Any]) -> str:
+    """Имя подключения dbf по пути: файл - stem, папка - последний сегмент.
+
+    Для файла 010211-1a4.MDT имя станет "010211-1a4", для папки
+    /data/measure - "measure" (Этап 15).
+    """
+    raw = str(params.get("folder_path") or params.get("file_path") or "").strip().rstrip("/\\")
+    if not raw:
+        return ""
+    candidate = Path(raw).name
+    if candidate.lower().endswith(DBF_FILE_EXTENSIONS) and "." in candidate:
+        candidate = candidate[: candidate.rfind(".")]
+    return candidate
+
+
 def create_connection(
     name: str,
     kind: str,
@@ -150,12 +183,18 @@ def create_connection(
     normalized_kind = _validate_kind(kind)
     normalized_min_role = _validate_min_role(min_role)
     clean_name = name.strip()
+    if normalized_kind == "dbf" and not clean_name:
+        # Имя dbf-подключения генерируется по имени файла/папки (Этап 15)
+        clean_name = _dbf_auto_name_from_path(dict(params or {}))
     if not clean_name:
         raise AppError(
             code="invalid_connection_name",
             message="Имя подключения не может быть пустым",
             http_status=400,
         )
+    if normalized_kind == "dbf":
+        # Дубликат имени dbf-подключения не ошибка: добавляем числовой индекс
+        clean_name = unique_connection_name(clean_name, db_path=db_path)
     normalized_params = dict(params or {})
     if normalized_kind == "dbf":
         # DBF: файл .dbf или папка с файлами (P11.2)
@@ -202,28 +241,44 @@ def create_connection(
             )
     encrypted = encrypt_secret(password) if password else None
     params_json = json.dumps(normalized_params, ensure_ascii=False)
-    try:
-        with service_db_session(db_path) as conn:
-            cur = conn.execute(
-                "INSERT INTO connections (name, kind, params, encrypted_password, read_only, min_role) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    clean_name,
-                    normalized_kind,
-                    params_json,
-                    encrypted,
-                    int(read_only),
-                    normalized_min_role,
-                ),
+    insert_sql = (
+        "INSERT INTO connections (name, kind, params, encrypted_password, read_only, min_role) "
+        "VALUES (?, ?, ?, ?, ?, ?)"
+    )
+    insert_values = (
+        clean_name,
+        normalized_kind,
+        params_json,
+        encrypted,
+        int(read_only),
+        normalized_min_role,
+    )
+    row: sqlite3.Row | None = None
+    # До 5 попыток: для dbf при гонке с параллельным созданием пересчитываем
+    # числовой индекс и повторяем вставку; остальным видам - прежняя ошибка 409.
+    for attempt in range(5):
+        try:
+            with service_db_session(db_path) as conn:
+                cur = conn.execute(insert_sql, insert_values)
+                conn_id = cur.lastrowid
+                row = conn.execute("SELECT * FROM connections WHERE id = ?", (conn_id,)).fetchone()
+            break
+        except sqlite3.IntegrityError as exc:
+            if normalized_kind != "dbf" or attempt == 4:
+                raise AppError(
+                    code="duplicate_connection",
+                    message=f"Подключение с именем '{clean_name}' уже существует",
+                    http_status=409,
+                ) from exc
+            clean_name = unique_connection_name(clean_name, db_path=db_path)
+            insert_values = (
+                clean_name,
+                normalized_kind,
+                params_json,
+                encrypted,
+                int(read_only),
+                normalized_min_role,
             )
-            conn_id = cur.lastrowid
-            row = conn.execute("SELECT * FROM connections WHERE id = ?", (conn_id,)).fetchone()
-    except sqlite3.IntegrityError as exc:
-        raise AppError(
-            code="duplicate_connection",
-            message=f"Подключение с именем '{clean_name}' уже существует",
-            http_status=409,
-        ) from exc
     assert row is not None
     return _row_to_stored(row)
 

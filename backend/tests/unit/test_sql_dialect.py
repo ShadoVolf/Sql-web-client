@@ -82,6 +82,15 @@ def test_qualify_table_db2_with_schema() -> None:
     assert qualify_table("db2", "parts") == '"parts"'
 
 
+def test_qualify_table_dbf_ignores_pseudo_database() -> None:
+    # Этап 15: "dbf" из list_databases - псевдобаза дерева, в SQL зеркала
+    # ее быть не должно, иначе «no such table: dbf.<имя>» (010211-1a4.MDT)
+    assert qualify_table("dbf", "parts") == '"parts"'
+    assert qualify_table("dbf", "010211-1a4", database="dbf") == '"010211-1a4"'
+    assert qualify_table("dbf", "010211-1a4", database="dbf", schema="dbf") == '"010211-1a4"'
+    assert qualify_table("dbf", 'ta"ble', database="dbf") == '"ta""ble"'
+
+
 # ---------- приведение к тексту ----------
 
 

@@ -3,6 +3,10 @@
 Аналогично .mdb (P4.4): файл сохраняется в каталог загрузок и регистрируется
 как подключение dbf в режиме одного файла (P11.2). Расширение .mdt (аналог
 dBase IV) поддерживается наравне с .dbf.
+
+Имя подключения по умолчанию - имя файла без расширения; при дубликате
+добавляется числовой индекс: file, file (2), file (3) - как в проводнике
+(Этап 15).
 """
 
 from __future__ import annotations
@@ -17,16 +21,9 @@ from typing import Any, BinaryIO
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.db.adapters.dbf_adapter import ALLOWED_DBF_ENCODINGS, DBF_FILE_EXTENSIONS
-from app.services.connections import create_connection, list_connections
+from app.services.connections import create_connection, unique_connection_name
 
 _CHUNK_SIZE = 1024 * 1024  # 1 MiB
-
-
-def _unique_connection_name(base: str) -> str:
-    existing = {c.name for c in list_connections()}
-    if base not in existing:
-        return base
-    return f"{base} #{uuid.uuid4().hex[:6]}"
 
 
 def save_dbf_upload(
@@ -119,7 +116,7 @@ def save_dbf_upload(
             http_status=400,
         )
 
-    conn_label = _unique_connection_name((connection_name or "").strip() or Path(orig_name).stem)
+    conn_label = unique_connection_name((connection_name or "").strip() or Path(orig_name).stem)
     stored = create_connection(
         name=conn_label,
         kind="dbf",

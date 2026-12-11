@@ -18,6 +18,14 @@ import {
 } from '../api/files.js';
 
 // Страница подключения и обслуживания файловых источников (.dbf, .mdt и .mdb) (Этап 4).
+
+// Имя файла без расширения - кандидат для имени MDT/DBF-подключения;
+// работает и для серверного пути, и для выбранного локального файла
+function mdtNameFromFile(pathOrName) {
+  const base = String(pathOrName || '').replace(/\\/g, '/').split('/').pop() || '';
+  return base.replace(/\.(mdt|dbf)$/i, '');
+}
+
 export default function Files() {
   const [connections, setConnections] = useState([]);
   const [dbfName, setDbfName] = useState('');
@@ -37,8 +45,14 @@ export default function Files() {
   // Обозреватель файловой системы сервера (папка DBF или файл MDT)
   const [browserOpen, setBrowserOpen] = useState(false);
   const [browserMode, setBrowserMode] = useState('folders'); // folders | dbf_files
-  // Карточка MDT (аналог dBase IV): файл на сервере или загрузка с клиента
+  // Карточка MDT (аналог dBase IV): файл на сервере или загрузка с клиента.
+  // Имя подключения генерируется по имени файла автоматически и остается
+  // редактируемым для оператора; при дубликате сервер добавит числовой
+  // индекс: 010211-1a4, 010211-1a4 (2), ... (Этап 15)
   const [mdtName, setMdtName] = useState('');
+  // false - имя не правилось вручную, автообновляется при смене файла;
+  // очистка поля возвращает автоимя
+  const [mdtNameDirty, setMdtNameDirty] = useState(false);
   const [mdtPath, setMdtPath] = useState('');
   const [mdtEncoding, setMdtEncoding] = useState('cp866');
   const [mdtReadOnly, setMdtReadOnly] = useState(true);
@@ -125,6 +139,20 @@ export default function Files() {
     setBrowserOpen(true);
   }
 
+  // Ввод пути к файлу на сервере: пока имя не правили - подставляем имя файла
+  function handleMdtPathChange(e) {
+    const { value } = e.target;
+    setMdtPath(value);
+    if (!mdtNameDirty) setMdtName(mdtNameFromFile(value));
+  }
+
+  function handleMdtNameChange(e) {
+    const { value } = e.target;
+    setMdtName(value);
+    // имя считается авторучным, пока не пусто; очистка возвращает автоимя
+    setMdtNameDirty(value.trim() !== '');
+  }
+
   function handleBrowserSelect(path) {
     setBrowserOpen(false);
     if (!path) return;
@@ -132,15 +160,15 @@ export default function Files() {
       setDbfFolder(path);
     } else {
       setMdtPath(path);
-      if (!mdtName.trim()) {
-        setMdtName(path.replace(/\\/g, '/').split('/').pop().replace(/\.(mdt|dbf)$/i, ''));
-      }
+      if (!mdtNameDirty) setMdtName(mdtNameFromFile(path));
     }
   }
 
-  // Создание подключения к файлу MDT (аналог dBase IV), лежащему на сервере
+  // Создание подключения к файлу MDT (аналог dBase IV), лежащему на сервере.
+  // Имя можно оставить пустым - сервер сгенерирует его по имени файла
+  // и добавит числовой индекс при дубликате.
   async function handleCreateMdt() {
-    if (!mdtName.trim() || !mdtPath.trim()) return;
+    if (!mdtPath.trim()) return;
     setBusy(true);
     setError(null);
     setStatusMsg(null);
@@ -151,8 +179,14 @@ export default function Files() {
         encoding: mdtEncoding,
         readOnly: mdtReadOnly,
       });
-      setStatusMsg(`Подключение MDT "${created.name}" создано (id=${created.id})`);
+      setStatusMsg(
+        `Подключение MDT "${created.name}" создано (id=${created.id})` +
+          (created.name !== mdtName.trim() && mdtName.trim()
+            ? ' - имя занято, добавлен числовой индекс'
+            : '')
+      );
       setMdtName('');
+      setMdtNameDirty(false);
       setMdtPath('');
       await loadFileConnections();
     } catch (err) {
@@ -182,7 +216,14 @@ export default function Files() {
     }
   }
 
-  // Загрузка .mdt/.dbf файла с клиента на сервер
+  // Загрузка .mdt/.dbf файла с клиента на сервер: имя из выбранного файла,
+  // при дубликате сервер добавит числовой индекс
+  function handleMdtUploadFileChange(e) {
+    const picked = e.target.files?.[0] || null;
+    setMdtUploadFile(picked);
+    if (!mdtNameDirty && picked) setMdtName(mdtNameFromFile(picked.name));
+  }
+
   async function handleUploadMdt(e) {
     e.preventDefault();
     if (!mdtUploadFile) return;
@@ -199,6 +240,7 @@ export default function Files() {
         `Файл ${res.filename} (${Math.round(res.size_bytes / 1024)} КБ) загружен как "${res.connection_name}"`
       );
       setMdtName('');
+      setMdtNameDirty(false);
       setMdtUploadFile(null);
       await loadFileConnections();
     } catch (err) {
@@ -334,13 +376,15 @@ export default function Files() {
         <div className="card-body">
           <div className="row g-3 align-items-end">
             <div className="col-md-3">
-              <label className="form-label form-label-sm">Имя подключения</label>
+              <label className="form-label form-label-sm">
+                Имя подключения (автоматически по имени файла, можно изменить)
+              </label>
               <input
                 type="text"
                 className="form-control form-control-sm"
-                placeholder="Например: Измерения 010211"
+                placeholder="По имени файла; при дубликате - числовой индекс"
                 value={mdtName}
-                onChange={(e) => setMdtName(e.target.value)}
+                onChange={handleMdtNameChange}
               />
             </div>
             <div className="col-md-5">
@@ -351,7 +395,7 @@ export default function Files() {
                   className="form-control font-monospace"
                   placeholder="/data/meas/010211-1a4.MDT"
                   value={mdtPath}
-                  onChange={(e) => setMdtPath(e.target.value)}
+                  onChange={handleMdtPathChange}
                 />
                 <button
                   type="button"
@@ -398,7 +442,7 @@ export default function Files() {
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
-                disabled={busy || !mdtName.trim() || !mdtPath.trim()}
+                disabled={busy || !mdtPath.trim()}
                 onClick={handleCreateMdt}
               >
                 Открыть
@@ -416,7 +460,7 @@ export default function Files() {
                 type="file"
                 accept=".mdt,.dbf"
                 className="form-control form-control-sm"
-                onChange={(e) => setMdtUploadFile(e.target.files?.[0] || null)}
+                onChange={handleMdtUploadFileChange}
               />
             </div>
             <div className="col-md-3 d-flex align-items-end">
@@ -430,7 +474,11 @@ export default function Files() {
             </div>
             <div className="col-12 small text-muted">
               MDT открывается как обычная DBF-таблица: имя файла (без расширения) становится именем
-              таблицы. Дальше файл доступен в SQL-запросах, таблицах и синхронизациях наравне с .dbf.
+              таблицы. Имя подключения подставляется по имени файла автоматически (поле можно
+              исправить вручную); если такое имя уже занято, сервер добавит числовой индекс —
+              010211-1a4 (2), 010211-1a4 (3) и т.д. Дальше файл доступен в SQL-запросах, таблицах
+              и синхронизациях наравне с .dbf: в запросах можно писать и просто "имя таблицы",
+              и с префиксом псевдобазы dbf."имя таблицы".
             </div>
           </form>
         </div>

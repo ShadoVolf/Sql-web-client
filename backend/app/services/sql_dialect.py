@@ -68,7 +68,12 @@ def qualify_table(
     database: str | None = None,
     schema: str | None = None,
 ) -> str:
-    """Возвращает квалифицированное и экранированное имя таблицы."""
+    """Возвращает квалифицированное и экранированное имя таблицы.
+
+    Для dbf псевдобаза "dbf" (list_databases) и схема не участвуют в имени:
+    таблицы лежат в единственной SQLite-зеркале без схем, и префикс "dbf".
+    приводил к ошибке «no such table: dbf.<имя>» (дефект Этапа 15).
+    """
     quoted_table = quote_ident(kind, table)
     if kind == "mysql":
         if database:
@@ -83,6 +88,10 @@ def qualify_table(
     if kind == "sqlite":
         schema_name = schema or database or "main"
         return f"{quote_ident(kind, schema_name)}.{quoted_table}"
+    if kind == "dbf":
+        # Зеркало SQLite DBF-адаптера не содержит схем: псевдобаза "dbf"
+        # нужна только дереву источников, в SQL ее быть не должно.
+        return quoted_table
     if schema or database:
         return f"{quote_ident(kind, schema or database or '')}.{quoted_table}"
     return quoted_table

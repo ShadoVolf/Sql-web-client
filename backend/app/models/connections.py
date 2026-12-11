@@ -8,7 +8,10 @@ from pydantic import BaseModel, Field
 
 
 class ConnectionCreate(BaseModel):
-    name: str = Field(..., min_length=1, max_length=120)
+    # Пустое имя допустимо только для dbf: генерируется по имени файла
+    # с числовым индексом при дубликате (Этап 15); остальным видам сервис
+    # отвечает invalid_connection_name.
+    name: str = Field(default="", max_length=120)
     kind: str = Field(..., min_length=1, max_length=20)
     params: dict[str, Any] = Field(default_factory=dict)
     password: str = ""
