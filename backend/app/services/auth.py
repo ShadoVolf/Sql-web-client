@@ -322,6 +322,23 @@ def count_login_log(
     return int(row["cnt"])
 
 
+def clear_login_log(
+    *,
+    before: str | None = None,
+    db_path: Path | None = None,
+) -> int:
+    """Очищает журнал входов; before='YYYY-MM-DD' - только записи старше даты (Этап 12)."""
+    clauses: list[str] = []
+    params: list[Any] = []
+    if before:
+        clauses.append("ts < ?")
+        params.append(f"{before} 00:00:00")
+    where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    with service_db_session(db_path) as conn:
+        cur = conn.execute(f"DELETE FROM login_log {where_sql}", params)
+        return int(cur.rowcount)
+
+
 def role_rank(role: str) -> int:
     """Старшинство роли для сравнения (P8.2); неизвестная роль - ниже viewer."""
     return ROLE_RANK.get(role, -1)

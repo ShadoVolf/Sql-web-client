@@ -1,5 +1,6 @@
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import Layout from './components/Layout.jsx';
+import CrossSync from './pages/CrossSync.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import Files from './pages/Files.jsx';
 import Jobs from './pages/Jobs.jsx';
@@ -7,6 +8,7 @@ import Login from './pages/Login.jsx';
 import Logs from './pages/Logs.jsx';
 import Placeholder from './pages/Placeholder.jsx';
 import Queries from './pages/Queries.jsx';
+import Resources from './pages/Resources.jsx';
 import Settings from './pages/Settings.jsx';
 import SyncLogs from './pages/SyncLogs.jsx';
 import Syncs from './pages/Syncs.jsx';
@@ -48,7 +50,9 @@ export default function App() {
             <Route path="/jobs" element={<Jobs />} />
             <Route path="/sync" element={<Syncs />} />
             <Route path="/sync-logs" element={<SyncLogs />} />
+            <Route path="/cross-sync" element={<CrossSync />} />
             <Route path="/logs" element={<Logs />} />
+            <Route path="/resources" element={<Resources />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="*" element={<Placeholder title="Страница не найдена" />} />
           </Route>

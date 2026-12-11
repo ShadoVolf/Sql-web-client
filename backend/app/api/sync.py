@@ -17,7 +17,10 @@ from app.models.sync import (
     SyncDetailResponse,
     SyncDetailsPage,
     SyncRunResponse,
+    SyncRunningRunResponse,
+    SyncRunStartRequest,
     SyncRunStartResponse,
+    SyncRunStopResponse,
     SyncTaskBatchCreate,
     SyncTaskCreate,
     SyncTaskResponse,
@@ -26,11 +29,14 @@ from app.models.sync import (
 from app.services.audit import log_error, log_operation, resolve_request_user
 from app.services.pool import ConnectionPoolManager
 from app.services.sync_batch import create_sync_tasks_batch
+from app.services.sync_control import SYNC_RUN_REGISTRY
 from app.services.sync_database import apply_database_sync, plan_database_sync
 from app.services.sync_engine import compare_sync_task, run_sync
 from app.services.sync_live_log import DEFAULT_ENTRY_LIMIT, LIVE_LOG_STORE
 from app.services.sync_runs import (
+    clear_sync_runs,
     count_sync_details,
+    delete_sync_run,
     fail_sync_run_if_running,
     get_sync_run,
     is_task_running,
@@ -115,8 +121,13 @@ def _start_run(
     *,
     dry_run: bool,
     user: str,
+    stop_on_error: bool | None = None,
 ) -> SyncRunStartResponse:
-    """Регистрирует прогон и запускает его в фоне (P6.4-P6.7, P6.13)."""
+    """Регистрирует прогон и запускает его в фоне (P6.4-P6.7, Этап 12).
+
+    stop_on_error - переопределение опции задачи для этого прогона
+    (галочка «остановка при ошибке»); None - брать опцию задачи.
+    """
     run_id = try_start_sync_run(task.id, mode=task.mode, dry_run=dry_run)
     if run_id is None:
         raise AppError(
@@ -133,6 +144,7 @@ def _start_run(
             run_id=run_id,
             dry_run=dry_run,
             user=user,
+            stop_on_error=stop_on_error,
         )
     )
     _background_runs.add(bg)
@@ -369,11 +381,25 @@ async def api_compare_task_structures(task_id: int, request: Request) -> dict[st
     status_code=status.HTTP_202_ACCEPTED,
     dependencies=[Depends(require_editor)],
 )
-async def api_run_sync_task(task_id: int, request: Request) -> SyncRunStartResponse:
-    """Ручной запуск синхронизации в фоне (P6.4-P6.7)."""
+async def api_run_sync_task(
+    task_id: int,
+    request: Request,
+    options: SyncRunStartRequest | None = None,
+) -> SyncRunStartResponse:
+    """Ручной запуск синхронизации в фоне (P6.4-P6.7).
+
+    Тело запроса необязательно; stop_on_error переопределяет для этого
+    прогона опцию задачи «остановка при ошибке» (Этап 12).
+    """
     actor = resolve_request_user(request)
     task = await asyncio.to_thread(get_sync_task, task_id)
-    return _start_run(request, task, dry_run=False, user=actor)
+    return _start_run(
+        request,
+        task,
+        dry_run=False,
+        user=actor,
+        stop_on_error=options.stop_on_error if options is not None else None,
+    )
 
 
 @router.post(
@@ -382,11 +408,62 @@ async def api_run_sync_task(task_id: int, request: Request) -> SyncRunStartRespo
     status_code=status.HTTP_202_ACCEPTED,
     dependencies=[Depends(require_editor)],
 )
-async def api_dry_run_sync_task(task_id: int, request: Request) -> SyncRunStartResponse:
+async def api_dry_run_sync_task(
+    task_id: int,
+    request: Request,
+    options: SyncRunStartRequest | None = None,
+) -> SyncRunStartResponse:
     """Пробный прогон: отчет о планируемых изменениях без записи (P6.13)."""
     actor = resolve_request_user(request)
     task = await asyncio.to_thread(get_sync_task, task_id)
-    return _start_run(request, task, dry_run=True, user=actor)
+    return _start_run(
+        request,
+        task,
+        dry_run=True,
+        user=actor,
+        stop_on_error=options.stop_on_error if options is not None else None,
+    )
+
+
+# ---------- Остановка в процессе и активные прогоны (Этап 12) ----------
+
+
+@router.get("/runs/running", response_model=list[SyncRunningRunResponse])
+async def api_list_running_sync_runs() -> list[SyncRunningRunResponse]:
+    """Активные прогоны этого воркера (для кнопки «Остановить»)."""
+    return [
+        SyncRunningRunResponse(**item) for item in await asyncio.to_thread(SYNC_RUN_REGISTRY.list_running)
+    ]
+
+
+@router.post(
+    "/runs/{run_id}/stop",
+    response_model=SyncRunStopResponse,
+    dependencies=[Depends(require_editor)],
+)
+async def api_stop_sync_run(run_id: int, request: Request) -> SyncRunStopResponse:
+    """Останавливает прогон в процессе: сигнал проверяется движком между
+    пакетами чтения/записи; перенесенные до остановки транзакции остаются
+    (Этап 12)."""
+    actor = resolve_request_user(request)
+    summary = await asyncio.to_thread(SYNC_RUN_REGISTRY.request_stop, run_id)
+    if summary is None:
+        raise AppError(
+            code="sync_run_not_running",
+            message=(
+                f"Прогон id={run_id} не выполняется (завершен, остановлен "
+                "или запущен другим воркером)"
+            ),
+            http_status=404,
+        )
+    log_operation(
+        user=actor,
+        connection_id=None,
+        action="sync_run_stop_requested",
+        object_name=summary.get("task_name"),
+        details={"sync_run_id": run_id, "sync_task_id": summary.get("sync_task_id")},
+    )
+    return SyncRunStopResponse(run_id=run_id, summary=summary)
 
 
 @router.get("/runs", response_model=list[SyncRunResponse])
@@ -404,6 +481,48 @@ async def api_get_sync_run(run_id: int) -> SyncRunResponse:
     """Один прогон со статистикой (P6.12)."""
     run = await asyncio.to_thread(get_sync_run, run_id)
     return SyncRunResponse(**run)
+
+
+@router.delete(
+    "/runs/{run_id}",
+    status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_editor)],
+)
+async def api_delete_sync_run(run_id: int, request: Request) -> dict[str, Any]:
+    """Удаляет один прогон из журнала вместе со строками sync_details (Этап 12)."""
+    actor = resolve_request_user(request)
+    run = await asyncio.to_thread(get_sync_run, run_id)  # 404, если прогона нет
+    deleted = await asyncio.to_thread(delete_sync_run, run_id)
+    if deleted:
+        log_operation(
+            user=actor,
+            connection_id=None,
+            action="sync_run_delete",
+            object_name=run.get("task_name"),
+            details={"sync_run_id": run_id, "sync_task_id": run.get("sync_task_id")},
+        )
+    return {"deleted": deleted, "run_id": run_id}
+
+
+@router.delete("/runs", dependencies=[Depends(require_editor)])
+async def api_clear_sync_runs(
+    request: Request,
+    sync_task_id: int | None = Query(default=None, description="Очистить только задачу"),
+) -> dict[str, int]:
+    """Очищает журнал прогонов синхронизации (sync_runs + sync_details).
+
+    Выполняющиеся прогоны сохраняются: их сначала нужно остановить (Этап 12).
+    """
+    actor = resolve_request_user(request)
+    counts = await asyncio.to_thread(clear_sync_runs, sync_task_id=sync_task_id)
+    log_operation(
+        user=actor,
+        connection_id=None,
+        action="sync_runs_clear",
+        object_name=None,
+        details={"sync_task_id": sync_task_id, **counts},
+    )
+    return counts
 
 
 @router.get("/runs/{run_id}/details", response_model=SyncDetailsPage)

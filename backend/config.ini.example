@@ -54,3 +54,33 @@ scheduler_timezone = Europe/Moscow
 scheduler_enabled = true
 scheduler_resync_seconds = 15
 scheduler_misfire_grace_seconds = 300
+
+[alerts]
+# Интеграция с Rocket.Chat (Этап 12): уведомления об ошибках по типам.
+# Настройки можно менять во время работы на странице «Настройки»
+# (раздел «Rocket.Chat»); значения из config.ini - база по умолчанию.
+# Отключается в настройках (alerts_enabled = false) - по умолчанию выключено.
+alerts_enabled = false
+# webhook: Incoming Webhook Rocket.Chat (alerts_url = https://<host>/hooks/<token>)
+# alert_server: alert-сервер RoketBot (alerts_url = http://<host>:8085/alert,
+# alerts_token = ALERT_HTTP_TOKEN из .env бота)
+alerts_mode = webhook
+alerts_url =
+alerts_token =
+alerts_channel =
+alerts_source = sql-web-client
+# Порог уровня: info | warning | error | critical
+alerts_min_level = error
+# Типы ошибок для отправки: 'all' или список через запятую
+# (sync, cross_sync, job, query, connection, system, alerts)
+alerts_categories = all
+alerts_dedup_seconds = 60
+alerts_rate_limit_per_minute = 30
+alerts_timeout_seconds = 5
+alerts_retries = 2
+
+[resource_monitor]
+# Монитор ресурсов сервера (Этап 12): CPU, память, диск, процесс (как в RoketBot)
+resource_monitor_enabled = true
+resource_monitor_interval_seconds = 5
+resource_monitor_history_points = 300

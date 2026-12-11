@@ -5,16 +5,20 @@ import { createJob, fetchJobs } from '../api/jobs.js';
 import { fetchConnections, fetchConnectionTree } from '../api/queries.js';
 import {
   compareStructures,
+  clearSyncRuns,
   createSyncTask,
   createSyncTasksBatch,
+  deleteSyncRun,
   deleteSyncTask,
   dryRunSyncTask,
+  fetchRunningSyncRuns,
   fetchSyncRun,
   fetchSyncRunDetails,
   fetchSyncRuns,
   fetchSyncTasks,
   runSyncTask,
   setSyncTaskEnabled,
+  stopSyncRun,
   updateSyncTask,
 } from '../api/sync.js';
 import { connection as wsConnection } from '../api/ws.js';
@@ -41,6 +45,7 @@ const RUN_STATUS_BADGES = {
   error: 'danger',
   running: 'primary',
   dry_run: 'info',
+  stopped: 'warning',
 };
 
 const RUN_STATUS_LABELS = {
@@ -48,6 +53,7 @@ const RUN_STATUS_LABELS = {
   error: 'ошибка',
   running: 'выполняется',
   dry_run: 'пробный',
+  stopped: 'остановлен',
 };
 
 const DETAIL_ACTION_LABELS = {
@@ -81,6 +87,8 @@ const EMPTY_WIZARD = {
   batchSize: 500,
   changeDetection: 'checksum',
   modColumn: '',
+  // Остановка при ошибке (Этап 12): первая ошибка строки прерывает прогон
+  stopOnError: false,
   scheduleType: 'none',
   onceValue: '',
   cronValue: '0 3 * * *',
@@ -704,6 +712,7 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
       batch_size: Number(form.batchSize) || 500,
       change_detection: form.changeDetection,
       mod_column: form.changeDetection === 'mod_column' ? form.modColumn.trim() : null,
+      stop_on_error: Boolean(form.stopOnError),
     };
     try {
       if (multi) {
@@ -1097,6 +1106,18 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
                   />
                   <label className="form-check-label" htmlFor="auto-add-columns">
                     Автоматически создавать недостающие колонки приемника (P6.3)
+                  </label>
+                </div>
+                <div className="form-check">
+                  <input
+                    className="form-check-input"
+                    type="checkbox"
+                    id="stop-on-error"
+                    checked={Boolean(form.stopOnError)}
+                    onChange={(e) => patch({ stopOnError: e.target.checked })}
+                  />
+                  <label className="form-check-label" htmlFor="stop-on-error">
+                    Остановить синхронизацию при ошибке (первая же ошибка строки прерывает прогон)
                   </label>
                 </div>
               </>
@@ -1555,6 +1576,7 @@ function wizardFromTask(task) {
     batchSize: (task.options && task.options.batch_size) || 500,
     changeDetection: (task.options && task.options.change_detection) || 'checksum',
     modColumn: (task.options && task.options.mod_column) || '',
+    stopOnError: Boolean(task.options && task.options.stop_on_error),
     scheduleType: 'none',
     onceValue: '',
     cronValue: '0 3 * * *',
@@ -1723,6 +1745,78 @@ export default function Syncs() {
     }
   }
 
+  // Остановка выполняющейся задачи в процессе (Этап 12): находим ее активный
+  // прогон в реестре и отправляем сигнал остановки
+  async function handleStopTask(task) {
+    setBusy(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const running = await fetchRunningSyncRuns();
+      const item = (running || []).find((r) => r.sync_task_id === task.id);
+      if (!item) {
+        setStatusMsg('Активных прогонов задачи "' + task.name + '" на этом сервере нет');
+        return;
+      }
+      await stopSyncRun(item.run_id);
+      setStatusMsg(
+        'Сигнал остановки отправлен (прогон #' + item.run_id + '): прогон завершится между пакетами'
+      );
+      await Promise.all([loadTasks(), loadRuns(runsFilter || undefined)]);
+    } catch (err) {
+      setError(err.message || 'Не удалось остановить синхронизацию');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Остановка конкретного прогона из журнала (Этап 12)
+  async function handleStopRun(run) {
+    setBusy(true);
+    setError(null);
+    try {
+      await stopSyncRun(run.id);
+      setStatusMsg('Сигнал остановки отправлен (прогон #' + run.id + ')');
+      await loadRuns(runsFilter || undefined);
+    } catch (err) {
+      setError(err.message || 'Не удалось остановить прогон');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Удаление завершенного прогона из журнала (Этап 12)
+  async function handleDeleteRun(run) {
+    if (!window.confirm('Удалить прогон #' + run.id + ' из журнала?')) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await deleteSyncRun(run.id);
+      await loadRuns(runsFilter || undefined);
+    } catch (err) {
+      setError(err.message || 'Не удалось удалить прогон');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Очистка журнала прогонов: выполняющиеся прогоны сохраняются (Этап 12)
+  async function handleClearRunsJournal() {
+    const scopeText = runsFilter ? 'журнал прогонов выбранной задачи' : 'весь журнал прогонов';
+    if (!window.confirm('Очистить ' + scopeText + ' (выполняющиеся прогоны сохранятся)?')) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await clearSyncRuns(runsFilter ? Number(runsFilter) : null);
+      setStatusMsg('Журнал очищен: удалено прогонов ' + (result.runs ?? 0));
+      await loadRuns(runsFilter || undefined);
+    } catch (err) {
+      setError(err.message || 'Не удалось очистить журнал');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function waitForDryRun(runId) {
     const started = Date.now();
     const poll = async () => {
@@ -1880,6 +1974,17 @@ export default function Syncs() {
                         >
                           Запустить
                         </button>
+                        {task.running && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-danger me-1"
+                            disabled={busy}
+                            title="Остановить выполняющийся прогон"
+                            onClick={() => handleStopTask(task)}
+                          >
+                            Остановить
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="btn btn-sm btn-outline-secondary me-1"
@@ -1936,6 +2041,15 @@ export default function Syncs() {
             >
               Обновить
             </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-danger"
+              disabled={busy}
+              title="Очистить журнал прогонов (выполняющиеся прогоны сохранятся)"
+              onClick={handleClearRunsJournal}
+            >
+              Очистить журнал
+            </button>
           </div>
         </div>
         <div className="card-body p-0">
@@ -1976,14 +2090,36 @@ export default function Syncs() {
                           ? `вставить ${run.stats.to_insert ?? '—'}, обновить ${run.stats.to_update ?? '—'}, удалить ${run.stats.to_delete ?? '—'}`
                           : `вставлено ${run.stats.inserted ?? '—'}, обновлено ${run.stats.updated ?? '—'}, удалено ${run.stats.deleted ?? '—'}, ошибок ${run.stats.failed ?? 0}`}
                       </td>
-                      <td className="text-end">
+                      <td className="text-end text-nowrap">
+                        {run.status === 'running' && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-danger me-1"
+                            disabled={busy}
+                            title="Остановить прогон в процессе"
+                            onClick={() => handleStopRun(run)}
+                          >
+                            Остановить
+                          </button>
+                        )}
                         <button
                           type="button"
-                          className="btn btn-sm btn-outline-secondary"
+                          className="btn btn-sm btn-outline-secondary me-1"
                           onClick={() => setRunDetailsId(run.id)}
                         >
                           Детали
                         </button>
+                        {run.status !== 'running' && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-danger"
+                            disabled={busy}
+                            title="Удалить прогон из журнала"
+                            onClick={() => handleDeleteRun(run)}
+                          >
+                            Удалить
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))}

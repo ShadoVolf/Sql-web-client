@@ -13,6 +13,47 @@ from app.core.config import get_settings
 logger = logging.getLogger(__name__)
 
 
+_SYNC_RUNS_DDL = """CREATE TABLE IF NOT EXISTS sync_runs (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    sync_task_id  INTEGER NOT NULL REFERENCES sync_tasks (id) ON DELETE CASCADE,
+    started_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+    finished_at   TEXT,
+    mode          TEXT    NOT NULL,
+    status        TEXT    NOT NULL DEFAULT 'running'
+                  CHECK (status IN ('running', 'ok', 'error', 'dry_run', 'stopped')),
+    message       TEXT,
+    stats         TEXT
+)"""
+
+
+def _migrate_sync_runs_stopped_status(conn: sqlite3.Connection) -> None:
+    """Пересоздает sync_runs, если старый CHECK не пропускает статус stopped.
+
+    Статус stopped появился с остановкой синхронизации в процессе (Этап 12);
+    CHECK-констрейнт в старых установках отклонил бы его на UPDATE.
+    Пересоздание атомарно в транзакции apply_schema, данные сохраняются.
+    """
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sync_runs'"
+    ).fetchone()
+    if row is None:
+        return
+    sql = str(row[0] or "")
+    if not sql or "'stopped'" in sql:
+        return
+    conn.execute("DROP INDEX IF EXISTS idx_sync_runs_task")
+    conn.execute("ALTER TABLE sync_runs RENAME TO sync_runs_legacy")
+    conn.executescript(_SYNC_RUNS_DDL)
+    conn.execute(
+        "INSERT INTO sync_runs (id, sync_task_id, started_at, finished_at, mode, "
+        "status, message, stats) SELECT id, sync_task_id, started_at, finished_at, "
+        "mode, status, message, stats FROM sync_runs_legacy"
+    )
+    conn.execute("DROP TABLE sync_runs_legacy")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_sync_runs_task ON sync_runs (sync_task_id)")
+    logger.info("Миграция служебной БД: sync_runs допускает статус 'stopped'")
+
+
 def _migrate_service_db(conn: sqlite3.Connection) -> None:
     """Досыпает колонки, добавленные в schema.sql после первого релиза.
 
@@ -34,6 +75,7 @@ def _migrate_service_db(conn: sqlite3.Connection) -> None:
             if column not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
                 logger.info("Миграция служебной БД: %s.%s добавлена", table, column)
+    _migrate_sync_runs_stopped_status(conn)
 
 
 def apply_schema(conn: sqlite3.Connection) -> None:

@@ -128,7 +128,7 @@ CREATE TABLE IF NOT EXISTS sync_runs (
     finished_at   TEXT,
     mode          TEXT    NOT NULL,
     status        TEXT    NOT NULL DEFAULT 'running'
-                  CHECK (status IN ('running', 'ok', 'error', 'dry_run')),
+                  CHECK (status IN ('running', 'ok', 'error', 'dry_run', 'stopped')),
     message       TEXT,                              -- итоговая сводка прогона
     stats         TEXT
 );
@@ -142,6 +142,30 @@ CREATE TABLE IF NOT EXISTS sync_details (
     row_key     TEXT,
     action      TEXT,
     message     TEXT
+);
+
+-- Прогоны перекрестной синхронизации MSSQL <-> MySQL (Этап 12)
+CREATE TABLE IF NOT EXISTS cross_sync_runs (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at           TEXT    NOT NULL DEFAULT (datetime('now')),
+    finished_at          TEXT,
+    mode                 TEXT    NOT NULL,
+    source_connection_id INTEGER REFERENCES connections (id) ON DELETE SET NULL,
+    target_connection_id INTEGER REFERENCES connections (id) ON DELETE SET NULL,
+    source_table         TEXT,
+    target_table         TEXT,
+    user                 TEXT,
+    status               TEXT    NOT NULL DEFAULT 'running'
+                         CHECK (status IN ('running', 'ok', 'error', 'stopped')),
+    message              TEXT,
+    stats                TEXT
+);
+
+-- Настройки приложения, изменяемые из веб-интерфейса (Этап 12):
+-- интеграция с Rocket.Chat и другие ключи alerts.*
+CREATE TABLE IF NOT EXISTS app_settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );
 
 -- Статусы серверов БД (фоновый ping, P1.8)
@@ -180,6 +204,8 @@ CREATE INDEX IF NOT EXISTS idx_ws_events_id              ON ws_events (id);
 CREATE INDEX IF NOT EXISTS idx_sync_runs_task            ON sync_runs (sync_task_id);
 CREATE INDEX IF NOT EXISTS idx_sync_details_run          ON sync_details (sync_run_id);
 CREATE INDEX IF NOT EXISTS idx_sync_details_ts           ON sync_details (ts);
+CREATE INDEX IF NOT EXISTS idx_cross_sync_runs_status    ON cross_sync_runs (status);
+CREATE INDEX IF NOT EXISTS idx_cross_sync_runs_started   ON cross_sync_runs (started_at);
 CREATE INDEX IF NOT EXISTS idx_server_status_connection  ON server_status (connection_id);
 CREATE INDEX IF NOT EXISTS idx_server_status_checked     ON server_status (checked_at);
 CREATE INDEX IF NOT EXISTS idx_access_metrics_connection ON access_metrics (connection_id);

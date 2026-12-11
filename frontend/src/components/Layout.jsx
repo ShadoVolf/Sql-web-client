@@ -13,7 +13,9 @@ const sections = [
   { to: '/jobs', label: 'Задания' },
   { to: '/sync', label: 'Синхронизации' },
   { to: '/sync-logs', label: 'Лог синхронизации' },
+  { to: '/cross-sync', label: 'MSSQL ↔ MySQL' },
   { to: '/logs', label: 'Журналы' },
+  { to: '/resources', label: 'Монитор ресурсов' },
   { to: '/settings', label: 'Настройки' },
 ];
 

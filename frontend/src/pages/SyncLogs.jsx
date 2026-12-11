@@ -4,10 +4,12 @@ import { useSearchParams } from 'react-router-dom';
 import { connection } from '../api/ws.js';
 import {
   clearLiveLogRun,
+  clearSyncRuns,
   fetchLiveLogEntries,
   fetchLiveLogRuns,
   fetchSyncRun,
   fetchSyncTasks,
+  stopSyncRun,
 } from '../api/sync.js';
 
 const POLL_INTERVAL_MS = 1000;
@@ -33,6 +35,7 @@ const STATUS_BADGES = {
   ok: 'text-bg-success',
   error: 'text-bg-danger',
   dry_run: 'text-bg-info',
+  stopped: 'text-bg-warning',
 };
 
 // Статусная точка задачи в под-вкладке: активный прогон мигает.
@@ -74,6 +77,7 @@ export default function SyncLogs() {
   const [autoScroll, setAutoScroll] = useState(true);
   const [liveEnabled, setLiveEnabled] = useState(true);
   const [error, setError] = useState(null);
+  const [info, setInfo] = useState(null);
   const [busy, setBusy] = useState(false);
 
   const scrollRef = useRef(null);
@@ -284,6 +288,45 @@ export default function SyncLogs() {
     }
   }
 
+  // Остановка прогона в процессе (Этап 12)
+  async function handleStopRun() {
+    if (activeRunId == null || activeTaskId == null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await stopSyncRun(activeRunId);
+      // Статус остановки придет с событием sync_finished; уведомим сразу
+      setSummaryByRun((prev) => ({
+        ...prev,
+        [activeRunId]: { ...prev[activeRunId], stop_requested: true },
+      }));
+    } catch (err) {
+      setError(
+        (err && (err.message || err.code)) || 'Не удалось отправить сигнал остановки'
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Очистка журнала прогонов активной задачи (Этап 12): выполняющиеся прогоны сохраняются
+  async function handleClearJournal() {
+    if (activeTaskId == null) return;
+    if (!window.confirm('Очистить журнал прогонов задачи (выполняющиеся прогоны сохранятся)?')) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await clearSyncRuns(activeTaskId);
+      setInfo(`Журнал прогонов очищен: удалено прогонов ${result.runs ?? 0}`);
+    } catch (err) {
+      setError(err.message || 'Не удалось очистить журнал прогонов');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function handleDownload() {
     if (activeRunId == null) return;
     const lines = entries
@@ -324,6 +367,7 @@ export default function SyncLogs() {
       </div>
 
       {error && <div className="alert alert-danger py-2 mb-0">{error}</div>}
+      {info && <div className="alert alert-success py-2 mb-0">{info}</div>}
 
       {/* Под-вкладки на каждую задачу синхронизации */}
       <ul className="nav nav-tabs flex-nowrap overflow-auto">
@@ -386,8 +430,21 @@ export default function SyncLogs() {
                   ? 'выполняется'
                   : activeRun.status === 'dry_run'
                     ? 'пробный прогон'
-                    : activeRun.status}
+                    : activeRun.status === 'stopped'
+                      ? 'остановлен'
+                      : activeRun.status}
               </span>
+            )}
+            {activeRun?.status === 'running' && (
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-danger"
+                disabled={busy || summary?.stop_requested}
+                onClick={handleStopRun}
+                title="Остановить прогон: движок завершит его между пакетами"
+              >
+                {summary?.stop_requested ? 'Остановка...' : 'Остановить'}
+              </button>
             )}
             {counters.map((counter) => (
               <span
@@ -401,6 +458,17 @@ export default function SyncLogs() {
               <span className="small text-muted">статус из журнала прогонов</span>
             )}
             <div className="ms-auto d-flex gap-2 flex-wrap">
+              {activeTaskId != null && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-danger"
+                  disabled={busy}
+                  onClick={handleClearJournal}
+                  title="Очистить журнал прогонов задачи (выполняющиеся прогоны сохранятся)"
+                >
+                  Очистить журнал
+                </button>
+              )}
               <button
                 type="button"
                 className="btn btn-sm btn-outline-secondary"

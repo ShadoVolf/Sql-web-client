@@ -94,3 +94,35 @@ export async function rotateLogs() {
   const response = await api.post('/logs/rotate');
   return response.data;
 }
+
+// Очистка журнала операций; before='YYYY-MM-DD' - только записи старше даты (Этап 12).
+export async function clearOperationLog(before = null) {
+  const response = await api.delete('/logs/operations', {
+    params: before ? { before } : {},
+  });
+  return response.data;
+}
+
+// Очистка журнала ошибок (Этап 12).
+export async function clearErrorLog(before = null) {
+  const response = await api.delete('/logs/errors', {
+    params: before ? { before } : {},
+  });
+  return response.data;
+}
+
+// Очистка журнала входов (Этап 12).
+export async function clearLoginLog(before = null) {
+  const response = await api.delete('/logs/logins', {
+    params: before ? { before } : {},
+  });
+  return response.data;
+}
+
+// Очистка всех журналов одним действием (Этап 12).
+export async function clearAllLogs(before = null) {
+  const response = await api.delete('/logs/all', {
+    params: before ? { before } : {},
+  });
+  return response.data;
+}

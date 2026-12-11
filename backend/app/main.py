@@ -12,8 +12,10 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.api.alerts import router as alerts_router
 from app.api.auth import router as auth_router
 from app.api.connections import router as connections_router
+from app.api.cross_sync import router as cross_sync_router
 from app.api.dashboard import router as dashboard_router
 from app.api.files import router as files_router
 from app.api.health import router as health_router
@@ -21,6 +23,7 @@ from app.api.jobs import router as jobs_router
 from app.api.logs import router as logs_router
 from app.api.queries import router as queries_router
 from app.api.sync import router as sync_router
+from app.api.system import router as system_router
 from app.api.tables import router as tables_router
 from app.api.users import router as users_router
 from app.api.ws import router as ws_router
@@ -30,10 +33,13 @@ from app.core.config import get_settings
 from app.core.errors import AppError, install_error_handlers
 from app.core.logging import setup_logging
 from app.db.init_db import init_db
+from app.services.alerts import ALERT_CLIENT, AlertSettings
+from app.services.app_settings import load_alert_settings
 from app.services.events import ws_events_bridge
 from app.services.log_rotation import LogRotationService
 from app.services.monitor import StatusMonitor
 from app.services.pool import ConnectionPoolManager, PoolSettings
+from app.services.resource_monitor import RESOURCE_MONITOR
 from app.services.scheduler import JobSchedulerService
 from app.services.staging import StagingCleanupScheduler
 from app.services.users import bootstrap_admin
@@ -127,6 +133,32 @@ async def lifespan(app: FastAPI):
     events_task = asyncio.create_task(ws_events_bridge(ws_manager))
     app.state.events_bridge_task = events_task
 
+    # Монитор ресурсов сервера (Этап 12, как в RoketBot)
+    app.state.resource_monitor = RESOURCE_MONITOR
+    RESOURCE_MONITOR.interval_seconds = settings.resource_monitor_interval_seconds
+    RESOURCE_MONITOR.history_points = settings.resource_monitor_history_points
+    RESOURCE_MONITOR.enabled = settings.resource_monitor_enabled
+    if settings.resource_monitor_enabled:
+        RESOURCE_MONITOR.start()
+
+    # Интеграция с Rocket.Chat (Этап 12): базовые значения из config.ini,
+    # переопределяются настройками app_settings; отключается в настройках
+    app.state.alert_client = ALERT_CLIENT
+    ALERT_CLIENT.reload(AlertSettings(load_alert_settings({
+        "alerts.enabled": "true" if settings.alerts_enabled else "false",
+        "alerts.mode": settings.alerts_mode,
+        "alerts.url": settings.alerts_url,
+        "alerts.token": settings.alerts_token,
+        "alerts.channel": settings.alerts_channel,
+        "alerts.source": settings.alerts_source,
+        "alerts.min_level": settings.alerts_min_level,
+        "alerts.categories": settings.alerts_categories,
+        "alerts.dedup_seconds": str(settings.alerts_dedup_seconds),
+        "alerts.rate_limit_per_minute": str(settings.alerts_rate_limit_per_minute),
+        "alerts.timeout_seconds": str(settings.alerts_timeout_seconds),
+        "alerts.retries": str(settings.alerts_retries),
+    })))
+
     logger.info(
         "Старт %s v%s (env=%s, port=%s)",
         settings.app_name,
@@ -144,6 +176,8 @@ async def lifespan(app: FastAPI):
         await staging_cleanup.stop()
         await log_rotation.stop()
         await monitor.stop()
+        await RESOURCE_MONITOR.stop()
+        ALERT_CLIENT.stop()
         pool_manager.close_all()
         logger.info("Остановка %s", settings.app_name)
 
@@ -232,6 +266,9 @@ def create_app() -> FastAPI:
     app.include_router(files_router)
     app.include_router(jobs_router)
     app.include_router(sync_router)
+    app.include_router(cross_sync_router)
+    app.include_router(alerts_router)
+    app.include_router(system_router)
     app.include_router(tables_router)
     app.include_router(logs_router)
     app.include_router(dashboard_router)

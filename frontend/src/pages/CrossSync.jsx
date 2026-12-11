@@ -1,0 +1,718 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+import { fetchConnections } from '../api/connections.js';
+import {
+  clearCrossLiveLog,
+  clearCrossRuns,
+  fetchCrossLiveLogEntries,
+  fetchCrossLiveLogs,
+  fetchCrossRuns,
+  fetchCrossStatus,
+  runCrossSync,
+  stopCrossRun,
+} from '../api/crossSync.js';
+import { connection } from '../api/ws.js';
+
+const POLL_INTERVAL_MS = 1000;
+const RUNS_REFRESH_MS = 4000;
+const MAX_LINES_IN_VIEW = 1500;
+
+const LEVEL_BADGES = {
+  info: 'text-bg-secondary',
+  warning: 'text-bg-warning',
+  error: 'text-bg-danger',
+  debug: 'text-bg-light border',
+};
+
+const RUN_STATUS_BADGES = {
+  running: 'text-bg-primary',
+  ok: 'text-bg-success',
+  error: 'text-bg-danger',
+  stopped: 'text-bg-warning',
+};
+
+const RUN_STATUS_LABELS = {
+  running: 'выполняется',
+  ok: 'успех',
+  error: 'ошибка',
+  stopped: 'остановлен',
+};
+
+const MODE_HINTS = {
+  addrows: 'Дозаливка новых строк: переносятся строки с ключом больше максимума приемника (AddRows из Java-версии).',
+  full: 'Полная перезаливка: приемник очищается, данные переносятся пакетами (FULL из Java-версии).',
+  upsert: 'Обновление существующих и вставка отсутствующих строк по ключу.',
+};
+
+// Вкладка «MSSQL ↔ MySQL» (Этап 12): перекрестная синхронизация таблиц
+// между серверными СУБД по логике Java-проекта Main (Admin/DB/Sync):
+// статусы по числу строк, дозаливка новых строк, полная перезаливка,
+// живой лог и журнал прогонов, остановка в процессе, «остановка при ошибке».
+export default function CrossSync() {
+  const [connections, setConnections] = useState([]);
+  const [sourceId, setSourceId] = useState('');
+  const [targetId, setTargetId] = useState('');
+  const [sourceDb, setSourceDb] = useState('');
+  const [targetDb, setTargetDb] = useState('');
+  const [tables, setTables] = useState([]); // результат проверки статуса
+  const [selected, setSelected] = useState(() => new Set());
+  const [mode, setMode] = useState('addrows');
+  const [stopOnError, setStopOnError] = useState(false);
+  const [batchSize, setBatchSize] = useState(2000);
+  const [checking, setChecking] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [error, setError] = useState(null);
+  const [info, setInfo] = useState(null);
+
+  // Живой лог
+  const [liveRuns, setLiveRuns] = useState([]);
+  const [activeRunId, setActiveRunId] = useState(null);
+  const [entries, setEntries] = useState([]);
+  const [summary, setSummary] = useState(null);
+  const lastSeqRef = useRef(0);
+  const scrollRef = useRef(null);
+  const [autoScroll, setAutoScroll] = useState(true);
+
+  // Журнал
+  const [runs, setRuns] = useState([]);
+
+  const serverKinds = useMemo(
+    () => (c) => c.kind === 'mssql' || c.kind === 'mysql',
+    []
+  );
+  const serverConnections = useMemo(() => connections.filter(serverKinds), [connections, serverKinds]);
+
+  const sourceConn = connections.find((c) => String(c.id) === String(sourceId));
+  const targetConn = connections.find((c) => String(c.id) === String(targetId));
+
+  useEffect(() => {
+    fetchConnections()
+      .then((items) => {
+        setConnections(items);
+        const firstMssql = items.find((c) => c.kind === 'mssql');
+        const firstMysql = items.find((c) => c.kind === 'mysql');
+        if (firstMssql) {
+          setSourceId(String(firstMssql.id));
+          setSourceDb(firstMssql.params?.database || '');
+        } else if (firstMysql) {
+          setSourceId(String(firstMysql.id));
+          setSourceDb(firstMysql.params?.database || '');
+        }
+        if (firstMysql) {
+          setTargetId(String(firstMysql.id));
+          setTargetDb(firstMysql.params?.database || '');
+        }
+      })
+      .catch((err) => setError(err.message || 'Не удалось загрузить подключения'));
+  }, []);
+
+  // ---------- статус таблиц ----------
+
+  const loadStatus = useCallback(async () => {
+    if (!sourceId || !targetId) {
+      setError('Выберите источник и приемник');
+      return;
+    }
+    setChecking(true);
+    setError(null);
+    setInfo(null);
+    try {
+      const report = await fetchCrossStatus(
+        { connection_id: Number(sourceId), database: sourceDb || null },
+        { connection_id: Number(targetId), database: targetDb || null },
+        []
+      );
+      setTables(report.tables || []);
+      setSelected(new Set());
+      setInfo(
+        'Проверено таблиц: ' +
+          (report.tables || []).length +
+          '. Отметьте таблицы и запустите синхронизацию.'
+      );
+    } catch (err) {
+      setError((err && (err.message || err.code)) || 'Не удалось проверить статус');
+    } finally {
+      setChecking(false);
+    }
+  }, [sourceId, targetId, sourceDb, targetDb]);
+
+  function toggleTable(name) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(name)) next.delete(name);
+      else next.add(name);
+      return next;
+    });
+  }
+
+  function selectAll() {
+    setSelected(new Set(tables.filter((t) => !t.issues?.length || t.recommended_mode).map((t) => t.table)));
+  }
+
+  // ---------- запуск ----------
+
+  async function handleRun() {
+    if (!sourceId || !targetId) {
+      setError('Выберите источник и приемник');
+      return;
+    }
+    if (selected.size === 0) {
+      setError('Отметьте хотя бы одну таблицу');
+      return;
+    }
+    setRunning(true);
+    setError(null);
+    setInfo(null);
+    try {
+      const result = await runCrossSync({
+        source: { connection_id: Number(sourceId), database: sourceDb || null },
+        target: { connection_id: Number(targetId), database: targetDb || null },
+        tables: [...selected],
+        mode,
+        stop_on_error: stopOnError,
+        batch_size: Number(batchSize) || 2000,
+      });
+      const runIds = (result.runs || []).map((r) => r.run_id);
+      setInfo(
+        result.message +
+          (runIds.length ? ' (прогоны #' + runIds.join(', #') + ')' : '')
+      );
+      if (result.skipped?.length) {
+        setError(
+          'Пропущены таблицы: ' +
+            result.skipped.map((s) => s.table + ' — ' + s.reason).join('; ')
+        );
+      }
+      await Promise.all([loadLiveRuns(), loadRunsJournal()]);
+    } catch (err) {
+      setError((err && (err.message || err.code)) || 'Не удалось запустить синхронизацию');
+    } finally {
+      setRunning(false);
+    }
+  }
+
+  // ---------- живой лог ----------
+
+  const loadLiveRuns = useCallback(async () => {
+    try {
+      const data = await fetchCrossLiveLogs();
+      setLiveRuns(data.items || []);
+    } catch {
+      // буфер может быть пуст
+    }
+  }, []);
+
+  const loadRunsJournal = useCallback(async () => {
+    try {
+      const data = await fetchCrossRuns();
+      setRuns(data.items || []);
+    } catch {
+      // журнал может быть пуст
+    }
+  }, []);
+
+  useEffect(() => {
+    loadLiveRuns();
+    loadRunsJournal();
+    const timer = setInterval(() => {
+      loadLiveRuns();
+      loadRunsJournal();
+    }, RUNS_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [loadLiveRuns, loadRunsJournal]);
+
+  // Выбранный прогон: последний активный, иначе самый свежий
+  useEffect(() => {
+    if (activeRunId != null && liveRuns.some((r) => r.run_id === activeRunId)) return;
+    const running = liveRuns.find((r) => r.status === 'running');
+    setActiveRunId(running ? running.run_id : liveRuns[0]?.run_id ?? null);
+  }, [liveRuns, activeRunId]);
+
+  const pollEntries = useCallback(async (runId) => {
+    if (runId == null) return;
+    try {
+      const data = await fetchCrossLiveLogEntries(runId, { afterSeq: lastSeqRef.current });
+      lastSeqRef.current = data.summary?.last_seq ?? lastSeqRef.current;
+      setSummary(data.summary);
+      if (data.items.length) {
+        setEntries((prev) => {
+          const seen = new Set(prev.map((e) => e.seq));
+          const fresh = data.items.filter((e) => !seen.has(e.seq));
+          if (!fresh.length) return prev;
+          return [...prev, ...fresh].slice(-4000);
+        });
+      }
+    } catch (err) {
+      if (err?.response?.status === 404 || err?.code === 'cross_live_log_not_found') {
+        lastSeqRef.current = 0;
+        setEntries([]);
+        setSummary(null);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeRunId == null) return;
+    lastSeqRef.current = 0;
+    setEntries([]);
+    setSummary(null);
+    pollEntries(activeRunId);
+    const timer = setInterval(() => pollEntries(activeRunId), POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [activeRunId, pollEntries]);
+
+  // WebSocket: события cross_log/cross_started/cross_finished тянут строки сразу
+  useEffect(() => {
+    const unsubscribe = connection.subscribeMessages((event) => {
+      const type = event?.type;
+      if (!type || !String(type).startsWith('cross_')) return;
+      loadLiveRuns();
+      loadRunsJournal();
+      if (event.cross_run_id != null) {
+        pollEntries(event.cross_run_id);
+      }
+    });
+    return unsubscribe;
+  }, [loadLiveRuns, loadRunsJournal, pollEntries]);
+
+  useEffect(() => {
+    if (autoScroll && scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [entries, autoScroll]);
+
+  // ---------- действия журнала ----------
+
+  async function handleStop(runId) {
+    try {
+      await stopCrossRun(runId);
+      setInfo('Сигнал остановки отправлен (прогон #' + runId + ')');
+      loadLiveRuns();
+      loadRunsJournal();
+    } catch (err) {
+      setError((err && (err.message || err.code)) || 'Не удалось остановить прогон');
+    }
+  }
+
+  async function handleClearJournal() {
+    if (!window.confirm('Очистить журнал прогонов (выполняющиеся прогоны сохранятся)?')) return;
+    try {
+      const result = await clearCrossRuns();
+      setInfo('Журнал очищен: удалено прогонов ' + (result.runs ?? 0));
+      loadRunsJournal();
+    } catch (err) {
+      setError((err && (err.message || err.code)) || 'Не удалось очистить журнал');
+    }
+  }
+
+  async function handleClearLog() {
+    if (activeRunId == null) return;
+    try {
+      await clearCrossLiveLog(activeRunId);
+      lastSeqRef.current = 0;
+      setEntries([]);
+      await loadLiveRuns();
+    } catch (err) {
+      setError((err && (err.message || err.code)) || 'Не удалось очистить лог');
+    }
+  }
+
+  const counters = summary?.stats || {};
+  const visibleEntries = entries.slice(-MAX_LINES_IN_VIEW);
+
+  return (
+    <div className="d-flex flex-column gap-3">
+      <div>
+        <h1 className="h4 mb-1">MSSQL ↔ MySQL: перекрестная синхронизация</h1>
+        <div className="small text-muted">
+          Перенос данных между серверными СУБД по логике Admin/DB/Sync (Java): статус по числу
+          строк, дозаливка новых строк, полная перезаливка; живой лог и журнал прогонов,
+          остановка в процессе. Прогон каждой таблицы пишет отдельную запись журнала.
+        </div>
+      </div>
+
+      {error && <div className="alert alert-danger py-2 mb-0">{error}</div>}
+      {info && <div className="alert alert-success py-2 mb-0">{info}</div>}
+
+      {/* Выбор направлений */}
+      <div className="card">
+        <div className="card-body">
+          <div className="row g-3 align-items-end">
+            <div className="col-md-4">
+              <label className="form-label form-label-sm">Источник (MSSQL или MySQL)</label>
+              <select
+                className="form-select form-select-sm"
+                value={sourceId}
+                onChange={(e) => {
+                  setSourceId(e.target.value);
+                  const conn = connections.find((c) => String(c.id) === e.target.value);
+                  setSourceDb(conn?.params?.database || '');
+                }}
+              >
+                <option value="">— выберите —</option>
+                {serverConnections.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.kind.toUpperCase()})
+                  </option>
+                ))}
+              </select>
+              <input
+                className="form-control form-control-sm mt-1"
+                value={sourceDb}
+                onChange={(e) => setSourceDb(e.target.value)}
+                placeholder="База источника (опционально)"
+              />
+            </div>
+            <div className="col-md-4">
+              <label className="form-label form-label-sm">Приемник (MSSQL или MySQL)</label>
+              <select
+                className="form-select form-select-sm"
+                value={targetId}
+                onChange={(e) => {
+                  setTargetId(e.target.value);
+                  const conn = connections.find((c) => String(c.id) === e.target.value);
+                  setTargetDb(conn?.params?.database || '');
+                }}
+              >
+                <option value="">— выберите —</option>
+                {serverConnections.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.kind.toUpperCase()})
+                  </option>
+                ))}
+              </select>
+              <input
+                className="form-control form-control-sm mt-1"
+                value={targetDb}
+                onChange={(e) => setTargetDb(e.target.value)}
+                placeholder="База приемника (опционально)"
+              />
+            </div>
+            <div className="col-md-4 d-grid gap-2">
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-primary"
+                disabled={checking || !sourceId || !targetId}
+                onClick={loadStatus}
+              >
+                {checking ? 'Проверка...' : 'Проверить статус таблиц'}
+              </button>
+              <div className="d-flex align-items-center gap-2">
+                <select
+                  className="form-select form-select-sm"
+                  value={mode}
+                  onChange={(e) => setMode(e.target.value)}
+                  title={MODE_HINTS[mode]}
+                >
+                  <option value="addrows">addrows — дозаливка новых строк</option>
+                  <option value="full">full — полная перезаливка</option>
+                  <option value="upsert">upsert — обновление и вставка по ключу</option>
+                </select>
+                <input
+                  className="form-control form-control-sm"
+                  type="number"
+                  min="1"
+                  max="20000"
+                  value={batchSize}
+                  onChange={(e) => setBatchSize(e.target.value)}
+                  title="Размер пакета строк"
+                  style={{ maxWidth: 110 }}
+                />
+              </div>
+              <div className="form-check mb-0">
+                <input
+                  className="form-check-input"
+                  type="checkbox"
+                  id="cross-stop-on-error"
+                  checked={stopOnError}
+                  onChange={(e) => setStopOnError(e.target.checked)}
+                />
+                <label className="form-check-label small" htmlFor="cross-stop-on-error">
+                  Остановить при ошибке (первая ошибка строки прерывает прогон)
+                </label>
+              </div>
+            </div>
+          </div>
+          {sourceConn && targetConn && (
+            <div className="small text-muted mt-2">
+              Направление: <b>{sourceConn.name}</b> ({sourceConn.kind.toUpperCase()}) →{' '}
+              <b>{targetConn.name}</b> ({targetConn.kind.toUpperCase()}).
+              {targetConn.read_only && (
+                <span className="text-danger"> Приемник открыт в режиме «только чтение».</span>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Статусы таблиц */}
+      {tables.length > 0 && (
+        <div className="card">
+          <div className="card-header d-flex justify-content-between align-items-center gap-2">
+            <span className="fw-semibold">Статус таблиц</span>
+            <div className="d-flex gap-2">
+              <button type="button" className="btn btn-sm btn-outline-secondary" onClick={selectAll}>
+                Выбрать все
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary"
+                onClick={() => setSelected(new Set())}
+              >
+                Снять выбор
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={running || selected.size === 0}
+                onClick={handleRun}
+              >
+                {running ? 'Запуск...' : 'Запустить синхронизацию (' + selected.size + ')'}
+              </button>
+            </div>
+          </div>
+          <div className="card-body p-0" style={{ maxHeight: 320, overflow: 'auto' }}>
+            <table className="table table-sm table-hover align-middle mb-0">
+              <thead>
+                <tr>
+                  <th style={{ width: 36 }} />
+                  <th>Таблица</th>
+                  <th>Источник, строк</th>
+                  <th>Приемник, строк</th>
+                  <th>Статус</th>
+                  <th>Режим</th>
+                  <th>Примечания</th>
+                </tr>
+              </thead>
+              <tbody>
+                {tables.map((table) => (
+                  <tr key={table.table}>
+                    <td>
+                      <input
+                        className="form-check-input"
+                        type="checkbox"
+                        checked={selected.has(table.table)}
+                        onChange={() => toggleTable(table.table)}
+                      />
+                    </td>
+                    <td className="fw-semibold">{table.table}</td>
+                    <td>{table.source_rows ?? '—'}</td>
+                    <td>{table.target_rows ?? '—'}</td>
+                    <td>
+                      {table.sync_percent != null ? (
+                        <span
+                          className={
+                            'badge ' +
+                            (table.sync_percent >= 100 && table.sync_percent <= 100.2
+                              ? 'text-bg-success'
+                              : table.sync_percent > 100.2
+                                ? 'text-bg-warning'
+                                : 'text-bg-info')
+                          }
+                        >
+                          {table.sync_percent}%
+                        </span>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                    <td>
+                      {table.recommended_mode ? (
+                        <span className="small">{table.recommended_mode}</span>
+                      ) : (
+                        <span className="small text-success">ok</span>
+                      )}
+                    </td>
+                    <td className="small text-muted">
+                      {table.issues?.length ? table.issues.join('; ') : ''}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Живой лог */}
+      <div className="d-flex flex-column gap-2">
+        <div className="d-flex flex-wrap align-items-center gap-2">
+          <h2 className="h5 mb-0">Живой лог</h2>
+          <select
+            className="form-select form-select-sm w-auto"
+            value={activeRunId ?? ''}
+            onChange={(e) => setActiveRunId(Number(e.target.value) || null)}
+          >
+            {liveRuns.length === 0 && <option value="">Прогонов нет</option>}
+            {liveRuns.map((run) => (
+              <option key={run.run_id} value={run.run_id}>
+                Прогон #{run.run_id} · {run.task_name} · {run.status}
+              </option>
+            ))}
+          </select>
+          {summary?.status && (
+            <span className={`badge ${RUN_STATUS_BADGES[summary.status] || 'text-bg-secondary'}`}>
+              {RUN_STATUS_LABELS[summary.status] || summary.status}
+            </span>
+          )}
+          {summary?.status === 'running' && activeRunId != null && (
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-danger"
+              onClick={() => handleStop(activeRunId)}
+            >
+              Остановить
+            </button>
+          )}
+          {counters.processed != null && (
+            <>
+              <span className="badge text-bg-light border">обработано: {counters.processed}</span>
+              <span className="badge text-bg-light border">вставлено: {counters.inserted}</span>
+              <span className="badge text-bg-light border">обновлено: {counters.updated}</span>
+              <span
+                className={'badge ' + (counters.failed ? 'text-bg-danger' : 'text-bg-light border')}
+              >
+                ошибок: {counters.failed}
+              </span>
+            </>
+          )}
+          <div className="ms-auto d-flex gap-2">
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-secondary"
+              onClick={handleClearLog}
+              disabled={activeRunId == null}
+            >
+              Очистить
+            </button>
+          </div>
+        </div>
+        <div
+          ref={scrollRef}
+          className="border rounded p-2 bg-body font-monospace overflow-auto"
+          style={{ fontSize: '0.82rem', minHeight: 160, maxHeight: 300 }}
+        >
+          {visibleEntries.length === 0 ? (
+            <div className="text-muted small p-2">
+              Строк пока нет. Запустите перекрестную синхронизацию — процесс появится здесь
+              построчно.
+            </div>
+          ) : (
+            visibleEntries.map((entry) => (
+              <div key={entry.seq} className="d-flex gap-2 align-items-baseline">
+                <span className="text-secondary text-nowrap" style={{ fontSize: '0.78rem' }}>
+                  {entry.ts}
+                </span>
+                <span className={`badge ${LEVEL_BADGES[entry.level] || 'text-bg-secondary'}`}>
+                  {entry.level}
+                </span>
+                <span>
+                  {entry.phase ? `[${entry.phase}] ` : ''}
+                  {entry.message}
+                </span>
+              </div>
+            ))
+          )}
+        </div>
+        <div className="form-check form-switch ms-1">
+          <input
+            className="form-check-input"
+            type="checkbox"
+            role="switch"
+            id="cross-autoscroll"
+            checked={autoScroll}
+            onChange={(e) => setAutoScroll(e.target.checked)}
+          />
+          <label className="form-check-label small" htmlFor="cross-autoscroll">
+            Автопрокрутка
+          </label>
+        </div>
+      </div>
+
+      {/* Журнал прогонов */}
+      <div className="card">
+        <div className="card-header d-flex justify-content-between align-items-center gap-2">
+          <span className="fw-semibold">Журнал прогонов</span>
+          <div className="d-flex gap-2">
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-secondary"
+              onClick={loadRunsJournal}
+            >
+              Обновить
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-danger"
+              onClick={handleClearJournal}
+            >
+              Очистить журнал
+            </button>
+          </div>
+        </div>
+        <div className="card-body p-0">
+          {runs.length === 0 ? (
+            <div className="p-3 text-muted small">Прогонов пока нет.</div>
+          ) : (
+            <div className="table-responsive" style={{ maxHeight: 320 }}>
+              <table className="table table-sm table-hover align-middle mb-0">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Таблица</th>
+                    <th>Направление</th>
+                    <th>Режим</th>
+                    <th>Начало</th>
+                    <th>Статус</th>
+                    <th>Итог</th>
+                    <th className="text-end">Действия</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {runs.map((run) => (
+                    <tr key={run.id}>
+                      <td>{run.id}</td>
+                      <td className="fw-semibold">{run.source_table}</td>
+                      <td className="small">
+                        {run.source_name || '#' + run.source_connection_id} →{' '}
+                        {run.target_name || '#' + run.target_connection_id}
+                      </td>
+                      <td className="small">{run.mode}</td>
+                      <td className="small text-nowrap">
+                        {run.started_at ? new Date(run.started_at).toLocaleString('ru-RU') : '—'}
+                      </td>
+                      <td>
+                        <span
+                          className={'badge ' + (RUN_STATUS_BADGES[run.status] || 'text-bg-secondary')}
+                        >
+                          {RUN_STATUS_LABELS[run.status] || run.status}
+                        </span>
+                      </td>
+                      <td className="small text-truncate" style={{ maxWidth: 220 }}>
+                        {run.message || '—'}
+                      </td>
+                      <td className="text-end text-nowrap">
+                        {run.status === 'running' && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline-danger me-1"
+                            onClick={() => handleStop(run.id)}
+                          >
+                            Остановить
+                          </button>
+                        )}
+                        {run.id === activeRunId && (
+                          <span className="small text-muted">открыт в логе</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

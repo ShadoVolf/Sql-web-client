@@ -18,7 +18,7 @@ from app.db.service_db import open_service_db, service_db_session
 
 logger = logging.getLogger(__name__)
 
-VALID_SYNC_RUN_STATUSES = ("running", "ok", "error", "dry_run")
+VALID_SYNC_RUN_STATUSES = ("running", "ok", "error", "dry_run", "stopped")
 
 
 def try_start_sync_run(
@@ -292,3 +292,61 @@ def is_task_running(sync_task_id: int, db_path: Any = None) -> bool:
             (sync_task_id,),
         ).fetchone()
     return row is not None
+
+
+# ---------- Очистка журнала прогонов (Этап 12) ----------
+
+
+def delete_sync_run(run_id: int, *, db_path: Any = None) -> bool:
+    """Удаляет прогон из журнала вместе со строками sync_details.
+
+    Выполняющийся прогон удалить нельзя - он еще пишет строки.
+    """
+    with service_db_session(db_path) as conn:
+        row = conn.execute(
+            "SELECT status FROM sync_runs WHERE id = ?", (run_id,)
+        ).fetchone()
+        if row is None:
+            return False
+        if str(row["status"]) == "running":
+            raise AppError(
+                code="sync_run_running",
+                message=f"Прогон id={run_id} выполняется: сначала остановите его",
+                http_status=409,
+            )
+        conn.execute("DELETE FROM sync_details WHERE sync_run_id = ?", (run_id,))
+        conn.execute("DELETE FROM sync_runs WHERE id = ?", (run_id,))
+        return True
+
+
+def clear_sync_runs(
+    *,
+    sync_task_id: int | None = None,
+    keep_running: bool = True,
+    db_path: Any = None,
+) -> dict[str, int]:
+    """Очищает журнал прогонов (sync_runs + sync_details).
+
+    По умолчанию выполняющиеся прогоны сохраняются (keep_running=True):
+    их остановка и удаление - отдельное действие. Возвращает счетчики
+    удаленных прогонов и строк деталей.
+    """
+    clauses: list[str] = []
+    params: list[Any] = []
+    if sync_task_id is not None:
+        clauses.append("sync_task_id = ?")
+        params.append(int(sync_task_id))
+    if keep_running:
+        clauses.append("status != 'running'")
+    where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    with service_db_session(db_path) as conn:
+        select_sql = f"SELECT id FROM sync_runs{where_sql}"
+        ids = [int(row["id"]) for row in conn.execute(select_sql, params).fetchall()]
+        if not ids:
+            return {"runs": 0, "details": 0}
+        placeholders = ",".join("?" for _ in ids)
+        cur_details = conn.execute(
+            f"DELETE FROM sync_details WHERE sync_run_id IN ({placeholders})", ids
+        )
+        cur_runs = conn.execute(f"DELETE FROM sync_runs WHERE id IN ({placeholders})", ids)
+        return {"runs": int(cur_runs.rowcount), "details": int(cur_details.rowcount)}

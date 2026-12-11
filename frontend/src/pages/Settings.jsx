@@ -11,6 +11,7 @@ import {
 } from '../api/connections.js';
 import { useAuth } from '../state/auth.jsx';
 import { useTheme } from '../state/theme.jsx';
+import RocketChatPanel from '../components/RocketChatPanel.jsx';
 
 // Страница «Настройки» (этап 11): управление подключениями ко всем типам
 // источников через интерфейс (раньше - только через Swagger) и выбор темы.
@@ -604,6 +605,8 @@ export default function Settings() {
           )}
         </div>
       </div>
+
+      <RocketChatPanel />
 
       <div className="card">
         <div className="card-header fw-semibold">Внешний вид</div>

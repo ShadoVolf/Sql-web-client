@@ -107,7 +107,7 @@ scheduler_resync_seconds = 15
 scheduler_misfire_grace_seconds = 300
 
 [logs]
-# Ротация журналов (Этап 7): записи старте logs_retention_months месяцев
+# Ротация журналов (Этап 7): записи старше logs_retention_months месяцев
 # переносятся в архивные таблицы <table>_YYYYMM, архивы старше
 # logs_archive_retention_months месяцев удаляются.
 logs_enabled = true
@@ -117,6 +117,37 @@ logs_archive_retention_months = 12
 # Ограничение размера служебной БД, МБ (0 - без ограничения):
 # при превышении сначала удаляются самые старые архивы, затем старые записи журналов.
 logs_max_db_size_mb = 500
+
+[alerts]
+# Интеграция с Rocket.Chat (Этап 12): уведомления об ошибках по типам.
+# Настройки можно менять во время работы на странице «Настройки»
+# (раздел «Rocket.Chat»); значения из config.ini - база по умолчанию.
+# Отключается в настройках (alerts_enabled = false) - по умолчанию выключено.
+alerts_enabled = false
+# webhook: Incoming Webhook Rocket.Chat (alerts_url = https://<host>/hooks/<token>)
+# alert_server: alert-сервер RoketBot (alerts_url = http://<host>:8085/alert,
+# alerts_token = ALERT_HTTP_TOKEN из .env бота)
+alerts_mode = webhook
+alerts_url =
+alerts_token =
+alerts_channel =
+alerts_source = sql-web-client
+# Порог уровня: info | warning | error | critical
+alerts_min_level = error
+# Типы ошибок для отправки: 'all' или список через запятую
+# (sync, cross_sync, job, query, connection, system, alerts)
+alerts_categories = all
+# Защита от потока сообщений: дедупликация одинаковых текстов и лимит частоты
+alerts_dedup_seconds = 60
+alerts_rate_limit_per_minute = 30
+alerts_timeout_seconds = 5
+alerts_retries = 2
+
+[resource_monitor]
+# Монитор ресурсов сервера (Этап 12): CPU, память, диск, процесс (как в RoketBot)
+resource_monitor_enabled = true
+resource_monitor_interval_seconds = 5
+resource_monitor_history_points = 300
 """
 
 
@@ -245,6 +276,26 @@ class Settings(BaseSettings):
     logs_retention_months: int = 6
     logs_archive_retention_months: int = 12
     logs_max_db_size_mb: int = 500
+
+    # Интеграция с Rocket.Chat (Этап 12): базовые значения, изменяются
+    # во время работы через страницу «Настройки» (таблица app_settings)
+    alerts_enabled: bool = False
+    alerts_mode: str = "webhook"  # webhook | alert_server
+    alerts_url: str = ""
+    alerts_token: str = ""
+    alerts_channel: str = ""
+    alerts_source: str = "sql-web-client"
+    alerts_min_level: str = "error"  # info | warning | error | critical
+    alerts_categories: str = "all"  # типы ошибок: 'all' или список через запятую
+    alerts_dedup_seconds: int = 60
+    alerts_rate_limit_per_minute: int = 30
+    alerts_timeout_seconds: float = 5.0
+    alerts_retries: int = 2
+
+    # Монитор ресурсов сервера (Этап 12, как в RoketBot)
+    resource_monitor_enabled: bool = True
+    resource_monitor_interval_seconds: int = 5
+    resource_monitor_history_points: int = 300
 
     # Плановая перезагрузка воркеров gunicorn (P0.4)
     workers: int = 2

@@ -115,6 +115,33 @@ def log_error(
             connection_id,
             exc_info=True,
         )
+    # Rocket.Chat (Этап 12): сообщение об ошибке по типу (категории). Тип
+    # берется из source (sync.run -> 'sync'), интеграция сама фильтрует по
+    # enabled/min_level/categories и никогда не поднимает исключений.
+    _notify_alert(source, message, error_code=error_code, context=context)
+
+
+def _notify_alert(
+    source: str,
+    message: str,
+    *,
+    error_code: str | None = None,
+    context: dict[str, Any] | str | None = None,
+) -> None:
+    """Пересылает ошибку в Rocket.Chat (fire-and-forget, без исключений)."""
+    try:
+        from app.services.alerts import ALERT_CLIENT
+
+        category = str(source or "system").split(".", 1)[0].split(":", 1)[0] or "system"
+        body = message or ""
+        if error_code:
+            body = f"[{error_code}] {body}"
+        alert_context: dict[str, Any] = {}
+        if context is not None:
+            alert_context["context"] = context
+        ALERT_CLIENT.notify_error(category, body, level="error", context=alert_context or None)
+    except Exception:  # noqa: BLE001 - сбой алерта не должен мешать журналированию
+        logger.debug("Не удалось отправить alert в Rocket.Chat", exc_info=True)
 
 
 def _log_where(
@@ -320,3 +347,44 @@ def distinct_log_values(column: str, table: str, db_path: Path | None = None) ->
             f"WHERE {column} IS NOT NULL AND {column} != '' ORDER BY {column} LIMIT 200"
         ).fetchall()
     return [str(row["value"]) for row in rows]
+
+
+# ---------- Очистка журналов (Этап 12) ----------
+
+
+def clear_operation_log(
+    *,
+    before: str | None = None,
+    db_path: Path | None = None,
+) -> int:
+    """Удаляет записи журнала операций; before='YYYY-MM-DD' - только старше даты.
+
+    Выполняется после архивации (rotate_logs) по кнопке «Очистить» на
+    странице «Журналы»; возвращает число удаленных строк.
+    """
+    clauses: list[str] = []
+    params: list[Any] = []
+    if before:
+        clauses.append("ts < ?")
+        params.append(f"{before} 00:00:00")
+    where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    with service_db_session(db_path) as conn:
+        cur = conn.execute(f"DELETE FROM operation_log{where_sql}", params)
+        return int(cur.rowcount)
+
+
+def clear_error_log(
+    *,
+    before: str | None = None,
+    db_path: Path | None = None,
+) -> int:
+    """Удаляет записи журнала ошибок; before='YYYY-MM-DD' - только старше даты."""
+    clauses: list[str] = []
+    params: list[Any] = []
+    if before:
+        clauses.append("ts < ?")
+        params.append(f"{before} 00:00:00")
+    where_sql = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    with service_db_session(db_path) as conn:
+        cur = conn.execute(f"DELETE FROM error_log{where_sql}", params)
+        return int(cur.rowcount)

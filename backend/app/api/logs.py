@@ -6,17 +6,21 @@ import asyncio
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.api.deps import require_admin
 from app.services.audit import (
+    clear_error_log,
+    clear_operation_log,
     count_error_log,
     count_operation_log,
     distinct_log_values,
     list_error_log,
     list_operation_log,
+    log_operation,
+    resolve_request_user,
 )
-from app.services.auth import count_login_log, list_login_log
+from app.services.auth import clear_login_log, count_login_log, list_login_log
 from app.services.export import export_rows_to_csv
 from app.services.log_rotation import rotate_logs
 
@@ -242,3 +246,71 @@ async def api_logs_meta() -> dict[str, Any]:
 async def api_rotate_logs() -> dict[str, Any]:
     """Запускает ротацию журналов вручную: архивация по месяцам, лимит размера БД."""
     return await asyncio.to_thread(rotate_logs)
+
+
+# ---------- Очистка журналов (Этап 12) ----------
+
+
+async def _clear_journal(kind: str, before: str | None, actor: str) -> dict[str, Any]:
+    """Общий сценарий очистки одного журнала: удаление + запись в operation_log."""
+    if kind == "operations":
+        removed = await asyncio.to_thread(clear_operation_log, before=before)
+    elif kind == "errors":
+        removed = await asyncio.to_thread(clear_error_log, before=before)
+    elif kind == "logins":
+        removed = await asyncio.to_thread(clear_login_log, before=before)
+    else:  # pragma: no cover - вызывается только с корректными kind
+        raise ValueError(kind)
+    log_operation(
+        user=actor,
+        connection_id=None,
+        action=f"log_clear_{kind}",
+        object_name=kind,
+        details={"before": before, "removed": removed},
+    )
+    return {"journal": kind, "removed": removed, "before": before}
+
+
+@router.delete("/operations", dependencies=[Depends(require_admin)])
+async def api_clear_operation_log(
+    request: Request,
+    before: str | None = Query(default=None, pattern=_DATE_PATTERN, description="Удалить записи старше даты YYYY-MM-DD"),
+) -> dict[str, Any]:
+    """Очищает журнал операций, опционально только записи старше даты (Этап 12)."""
+    return await _clear_journal("operations", before, resolve_request_user(request))
+
+
+@router.delete("/errors", dependencies=[Depends(require_admin)])
+async def api_clear_error_log(
+    request: Request,
+    before: str | None = Query(default=None, pattern=_DATE_PATTERN),
+) -> dict[str, Any]:
+    """Очищает журнал ошибок, опционально только записи старше даты (Этап 12)."""
+    return await _clear_journal("errors", before, resolve_request_user(request))
+
+
+@router.delete("/logins", dependencies=[Depends(require_admin)])
+async def api_clear_login_log(
+    request: Request,
+    before: str | None = Query(default=None, pattern=_DATE_PATTERN),
+) -> dict[str, Any]:
+    """Очищает журнал входов, опционально только записи старше даты (Этап 12)."""
+    return await _clear_journal("logins", before, resolve_request_user(request))
+
+
+@router.delete("/all", dependencies=[Depends(require_admin)])
+async def api_clear_all_logs(
+    request: Request,
+    before: str | None = Query(default=None, pattern=_DATE_PATTERN),
+) -> dict[str, Any]:
+    """Очищает все журналы (операции, ошибки, входы) одним действием (Этап 12)."""
+    actor = resolve_request_user(request)
+    result: dict[str, Any] = {}
+    total = 0
+    for kind in ("operations", "errors", "logins"):
+        outcome = await _clear_journal(kind, before, actor)
+        result[kind] = outcome["removed"]
+        total += outcome["removed"]
+    result["total_removed"] = total
+    result["before"] = before
+    return result

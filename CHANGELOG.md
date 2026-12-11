@@ -6,6 +6,67 @@
 
 ### Добавлено
 
+- Остановка синхронизации в процессе (Этап 12): кнопки «Остановить» в строке
+  выполняющейся задачи на странице «Синхронизации», в панели состояния прогона
+  на вкладке «Лог синхронизации» и в журнале прогонов. Реестр активных прогонов
+  (services/sync_control.py) хранит threading.Event по каждому прогону; движок
+  проверяет сигнал между строками и пакетами чтения/записи и корректно
+  завершает прогон со статусом `stopped` (новое допустимое значение
+  sync_runs.status, миграция CHECK-констрейнта выполняется автоматически).
+  Перенесенные до остановки транзакции остаются. Эндпоинты:
+  `GET /api/sync/runs/running`, `POST /api/sync/runs/{run_id}/stop`,
+  `POST /api/cross-sync/runs/{run_id}/stop`. Подробно - docs/sync-control.md.
+- Галочка «Остановить синхронизацию при ошибке» (Этап 12): опция задачи
+  `options.stop_on_error` (шаг «Режим» мастера) и параметр запуска
+  `POST /api/sync/tasks/{task_id}/run` с телом `{"stop_on_error": true|false}`
+  прерывают прогон на первой ошибке строки (преобразование, NULL в ключе,
+  запись) со статусом error и записью в error_log.
+- Перекрестная синхронизация MSSQL ↔ MySQL (Этап 12) - отдельная вкладка
+  «MSSQL ↔ MySQL» (`/cross-sync`) с переносом логики Java-проекта Main
+  (src/java/Admin/DB/Sync): статусы таблиц по числу строк и проценту
+  (target/source*100, >100.2 - перелив данных), режимы `addrows` (дозаливка
+  строк с ключом больше максимума приемника, как AddRowIndex), `full`
+  (очистка и перезаливка пакетами по 2000 строк, как FULL) и `upsert`;
+  автосоздание отсутствующей таблицы приемника по структуре источника
+  (как CreateTableIfNotExist); карта колонок по именам или явная; живой лог
+  (WebSocket cross_log + REST after_seq) и журнал прогонов cross_sync_runs
+  с очисткой; остановка в процессе, «остановка при ошибке», уведомления об
+  ошибках в Rocket.Chat (категория cross_sync). Сервис services/cross_sync.py,
+  API app/api/cross_sync.py, подробно - docs/cross-sync.md.
+- Уведомления об ошибках в Rocket.Chat по типам (Этап 12) - реализация по
+  образцу P_Mail_Server_console (mail_server/alerts.py): fire-and-forget
+  очередь, дедупликация, лимит частоты, повторы, два режима доставки
+  (Incoming Webhook Rocket.Chat или alert-сервер RoketBot POST
+  {level, source, text} с X-Alert-Token), фильтрация по уровню
+  (info/warning/error/critical, порог min_level) и категориям ошибок
+  (sync, cross_sync, job, query, connection, system; 'all' или список).
+  По умолчанию выключена: раздел «Rocket.Chat» на странице «Настройки»
+  (галочка «Включить уведомления», кнопка «Проверить», счетчики доставки) или
+  config.ini [alerts]. Настройки хранятся в app_settings служебной БД и
+  действуют сразу во всех воркерах. Хук в audit.log_error пересылает все
+  ошибки error_log. Сервис services/alerts.py, API app/api/alerts.py,
+  подробно - docs/rocket-chat-alerts.md.
+- Монитор ресурсов сервера (Этап 12, как в RoketBot): страница «Монитор
+  ресурсов» (`/resources`) с индикаторами CPU/память/диск/процесс, SVG-
+  графиками истории (без внешних библиотек) и информацией о хосте. Фоновый
+  сбор services/resource_monitor.py раз в resource_monitor_interval_seconds
+  (psutil опционален: без него /proc/meminfo + getloadavg, как в RoketBot),
+  кольцевая история до resource_monitor_history_points точек,
+  `GET /api/system/resources`. Разделы [alerts] и [resource_monitor] в
+  config.ini (backend/config.ini.example); psutil добавлен в requirements.txt.
+- Очистка журналов (Этап 12): страница «Журналы» - кнопки «Очистить журнал»
+  (активная вкладка) и «Очистить все» с опцией «до даты»
+  (`DELETE /api/logs/{operations,errors,logins,all}?before=YYYY-MM-DD`,
+  роль admin, действие журналируется); страница «Синхронизации» и вкладка
+  «Лог синхронизации» - кнопка «Очистить журнал» для журнала прогонов
+  (`DELETE /api/sync/runs?sync_task_id=`, выполняющиеся прогоны сохраняются),
+  удаление отдельного прогона (`DELETE /api/sync/runs/{run_id}`) и очистка
+  живого лога прогона; вкладка «MSSQL ↔ MySQL» - очистка журнала cross-прогонов.
+- Новые unit-тесты: остановка и stop-on-error (test_sync_control.py), интеграция
+  Rocket.Chat и app_settings (test_alerts.py), перекрестная синхронизация
+  (test_cross_sync.py), очистка журналов и монитор ресурсов
+  (test_logs_clear_and_monitor.py).
+
 - Мультивыбор таблиц при создании синхронизации: в мастере на шаге источника
   таблицы отмечаются чекбоксами сразу несколько (со быстрым фильтром по части
   имени, «выбрать все» и «снять выбор»). Для каждой выбранной таблицы создается

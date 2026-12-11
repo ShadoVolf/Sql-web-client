@@ -38,6 +38,10 @@ class SyncTaskOptions(BaseModel):
         max_length=300,
         description="Колонка модификации для change_detection=mod_column",
     )
+    stop_on_error: bool = Field(
+        default=False,
+        description="Остановить прогон на первой ошибке строки (Этап 12)",
+    )
 
     @model_validator(mode="after")
     def _check_mod_column(self) -> SyncTaskOptions:
@@ -136,6 +140,37 @@ class SyncRunStartResponse(BaseModel):
     dry_run: bool = False
 
 
+class SyncRunStartRequest(BaseModel):
+    """Параметры запуска прогона (Этап 12).
+
+    stop_on_error переопределяет опцию задачи для этого прогона: None -
+    использовать options.stop_on_error задачи.
+    """
+
+    stop_on_error: bool | None = Field(default=None)
+
+
+class SyncRunStopResponse(BaseModel):
+    """Ответ на запрос остановки прогона (Этап 12)."""
+
+    run_id: int
+    stop_requested: bool = True
+    message: str = "Сигнал остановки отправлен; прогон завершится между пакетами"
+    summary: dict[str, Any] = Field(default_factory=dict)
+
+
+class SyncRunningRunResponse(BaseModel):
+    """Сводка активного прогона из реестра остановки (Этап 12)."""
+
+    run_id: int
+    sync_task_id: int
+    task_name: str
+    dry_run: bool
+    user: str
+    started_at: str | None = None
+    stop_requested: bool = False
+
+
 class SyncRunResponse(BaseModel):
     """Запись журнала прогонов синхронизации (P6.10, P6.12)."""
 
@@ -146,7 +181,7 @@ class SyncRunResponse(BaseModel):
     dry_run: bool = False
     started_at: str | None = None
     finished_at: str | None = None
-    status: Literal["running", "ok", "error", "dry_run"] = "running"
+    status: Literal["running", "ok", "error", "dry_run", "stopped"] = "running"
     message: str | None = None
     stats: dict[str, Any] = Field(default_factory=dict)
     duration_ms: int | None = None

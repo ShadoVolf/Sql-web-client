@@ -47,6 +47,11 @@ from app.services.sync_convert import (
     mod_value_changed,
     row_checksum,
 )
+from app.services.sync_control import (
+    SYNC_RUN_REGISTRY,
+    SyncCancelledError,
+    SyncStopOnError,
+)
 from app.services.sync_live_log import LIVE_LOG_STORE
 from app.services.sync_runs import add_sync_details, finish_sync_run, try_start_sync_run
 from app.services.sync_tasks import KEYED_SYNC_MODES, SyncTaskRecord, get_sync_task
@@ -532,6 +537,9 @@ class _RunContext:
         dry_run: bool,
         db_path: Any,
         stats: RunStats,
+        *,
+        stop_event: Any = None,
+        stop_on_error: bool = False,
     ) -> None:
         self.task = task
         self.run_id = run_id
@@ -541,6 +549,31 @@ class _RunContext:
         self.details: list[dict[str, Any]] = []
         self.samples = 0
         self.total_rows = 0
+        # Остановка в процессе (Этап 12): событие ставит REST-эндпоинт,
+        # движок проверяет его между пакетами и строками
+        self.stop_event = stop_event
+        # Опция «остановка при ошибке»: первая ошибка записи/преобразования
+        # прерывает прогон со статусом error
+        self.stop_on_error = bool(stop_on_error)
+
+    def check_stop(self) -> None:
+        """Бросает SyncCancelledError, если пользователь запросил остановку."""
+        if self.stop_event is not None and self.stop_event.is_set():
+            raise SyncCancelledError(
+                f"Прогон #{self.run_id} остановлен пользователем"
+            )
+
+    def check_error_stop(self) -> None:
+        """Прерывает прогон при включенной опции «остановка при ошибке».
+
+        Вызывается сразу после инкремента stats.failed: первая же ошибка
+        преобразования или записи строк останавливает прогон (Этап 12).
+        """
+        if self.stop_on_error and self.stats.failed > 0:
+            raise SyncStopOnError(
+                f"Прогон #{self.run_id} остановлен по опции «остановка при ошибке»: "
+                f"ошибок строк: {self.stats.failed}"
+            )
 
     def detail(
         self,
@@ -729,6 +762,9 @@ def _apply_ops(ctx: _RunContext, dst: ResolvedEndpoint, ops: list[_Op]) -> None:
                     level="error",
                     phase="writing",
                 )
+                # «Остановка при ошибке»: прерываем сразу, не пробуя
+                # оставшиеся строки пакета (Этап 12)
+                ctx.check_error_stop()
             else:
                 _count_ok(op)
         return
@@ -798,7 +834,9 @@ def _run_replace(
         for page in _iter_pages(
             src.adapter, src.kind, src.qualified, mapping.source_columns, order, batch_size
         ):
+            ctx.check_stop()
             for row in page:
+                ctx.check_stop()
                 stats.processed += 1
                 key_values = _row_key_values(mapping, row)
                 key_display = _key_display(key_values) if key_values else str(stats.processed)
@@ -817,6 +855,7 @@ def _run_replace(
                         level="error",
                         phase="writing",
                     )
+                    ctx.check_error_stop()
                     # Замена атомарна (P6.4): если строку не удается привести к
                     # типам приемника, откатываем все целиком. Иначе DELETE
                     # зафиксируется, а упавшие вставки пропустятся - приемник
@@ -1027,7 +1066,9 @@ def _run_keyed_mode(
     for page in _iter_pages(
         src.adapter, src.kind, src.qualified, mapping.source_columns, order, batch_size
     ):
+        ctx.check_stop()
         for row in page:
+            ctx.check_stop()
             stats.processed += 1
             raw_key = _row_key_values(mapping, row)
             key_display = _key_display(raw_key) if raw_key else str(stats.processed)
@@ -1046,6 +1087,7 @@ def _run_keyed_mode(
                     level="error",
                     phase="writing",
                 )
+                ctx.check_error_stop()
                 continue
 
             key = _key_of(mapping, converted)
@@ -1062,6 +1104,7 @@ def _run_keyed_mode(
                     level="error",
                     phase="writing",
                 )
+                ctx.check_error_stop()
                 continue
 
             exists_now = key in target_index or key in seen_keys
@@ -1230,12 +1273,20 @@ def run_sync(
     run_id: int | None = None,
     dry_run: bool = False,
     user: str = "sync",
+    stop_event: Any = None,
+    stop_on_error: bool | None = None,
 ) -> dict[str, Any]:
     """Выполняет один прогон задачи синхронизации и возвращает статистику.
 
     run_id - уже созданная запись прогона (ручной запуск из API); без нее
     прогон регистрируется здесь. Ошибка прогона записывается в sync_runs
     и error_log, исключение пробрасывается вызывающему коду.
+
+    Остановка в процессе (Этап 12): прогон регистрируется в реестре активных
+    прогонов (sync_control), REST-эндпоинт ставит событие остановки, движок
+    корректно завершает прогон со статусом stopped между пакетами.
+    Опция stop_on_error (Этап 12) прерывает прогон на первой ошибке строки:
+    параметр запуска сильнее опции задачи options.stop_on_error.
     """
     if task.mode not in SYNC_MODES:
         raise AppError(
@@ -1255,7 +1306,31 @@ def run_sync(
 
     started = monotonic()
     stats = RunStats()
-    ctx = _RunContext(task, run_id, dry_run, db_path, stats)
+    # Реестр активных прогонов: дает REST-эндпоинту кнопку «Остановить».
+    # Явно переданное событие (тесты, вызовы внутри приложения) имеет
+    # приоритет над реестром, чтобы поданный сигнал не терялся.
+    stop_event = stop_event or SYNC_RUN_REGISTRY.register(
+        run_id=run_id,
+        sync_task_id=task.id,
+        task_name=task.name,
+        dry_run=dry_run,
+        user=user,
+    )
+    # «Остановка при ошибке»: параметр запуска сильнее опции задачи
+    effective_stop_on_error = (
+        bool(task.options.get("stop_on_error", False))
+        if stop_on_error is None
+        else bool(stop_on_error)
+    )
+    ctx = _RunContext(
+        task,
+        run_id,
+        dry_run,
+        db_path,
+        stats,
+        stop_event=stop_event,
+        stop_on_error=effective_stop_on_error,
+    )
     dst_conn_id = int(task.target["connection_id"])
     src_conn_id = int(task.source["connection_id"])
 
@@ -1431,6 +1506,84 @@ def run_sync(
             db_path,
         )
         return result_stats
+    except (SyncCancelledError, SyncStopOnError) as exc:
+        # Корректная остановка (Этап 12): по кнопке «Остановить» или по
+        # опции «остановка при ошибке». Прогон завершается статусом
+        # stopped/error, перенесенные до остановки транзакции остаются.
+        duration_ms = int((monotonic() - started) * 1000)
+        cancelled = isinstance(exc, SyncCancelledError)
+        run_status = "stopped" if cancelled else "error"
+        stop_stats: dict[str, Any] = {
+            "kind": "sync",
+            "status": run_status,
+            "run_id": run_id,
+            "sync_task_id": task.id,
+            "mode": task.mode,
+            "dry_run": dry_run,
+            "total_rows": ctx.total_rows,
+            "duration_ms": duration_ms,
+            "stop_on_error": ctx.stop_on_error,
+            **stats.as_dict(),
+        }
+        message = (
+            f"Остановлено пользователем: обработано {stats.processed} строк, "
+            f"вставлено {stats.inserted}, обновлено {stats.updated}"
+            if cancelled
+            else str(exc)
+        )
+        ctx.log(
+            f"Прогон #{run_id} остановлен за {duration_ms} мс: {message}",
+            level="warning" if cancelled else "error",
+            phase="stopped" if cancelled else "error",
+            status=run_status,
+        )
+        try:
+            finish_sync_run(
+                run_id,
+                status=run_status,
+                message=message,
+                stats=stop_stats,
+                db_path=db_path,
+            )
+        except Exception:
+            logger.exception("Не удалось зафиксировать остановку прогона id=%s", run_id)
+        if not cancelled:
+            log_error(
+                user=user,
+                connection_id=dst_conn_id,
+                source="sync.run",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"sync_task_id": task.id, "sync_run_id": run_id, "mode": task.mode},
+                db_path=db_path,
+            )
+        else:
+            log_operation(
+                user=user,
+                connection_id=dst_conn_id,
+                action="sync_run_stopped",
+                object_name=task.name,
+                details={"sync_task_id": task.id, "sync_run_id": run_id},
+                rows_affected=stats.inserted + stats.updated + stats.deleted,
+                duration_ms=duration_ms,
+                db_path=db_path,
+            )
+        publish_event(
+            {
+                "type": "sync_finished",
+                "sync_task_id": task.id,
+                "task_name": task.name,
+                "sync_run_id": run_id,
+                "mode": task.mode,
+                "dry_run": dry_run,
+                "status": run_status,
+                "message": message,
+                "duration_ms": duration_ms,
+            },
+            db_path,
+        )
+        return stop_stats
     except Exception as exc:
         duration_ms = int((monotonic() - started) * 1000)
         ctx.log(
@@ -1486,6 +1639,10 @@ def run_sync(
             db_path,
         )
         raise
+    finally:
+        # Прогон снят с учета в любом исходе: кнопка «Остановить» для
+        # завершенных прогонов отвечает 404 (sync_control)
+        SYNC_RUN_REGISTRY.unregister(run_id)
 
 
 def _result_message(mode: str, stats: RunStats, dry_run: bool) -> str:

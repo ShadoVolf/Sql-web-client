@@ -53,15 +53,42 @@ export async function compareSyncTask(taskId) {
   return response.data;
 }
 
-// Ручной запуск синхронизации (P6.4-P6.7).
-export async function runSyncTask(taskId) {
-  const response = await api.post('/sync/tasks/' + taskId + '/run');
+// Ручной запуск синхронизации (P6.4-P6.7). options.stop_on_error - переопределение
+// опции задачи «остановка при ошибке» для этого прогона (Этап 12).
+export async function runSyncTask(taskId, options = undefined) {
+  const response = await api.post('/sync/tasks/' + taskId + '/run', options || undefined);
   return response.data;
 }
 
 // Пробный прогон без записи в приемник (P6.13).
-export async function dryRunSyncTask(taskId) {
-  const response = await api.post('/sync/tasks/' + taskId + '/dry-run');
+export async function dryRunSyncTask(taskId, options = undefined) {
+  const response = await api.post('/sync/tasks/' + taskId + '/dry-run', options || undefined);
+  return response.data;
+}
+
+// Остановка прогона в процессе (Этап 12): движок завершает прогон между пакетами.
+export async function stopSyncRun(runId) {
+  const response = await api.post('/sync/runs/' + runId + '/stop');
+  return response.data;
+}
+
+// Активные прогоны этого воркера (для кнопки «Остановить»).
+export async function fetchRunningSyncRuns() {
+  const response = await api.get('/sync/runs/running');
+  return response.data;
+}
+
+// Удаление одного прогона из журнала вместе со строками деталей (Этап 12).
+export async function deleteSyncRun(runId) {
+  const response = await api.delete('/sync/runs/' + runId);
+  return response.data;
+}
+
+// Очистка журнала прогонов синхронизации; выполняющиеся прогоны сохраняются (Этап 12).
+export async function clearSyncRuns(syncTaskId = null) {
+  const response = await api.delete('/sync/runs', {
+    params: syncTaskId ? { sync_task_id: syncTaskId } : {},
+  });
   return response.data;
 }
 
