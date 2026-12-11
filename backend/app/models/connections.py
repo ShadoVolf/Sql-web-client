@@ -62,6 +62,17 @@ class TestConnectionResponse(BaseModel):
     error: str | None = None
 
 
+class ConnectionDeleteResponse(BaseModel):
+    """Итог удаления подключения; file_* - загруженный на сервер файл (Этап 17)."""
+
+    id: int
+    name: str
+    kind: str
+    file_path: str | None = None
+    file_deleted: bool = False
+    freed_bytes: int = 0
+
+
 class TableItemResponse(BaseModel):
     name: str
     schema: str | None = None

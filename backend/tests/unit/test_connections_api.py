@@ -13,7 +13,8 @@ from app.main import create_app
 def _prepare_sample_sqlite(path: Path) -> None:
     conn = sqlite3.connect(path)
     try:
-        conn.executescript("""
+        conn.executescript(
+            """
             CREATE TABLE departments (
                 id INTEGER PRIMARY KEY,
                 title TEXT NOT NULL
@@ -24,7 +25,8 @@ def _prepare_sample_sqlite(path: Path) -> None:
                 full_name TEXT NOT NULL
             );
             CREATE INDEX idx_emp_name ON employees (full_name);
-            """)
+            """
+        )
         conn.commit()
     finally:
         conn.close()
@@ -128,7 +130,12 @@ def test_connections_crud_test_and_metadata_tree(
             assert upd_resp.json()["read_only"] is True
 
             del_resp = client.delete(f"/api/connections/{conn_id}")
-            assert del_resp.status_code == 204
+            # Этап 17: DELETE теперь возвращает 200 с итогом удаления файла
+            assert del_resp.status_code == 200
+            del_body = del_resp.json()
+            assert del_body["id"] == conn_id
+            assert del_body["name"] == "local-sqlite-renamed"
+            assert del_body["file_deleted"] is False  # sqlite-файл вне upload_dir
             assert client.get(f"/api/connections/{conn_id}").status_code == 404
     finally:
         get_settings.cache_clear()

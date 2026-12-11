@@ -457,8 +457,14 @@ export default function Settings() {
     setError(null);
     setStatusMsg(null);
     try {
-      await deleteConnection(conn.id);
-      setStatusMsg(`Подключение "${conn.name}" удалено`);
+      // Этап 17: вместе с подключением сервер удаляет загруженный на него файл
+      const res = await deleteConnection(conn.id);
+      setStatusMsg(
+        `Подключение "${conn.name}" удалено` +
+          (res?.file_deleted
+            ? `; загруженный файл удален (освобождено ${Math.round((res.freed_bytes || 0) / 1024)} КБ)`
+            : '')
+      );
       await load();
     } catch (err) {
       setError(err.message || 'Не удалось удалить подключение');

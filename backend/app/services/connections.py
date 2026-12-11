@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.auth import ROLE_RANK
+from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.security import decrypt_secret, encrypt_secret
 from app.db.adapters.base import ConnectionConfig
@@ -400,8 +401,61 @@ def update_connection(
     return _row_to_stored(row)
 
 
-def delete_connection(connection_id: int, db_path: Path | None = None) -> None:
+def _uploaded_connection_file(stored: StoredConnection, db_path: Path | None = None) -> Path | None:
+    """Путь к файлу, загруженному на сервер через /api/files (upload_dir), или None.
+
+    Маркер загрузки - params.original_filename: его ставят только загрузки
+    .mdb/.dbf с клиента. Файлы вне upload_dir (пути, выбранные на сервере)
+    и staging-файлы принадлежат пользователю/планировщику и не удаляются.
+    Если на тот же файл ссылается другое подключение, он тоже не трогается.
+    """
+    if "original_filename" not in stored.params:
+        return None
+    raw = str(stored.params.get("file_path") or stored.params.get("folder_path") or "").strip()
+    if not raw:
+        return None
+    try:
+        candidate = Path(raw).resolve()
+        upload_root = get_settings().upload_dir.resolve()
+        candidate.relative_to(upload_root)
+    except (OSError, ValueError):
+        return None
+    if not candidate.is_file():
+        return None
+    for other in list_connections(db_path=db_path):
+        if other.id == stored.id:
+            continue
+        other_raw = str(
+            other.params.get("file_path") or other.params.get("folder_path") or ""
+        ).strip()
+        if not other_raw:
+            continue
+        try:
+            if Path(other_raw).resolve() == candidate:
+                return None
+        except OSError:
+            continue
+    return candidate
+
+
+def delete_connection(connection_id: int, db_path: Path | None = None) -> dict[str, Any]:
+    """Удаляет подключение, а вместе с ним - загруженный на сервер файл (Этап 17).
+
+    Ручное удаление файлового подключения (.mdb/.dbf, загруженного с клиента)
+    раньше оставляло файл в upload_dir навсегда: его убирала только плановая
+    очистка staging по расписанию. Теперь файл, принадлежащий только этому
+    подключению, удаляется вместе с записью. Возвращает id/name/kind и итог
+    удаления файла; сбой удаления файла не откатывает удаление записи.
+    """
     with service_db_session(db_path) as conn:
+        row = conn.execute("SELECT * FROM connections WHERE id = ?", (connection_id,)).fetchone()
+        if row is None:
+            raise AppError(
+                code="connection_not_found",
+                message=f"Подключение id={connection_id} не найдено",
+                http_status=404,
+            )
+        stored = _row_to_stored(row)
         cur = conn.execute("DELETE FROM connections WHERE id = ?", (connection_id,))
         if cur.rowcount == 0:
             raise AppError(
@@ -409,3 +463,22 @@ def delete_connection(connection_id: int, db_path: Path | None = None) -> None:
                 message=f"Подключение id={connection_id} не найдено",
                 http_status=404,
             )
+
+    result: dict[str, Any] = {
+        "id": stored.id,
+        "name": stored.name,
+        "kind": stored.kind,
+        "file_path": None,
+        "file_deleted": False,
+        "freed_bytes": 0,
+    }
+    uploaded = _uploaded_connection_file(stored, db_path=db_path)
+    if uploaded is not None:
+        result["file_path"] = str(uploaded)
+        try:
+            result["freed_bytes"] = uploaded.stat().st_size
+            uploaded.unlink()
+            result["file_deleted"] = True
+        except OSError:
+            result["freed_bytes"] = 0
+    return result

@@ -91,6 +91,22 @@ def test_qualify_table_dbf_ignores_pseudo_database() -> None:
     assert qualify_table("dbf", 'ta"ble', database="dbf") == '"ta""ble"'
 
 
+@pytest.mark.parametrize("ext", [".mdb", ".accdb", ".qcc", ".run"])
+def test_qualify_table_mdb_single_file_ignores_pseudo_database(ext: str) -> None:
+    # Этап 17: у одиночного файла .mdb list_databases возвращает псевдобазу
+    # "mdb" для дерева; в SQL зеркала без схем ее быть не должно, иначе
+    # «no such table: mdb.<имя>» при чтении таблицы (дефект Этапа 16)
+    assert qualify_table("mdb", "ClarotyTable") == "[ClarotyTable]"
+    assert qualify_table("mdb", "ClarotyTable", database="mdb") == "[ClarotyTable]"
+    assert qualify_table("mdb", "ClarotyTable", database="mdb", schema="mdb") == "[ClarotyTable]"
+    # Режим папки: схема - имя файла Access, префикс обязателен (зеркало ATTACH)
+    assert (
+        qualify_table("mdb", "ClarotyTable", database=f"base{ext}", schema=f"base{ext}")
+        == f"[base{ext}].[ClarotyTable]"
+    )
+    assert qualify_table("mdb", 'ta"ble', database="mdb") == '[ta"ble]'
+
+
 # ---------- приведение к тексту ----------
 
 

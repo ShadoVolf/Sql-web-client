@@ -10,6 +10,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from app.db.adapters.mdb_adapter import MDB_FILE_EXTENSIONS
+
 # Экранирование LIKE в один проход: цепочка replace("\\").replace("%")...
 # повторно экранировала вставленные бэкслеши (дефект найден тестом P9.6).
 _LIKE_SPECIAL = re.compile(r"([\\%_])")
@@ -73,6 +75,11 @@ def qualify_table(
     Для dbf псевдобаза "dbf" (list_databases) и схема не участвуют в имени:
     таблицы лежат в единственной SQLite-зеркале без схем, и префикс "dbf".
     приводил к ошибке «no such table: dbf.<имя>» (дефект Этапа 15).
+
+    Для mdb без схемы (загруженный одиночный файл) псевдобаза "mdb" из
+    list_databases также не участвует в имени (тот же дефект); в режиме
+    папки схема - имя файла Access (.mdb/.accdb/.qcc/.run), и префикс
+    обязателен: зеркало хранит каждый файл как отдельную ATTACH-схему.
     """
     quoted_table = quote_ident(kind, table)
     if kind == "mysql":
@@ -91,6 +98,16 @@ def qualify_table(
     if kind == "dbf":
         # Зеркало SQLite DBF-адаптера не содержит схем: псевдобаза "dbf"
         # нужна только дереву источников, в SQL ее быть не должно.
+        return quoted_table
+    if kind == "mdb":
+        # Зеркало SQLite MdbAdapter в режиме одного файла (загруженный .mdb)
+        # не содержит схем: псевдобаза "mdb" из list_databases нужна только
+        # дереву источников, и префикс [mdb]. приводил к ошибке
+        # «no such table: mdb.<имя>» (как у dbf в Этапе 15). В режиме папки
+        # схема - имя файла Access, тогда префикс обязателен.
+        schema_name = (schema or database or "").strip()
+        if schema_name.lower().endswith(tuple(MDB_FILE_EXTENSIONS)):
+            return f"{quote_ident(kind, schema_name)}.{quoted_table}"
         return quoted_table
     if schema or database:
         return f"{quote_ident(kind, schema or database or '')}.{quoted_table}"

@@ -15,6 +15,7 @@ from app.db.adapters import create_adapter
 from app.models.connections import (
     ColumnItemResponse,
     ConnectionCreate,
+    ConnectionDeleteResponse,
     ConnectionResponse,
     ConnectionTestPayload,
     ConnectionTreeResponse,
@@ -264,25 +265,36 @@ async def api_update_connection(
 
 @router.delete(
     "/{connection_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
+    response_model=ConnectionDeleteResponse,
     dependencies=[Depends(require_admin)],
 )
-async def api_delete_connection(connection_id: int, request: Request) -> None:
-    """Удаляет подключение; факт и ошибки пишутся в журналы (P7.1)."""
+async def api_delete_connection(connection_id: int, request: Request) -> ConnectionDeleteResponse:
+    """Удаляет подключение вместе с загруженным на сервер файлом (upload_dir);
+    факт и ошибки пишутся в журналы (P7.1, Этап 17)."""
     actor = resolve_request_user(request)
 
-    def _run() -> StoredConnection:
+    def _run() -> ConnectionDeleteResponse:
         try:
             stored = get_connection(connection_id)
-            delete_connection(connection_id)
+            deleted = delete_connection(connection_id)
+            # Журнал после удаления, но без связи по внешнему ключу:
+            # operation_log.connection_id ссылается на connections, и вставка
+            # события с id уже удаленного подключения нарушала внешний ключ
+            # (событие connection_delete терялось молча). id передаем в details.
             log_operation(
                 user=actor,
-                connection_id=connection_id,
+                connection_id=None,
                 action="connection_delete",
                 object_name=stored.name,
-                details={"kind": stored.kind},
+                details={
+                    "kind": stored.kind,
+                    "connection_id": connection_id,
+                    "file_path": deleted["file_path"],
+                    "file_deleted": deleted["file_deleted"],
+                    "freed_bytes": deleted["freed_bytes"],
+                },
             )
-            return stored
+            return ConnectionDeleteResponse(**deleted)
         except Exception as exc:
             log_error(
                 user=actor,
@@ -294,8 +306,9 @@ async def api_delete_connection(connection_id: int, request: Request) -> None:
             )
             raise
 
-    await asyncio.to_thread(_run)
+    result = await asyncio.to_thread(_run)
     _get_pool_manager(request).invalidate(connection_id)
+    return result
 
 
 @router.post("/{connection_id}/test", response_model=TestConnectionResponse)

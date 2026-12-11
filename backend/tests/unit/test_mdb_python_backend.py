@@ -111,7 +111,9 @@ def test_missing_access_parser_message(tmp_path: Path, monkeypatch: pytest.Monke
     mdb_file.write_bytes(b"Standard Jet DB")
 
     def _no_import() -> None:
-        raise UnsupportedDriverError("Пакет access-parser не установлен (pip install access-parser).")
+        raise UnsupportedDriverError(
+            "Пакет access-parser не установлен (pip install access-parser)."
+        )
 
     monkeypatch.setattr(mdb_adapter, "_import_access_parser", _no_import)
 
@@ -186,6 +188,40 @@ def test_python_backend_reads_real_file() -> None:
         adapter.close()
 
 
+@requires_fixture
+@requires_parser
+def test_read_table_with_pseudo_database_no_such_table_fixed() -> None:
+    """Этап 17: чтение таблицы через read_table с database="mdb" (псевдобаза
+    из list_databases, как ее передает фронтенд по клику в дереве) не должно
+    падать с «Ошибка чтения MDB: no such table: mdb.<имя>» (дефект Этапа 16)."""
+    from app.services.tables import read_table
+
+    adapter = MdbAdapter(
+        ConnectionConfig(
+            kind="mdb",
+            file_path=str(FIXTURE),
+            params={"mdb_backend": "python"},
+            read_only=True,
+        )
+    )
+    try:
+        assert adapter.list_databases() == ["mdb"]
+        page = read_table(
+            adapter,
+            kind="mdb",
+            table="ClarotyTable",
+            database="mdb",  # фронтенд передает псевдобазу из дерева источников
+            page=1,
+            page_size=50,
+        )
+        assert page.total == 2
+        assert [c.name for c in page.columns] == ["ID", "Field1", "Field2", "Field3"]
+        assert len(page.rows) == 2
+        assert page.rows[0]["Field1"] == "test"
+    finally:
+        adapter.close()
+
+
 @requires_parser
 @requires_fixture
 def test_python_backend_read_only_writes_blocked() -> None:
@@ -249,9 +285,7 @@ def test_python_backend_folder_with_qcc_and_run(tmp_path: Path) -> None:
         assert rows[0][1] == "test"
 
         # SELECT через зеркало с квалифицированным именем "файл"."таблица"
-        sel = adapter.select(
-            'SELECT "Field1" FROM "alpha.qcc"."ClarotyTable" WHERE "ID" = ?', [1]
-        )
+        sel = adapter.select('SELECT "Field1" FROM "alpha.qcc"."ClarotyTable" WHERE "ID" = ?', [1])
         assert sel.rows == [["test"]]
 
         # Запись в режиме папки запрещена
@@ -317,7 +351,9 @@ def test_upload_accepts_qcc_and_run(tmp_path: Path, monkeypatch: pytest.MonkeyPa
             limits = client.get("/api/files/mdb/limits").json()
             assert limits["allowed_extensions"] == [".accdb", ".mdb", ".qcc", ".run"]
 
-            payload = FIXTURE.read_bytes() if FIXTURE.is_file() else b"Standard Jet DB" + b"\x00" * 512
+            payload = (
+                FIXTURE.read_bytes() if FIXTURE.is_file() else b"Standard Jet DB" + b"\x00" * 512
+            )
             for name in ("schema.qcc", "params.run"):
                 resp = client.post(
                     "/api/files/mdb/upload",

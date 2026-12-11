@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import FileSystemBrowser from '../components/FileSystemBrowser.jsx';
+import { deleteConnection } from '../api/connections.js';
 import {
   cleanupStaging,
   createDbfConnection,
@@ -26,6 +27,13 @@ function mdtNameFromFile(pathOrName) {
   return base.replace(/\.(mdt|dbf)$/i, '');
 }
 
+// Имя файла Access без расширения (.mdb/.accdb/.qcc/.run) - кандидат
+// для имени mdb-подключения (Этап 17, аналогично MDT из Этапа 15)
+function mdbNameFromFile(pathOrName) {
+  const base = String(pathOrName || '').replace(/\\/g, '/').split('/').pop() || '';
+  return base.replace(/\.(mdb|accdb|qcc|run)$/i, '');
+}
+
 export default function Files() {
   const [connections, setConnections] = useState([]);
   const [dbfName, setDbfName] = useState('');
@@ -41,6 +49,9 @@ export default function Files() {
   const [stagingInfo, setStagingInfo] = useState(null);
   const [mdbFile, setMdbFile] = useState(null);
   const [mdbName, setMdbName] = useState('');
+  // false - имя mdb-подключения не правилось вручную, обновляется при смене
+  // файла; очистка поля возвращает автоимя (Этап 17, как у MDT)
+  const [mdbNameDirty, setMdbNameDirty] = useState(false);
   const [mdbReadOnly, setMdbReadOnly] = useState(true);
   // Обозреватель файловой системы сервера (папка DBF или файл MDT)
   const [browserOpen, setBrowserOpen] = useState(false);
@@ -245,6 +256,79 @@ export default function Files() {
       await loadFileConnections();
     } catch (err) {
       setError(err.message || 'Ошибка загрузки файла MDT');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Загрузка файла Access с клиента: имя подключения подставляется по имени
+  // файла автоматически и остается редактируемым для оператора; при дубликате
+  // сервер добавит числовой индекс - sales, sales (2), ... (Этап 17)
+  function handleMdbFileChange(e) {
+    const picked = e.target.files?.[0] || null;
+    setMdbFile(picked);
+    if (!mdbNameDirty && picked) setMdbName(mdbNameFromFile(picked.name));
+  }
+
+  function handleMdbNameChange(e) {
+    const { value } = e.target;
+    setMdbName(value);
+    // имя считается авторучным, пока не пусто; очистка возвращает автоимя
+    setMdbNameDirty(value.trim() !== '');
+  }
+
+  async function handleUploadMdb(e) {
+    e.preventDefault();
+    if (!mdbFile) return;
+    setBusy(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const res = await uploadMdbFile(mdbFile, {
+        name: mdbName,
+        readOnly: mdbReadOnly,
+      });
+      const requested = mdbName.trim();
+      setStatusMsg(
+        `Файл ${res.filename} (${Math.round(res.size_bytes / 1024)} КБ) загружен как "${res.connection_name}"` +
+          (requested && res.connection_name !== requested
+            ? ' - имя занято, добавлен числовой индекс'
+            : '')
+      );
+      setMdbName('');
+      setMdbNameDirty(false);
+      setMdbFile(null);
+      await loadFileConnections();
+      fetchMdbLimits().then(setMdbLimits).catch(() => {});
+    } catch (err) {
+      setError(err.message || 'Ошибка загрузки файла Access');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Ручное удаление файлового подключения вместе с загруженным на сервер
+  // файлом (Этап 17): раньше файл убирала только плановая очистка по расписанию
+  async function handleDeleteFileConnection(conn) {
+    const hasUploadedFile = Boolean(conn.params?.original_filename);
+    const question = hasUploadedFile
+      ? `Удалить подключение "${conn.name}"? Загруженный на сервер файл также будет удален.`
+      : `Удалить подключение "${conn.name}"?`;
+    if (!window.confirm(question)) return;
+    setBusy(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const res = await deleteConnection(conn.id);
+      setStatusMsg(
+        `Подключение "${conn.name}" удалено` +
+          (res?.file_deleted
+            ? `, файл удален (освобождено ${Math.round((res.freed_bytes || 0) / 1024)} КБ)`
+            : '')
+      );
+      await loadFileConnections();
+    } catch (err) {
+      setError(err.message || 'Не удалось удалить подключение');
     } finally {
       setBusy(false);
     }
@@ -505,51 +589,27 @@ export default function Files() {
           )}
         </div>
         <div className="card-body">
-          <form
-            className="row g-3 align-items-end"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (!mdbFile) return;
-              setBusy(true);
-              setError(null);
-              setStatusMsg(null);
-              try {
-                const res = await uploadMdbFile(mdbFile, {
-                  name: mdbName,
-                  readOnly: mdbReadOnly,
-                });
-                setStatusMsg(
-                  `Файл ${res.filename} (${Math.round(res.size_bytes / 1024)} КБ) загружен как "${res.connection_name}"`
-                );
-                setMdbName('');
-                setMdbFile(null);
-                await loadFileConnections();
-                fetchMdbLimits().then(setMdbLimits).catch(() => {});
-              } catch (err) {
-                setError(err.message || 'Ошибка загрузки файла Access');
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
+          <form className="row g-3 align-items-end" onSubmit={handleUploadMdb}>
             <div className="col-md-4">
               <label className="form-label form-label-sm">Файл .mdb / .accdb / .qcc / .run</label>
               <input
                 type="file"
                 accept=".mdb,.accdb,.qcc,.run"
                 className="form-control form-control-sm"
-                onChange={(e) => setMdbFile(e.target.files?.[0] || null)}
+                onChange={handleMdbFileChange}
                 required
               />
             </div>
             <div className="col-md-4">
-              <label className="form-label form-label-sm">Имя подключения (необязательно)</label>
+              <label className="form-label form-label-sm">
+                Имя подключения (автоматически по имени файла, можно изменить)
+              </label>
               <input
                 type="text"
                 className="form-control form-control-sm"
-                placeholder="По имени файла"
+                placeholder="По имени файла; при дубликате - числовой индекс"
                 value={mdbName}
-                onChange={(e) => setMdbName(e.target.value)}
+                onChange={handleMdbNameChange}
               />
             </div>
             <div className="col-md-4 d-flex flex-wrap gap-2 align-items-center">
@@ -568,6 +628,11 @@ export default function Files() {
               <button type="submit" className="btn btn-sm btn-primary" disabled={busy || !mdbFile}>
                 Загрузить файл Access
               </button>
+            </div>
+            <div className="col-12 small text-muted">
+              Имя подключения подставляется по имени загруженного файла (без расширения) и его
+              можно исправить перед загрузкой; если такое имя уже занято, сервер добавит числовой
+              индекс — sales, sales (2), sales (3) и т.д.
             </div>
           </form>
         </div>
@@ -666,31 +731,46 @@ export default function Files() {
                     <td className="text-end">
                       <div className="d-inline-flex gap-2">
                         {(conn.kind === 'dbf' || conn.kind === 'mdb') && (
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-outline-primary py-0"
-                            disabled={busy}
-                            onClick={async () => {
-                              setBusy(true);
-                              setError(null);
-                              setStatusMsg(null);
-                              try {
-                                const fn =
-                                  conn.kind === 'mdb' ? importMdbToStaging : importDbfToStaging;
-                                const res = await fn(conn.id);
-                                setStatusMsg(
-                                  `Импортировано таблиц: ${res.tables.length}, строк: ${res.total_rows} -> "${res.staging_connection_name}"`
-                                );
-                                await loadFileConnections();
-                              } catch (err) {
-                                setError(err.message || 'Ошибка импорта в staging SQLite');
-                              } finally {
-                                setBusy(false);
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline-primary py-0"
+                              disabled={busy}
+                              onClick={async () => {
+                                setBusy(true);
+                                setError(null);
+                                setStatusMsg(null);
+                                try {
+                                  const fn =
+                                    conn.kind === 'mdb' ? importMdbToStaging : importDbfToStaging;
+                                  const res = await fn(conn.id);
+                                  setStatusMsg(
+                                    `Импортировано таблиц: ${res.tables.length}, строк: ${res.total_rows} -> "${res.staging_connection_name}"`
+                                  );
+                                  await loadFileConnections();
+                                } catch (err) {
+                                  setError(err.message || 'Ошибка импорта в staging SQLite');
+                                } finally {
+                                  setBusy(false);
+                                }
+                              }}
+                            >
+                              В staging SQLite
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm btn-outline-danger py-0"
+                              disabled={busy}
+                              title={
+                                conn.params?.original_filename
+                                  ? 'Удалить подключение и загруженный на сервер файл'
+                                  : 'Удалить подключение (файлы на сервере не изменяются)'
                               }
-                            }}
-                          >
-                            В staging SQLite
-                          </button>
+                              onClick={() => handleDeleteFileConnection(conn)}
+                            >
+                              Удалить
+                            </button>
+                          </>
                         )}
                         {conn.params?.staging && (
                           <>
