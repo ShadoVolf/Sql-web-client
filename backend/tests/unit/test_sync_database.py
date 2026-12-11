@@ -105,7 +105,13 @@ def _dst_tables(env: dict) -> set[str]:
 
 def test_plan_reports_missing_and_existing(env: dict) -> None:
     plan = plan_database_sync(_src_spec(env), _dst_spec(env), env["pool"], db_path=env["db"])
-    assert plan["summary"] == {"tables": 3, "missing": 2, "existing": 1, "skipped": 0, "with_issues": 0}
+    assert plan["summary"] == {
+        "tables": 3,
+        "missing": 2,
+        "existing": 1,
+        "skipped": 0,
+        "with_issues": 0,
+    }
     by_name = {entry["table"]: entry for entry in plan["tables"]}
     assert by_name["users"]["status"] == "exists"
     assert by_name["users"]["missing_in_target"] == ["score"]
@@ -138,7 +144,11 @@ def test_build_create_table_sql_rejects_dbf() -> None:
 
 def test_apply_creates_tables_tasks_and_runs(env: dict) -> None:
     report = apply_database_sync(
-        _src_spec(env), _dst_spec(env), env["pool"], db_path=env["db"], run=True
+        _src_spec(env),
+        _dst_spec(env),
+        env["pool"],
+        db_path=env["db"],
+        run=True,
     )
     assert report["kind"] == "database_sync"
     assert report["dry_run"] is False
@@ -160,7 +170,12 @@ def test_apply_creates_tables_tasks_and_runs(env: dict) -> None:
 
 def test_apply_dry_run_changes_nothing(env: dict) -> None:
     report = apply_database_sync(
-        _src_spec(env), _dst_spec(env), env["pool"], db_path=env["db"], dry_run=True, run=True
+        _src_spec(env),
+        _dst_spec(env),
+        env["pool"],
+        db_path=env["db"],
+        dry_run=True,
+        run=True,
     )
     assert report["created_tables"] == []
     assert report["runs"] == []
@@ -176,7 +191,11 @@ def test_apply_is_idempotent_and_reuses_tasks(env: dict) -> None:
     assert first["created_tables"] == ["logs", "orders"]
 
     second = apply_database_sync(
-        _src_spec(env), _dst_spec(env), env["pool"], db_path=env["db"], run=True
+        _src_spec(env),
+        _dst_spec(env),
+        env["pool"],
+        db_path=env["db"],
+        run=True,
     )
     assert second["created_tables"] == []
     assert second["tasks_created"] == []

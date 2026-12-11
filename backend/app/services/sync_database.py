@@ -211,7 +211,9 @@ def _plan_tables(
             continue
         keys_in_target = all(name.casefold() in target_folds for name in primary_key)
         resolved_mode, key_columns, note, blocked = _resolve_sync_mode(
-            mode, primary_key, keys_in_target
+            mode,
+            primary_key,
+            keys_in_target,
         )
         entry["mode"] = resolved_mode
         entry["key_columns"] = key_columns
@@ -424,7 +426,7 @@ def apply_database_sync(
                 db_path=db_path,
             )
             tasks_created.append(
-                {"table": entry["table"], "task_id": task.id, "task_name": task.name}
+                {"table": entry["table"], "task_id": task.id, "task_name": task.name},
             )
 
     runs: list[dict[str, Any]] = []
