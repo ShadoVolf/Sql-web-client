@@ -60,6 +60,10 @@ export default function CrossSync() {
   const [mode, setMode] = useState('addrows');
   const [stopOnError, setStopOnError] = useState(false);
   const [batchSize, setBatchSize] = useState(2000);
+  // Режим lot_rk (LotsRKSyncRun.java): имена таблиц по сторонам и обогащение
+  const [lotRkMysqlTable, setLotRkMysqlTable] = useState('LotRK');
+  const [lotRkMssqlTable, setLotRkMssqlTable] = useState('ИзвещенияЗаказыНомераИзделий');
+  const [lotRkLookup, setLotRkLookup] = useState(true);
   const [checking, setChecking] = useState(false);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState(null);
@@ -157,7 +161,12 @@ export default function CrossSync() {
       setError('Выберите источник и приемник');
       return;
     }
-    if (selected.size === 0) {
+    if (mode === 'lot_rk') {
+      if (!lotRkMysqlTable.trim() || !lotRkMssqlTable.trim()) {
+        setError('Укажите имена таблиц: на стороне MySQL и на стороне MSSQL');
+        return;
+      }
+    } else if (selected.size === 0) {
       setError('Отметьте хотя бы одну таблицу');
       return;
     }
@@ -165,13 +174,24 @@ export default function CrossSync() {
     setError(null);
     setInfo(null);
     try {
+      // lot_rk: пара таблиц, имена на сторонах различаются (LotRK <-> ИзвещенияЗаказыНомераИзделий)
+      const tables =
+        mode === 'lot_rk'
+          ? [
+              {
+                source: sourceConn?.kind === 'mssql' ? lotRkMssqlTable : lotRkMysqlTable,
+                target: sourceConn?.kind === 'mssql' ? lotRkMysqlTable : lotRkMssqlTable,
+              },
+            ]
+          : [...selected];
       const result = await runCrossSync({
         source: { connection_id: Number(sourceId), database: sourceDb || null },
         target: { connection_id: Number(targetId), database: targetDb || null },
-        tables: [...selected],
+        tables,
         mode,
         stop_on_error: stopOnError,
         batch_size: Number(batchSize) || 2000,
+        lot_rk_options: mode === 'lot_rk' ? { lookup: lotRkLookup } : undefined,
       });
       const runIds = (result.runs || []).map((r) => r.run_id);
       setInfo(
@@ -329,6 +349,8 @@ export default function CrossSync() {
           Перенос данных между серверными СУБД по логике Admin/DB/Sync (Java): статус по числу
           строк, дозаливка новых строк, полная перезаливка; живой лог и журнал прогонов,
           остановка в процессе. Прогон каждой таблицы пишет отдельную запись журнала.
+          Режим lot_rk повторяет LotsRKSyncRun.java: двустороннее слияние
+          LotRK ↔ ИзвещенияЗаказыНомераИзделий с обогащением из «Извещение».
         </div>
       </div>
 
@@ -408,6 +430,7 @@ export default function CrossSync() {
                   <option value="addrows">addrows — дозаливка новых строк</option>
                   <option value="full">full — полная перезаливка</option>
                   <option value="upsert">upsert — обновление и вставка по ключу</option>
+                  <option value="lot_rk">lot_rk — LotsRK: двустороннее слияние партий</option>
                 </select>
                 <input
                   className="form-control form-control-sm"
@@ -434,6 +457,54 @@ export default function CrossSync() {
               </div>
             </div>
           </div>
+          {mode === 'lot_rk' && (
+            <div className="border rounded p-2 mt-3 small">
+              <div className="row g-2 align-items-end">
+                <div className="col-md-4">
+                  <label className="form-label form-label-sm mb-1" htmlFor="lotrk-mysql-table">
+                    Таблица на стороне MySQL (Журнал: ID, LotCode, Numbers, Count, Извещение, Use)
+                  </label>
+                  <input
+                    id="lotrk-mysql-table"
+                    className="form-control form-control-sm"
+                    value={lotRkMysqlTable}
+                    onChange={(e) => setLotRkMysqlTable(e.target.value)}
+                  />
+                </div>
+                <div className="col-md-4">
+                  <label className="form-label form-label-sm mb-1" htmlFor="lotrk-mssql-table">
+                    Таблица на стороне MSSQL (Код, КодПартииЗаказаRQ, НомераИзделий, Количество)
+                  </label>
+                  <input
+                    id="lotrk-mssql-table"
+                    className="form-control form-control-sm"
+                    value={lotRkMssqlTable}
+                    onChange={(e) => setLotRkMssqlTable(e.target.value)}
+                  />
+                </div>
+                <div className="col-md-4">
+                  <div className="form-check mb-0">
+                    <input
+                      className="form-check-input"
+                      type="checkbox"
+                      id="lotrk-lookup"
+                      checked={lotRkLookup}
+                      onChange={(e) => setLotRkLookup(e.target.checked)}
+                    />
+                    <label className="form-check-label" htmlFor="lotrk-lookup">
+                      Обогащение из таблицы «Извещение» (Name→Lot, Customer→Customer, Spc→Nomeklature)
+                    </label>
+                  </div>
+                </div>
+              </div>
+              <div className="text-muted mt-2">
+                Слияние по ключу ID ↔ Код: новые строки переносятся в обе стороны; расхождение
+                «Извещение» ↔ «КодПартииИзвещенияRQ» обновляется в MySQL (вместе с Use ← Включить);
+                после прогона обновляется контрольная таблица synctablesrq (Sync_Status=100,
+                LastSync, Work=false), если она есть на MySQL-сервере.
+              </div>
+            </div>
+          )}
           {sourceConn && targetConn && (
             <div className="small text-muted mt-2">
               Направление: <b>{sourceConn.name}</b> ({sourceConn.kind.toUpperCase()}) →{' '}
@@ -465,10 +536,12 @@ export default function CrossSync() {
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
-                disabled={running || selected.size === 0}
+                disabled={running || (mode === 'lot_rk' ? !lotRkMysqlTable.trim() || !lotRkMssqlTable.trim() : selected.size === 0)}
                 onClick={handleRun}
               >
-                {running ? 'Запуск...' : 'Запустить синхронизацию (' + selected.size + ')'}
+                {running
+                  ? 'Запуск...'
+                  : 'Запустить синхронизацию (' + (mode === 'lot_rk' ? 1 : selected.size) + ')'}
               </button>
             </div>
           </div>
@@ -673,7 +746,12 @@ export default function CrossSync() {
                   {runs.map((run) => (
                     <tr key={run.id}>
                       <td>{run.id}</td>
-                      <td className="fw-semibold">{run.source_table}</td>
+                      <td className="fw-semibold">
+                        {run.source_table}
+                        {run.target_table && run.target_table !== run.source_table
+                          ? ' → ' + run.target_table
+                          : ''}
+                      </td>
                       <td className="small">
                         {run.source_name || '#' + run.source_connection_id} →{' '}
                         {run.target_name || '#' + run.target_connection_id}
