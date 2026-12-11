@@ -288,7 +288,7 @@ async def api_upload_mdb(
     name: Annotated[str | None, Form()] = None,
     read_only: Annotated[bool, Form()] = True,
 ) -> dict[str, Any]:
-    """Загружает файл .mdb/.accdb на сервер и регистрирует подключение mdb (P4.4)."""
+    """Загружает файл Access (.mdb/.accdb/.qcc/.run) на сервер и регистрирует подключение mdb (P4.4, Этап 16)."""
     actor = resolve_request_user(request)
     content_length_raw = request.headers.get("content-length")
     content_length = (
@@ -381,7 +381,7 @@ async def api_import_mdb_staging(
 
 @router.get("/mdb/capabilities")
 async def api_mdb_capabilities() -> dict[str, Any]:
-    """Определяет платформу сервера и доступный режим работы с .mdb (mdbtools / Windows pyodbc) (P4.7)."""
+    """Определяет платформу и доступные режимы работы с Access: pyodbc (Windows), mdbtools (Linux), чистый Python (access-parser) (P4.7, Этап 16)."""
     return await asyncio.to_thread(get_mdb_capabilities)
 
 

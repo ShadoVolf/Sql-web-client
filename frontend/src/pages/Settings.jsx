@@ -235,10 +235,10 @@ function ConnectionForm({ initial, busy, onCancel, onSubmit, onTest }) {
                 : form.pathMode === 'folder'
                   ? form.kind === 'sqlite'
                     ? 'Папка с файлами БД (.db, .sqlite, .sqlite3, .db3)'
-                    : 'Папка с файлами .mdb / .accdb'
+                    : 'Папка с файлами Access (.mdb / .accdb / .qcc / .run)'
                   : form.kind === 'sqlite'
                     ? 'Файл БД SQLite'
-                    : 'Файл .mdb / .accdb'}
+                    : 'Файл Access (.mdb / .accdb / .qcc / .run)'}
             </label>
             <input
               type="text"

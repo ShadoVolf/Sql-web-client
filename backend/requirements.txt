@@ -18,6 +18,10 @@ python-multipart>=0.0.9
 # ibm_db>=3.2        (IBM Db2, P1.5)
 dbf>=0.98
 
+# Чистый Python-парсер .mdb/.accdb (Этап 16): чтение Access без pyodbc,
+# Microsoft Access Database Engine и системных утилит mdbtools
+access-parser>=0.0.6
+
 # Планировщик заданий (Этап 5)
 APScheduler>=3.10
 

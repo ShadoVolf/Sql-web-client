@@ -78,7 +78,15 @@ def test_mdb_parsers_and_missing_tools(tmp_path: Path, monkeypatch: pytest.Monke
     mdb_file.write_bytes(b"Standard Jet DB")
     monkeypatch.setattr(shutil, "which", lambda _tool: None)
 
-    adapter = MdbAdapter(ConnectionConfig(kind="mdb", file_path=str(mdb_file)))
+    # Этап 16: авто-режим без mdbtools переключается на чистый Python (access-parser),
+    # поэтому для проверки ошибки явно требуем mdbtools
+    adapter = MdbAdapter(
+        ConnectionConfig(
+            kind="mdb",
+            file_path=str(mdb_file),
+            params={"mdb_backend": "mdbtools"},
+        )
+    )
     with pytest.raises(UnsupportedDriverError):
         adapter.connect()
 

@@ -12,7 +12,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /srv/app
 
-# Утилиты mdbtools для чтения .mdb в Linux (P4.5)
+# Утилиты mdbtools для приоритетного чтения .mdb в Linux (P4.5);
+# без них бэкенд автоматически переключается на чистый Python (access-parser, Этап 16)
 RUN apt-get update && apt-get install -y --no-install-recommends mdbtools && rm -rf /var/lib/apt/lists/*
 
 # Зависимости отдельным слоем для кеша сборки

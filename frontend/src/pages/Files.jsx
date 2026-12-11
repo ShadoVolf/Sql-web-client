@@ -487,10 +487,14 @@ export default function Files() {
       <div className="card">
         <div className="card-header d-flex justify-content-between align-items-center">
           <div className="d-flex flex-wrap align-items-center gap-2">
-            <span className="fw-semibold">Загрузка файла Microsoft Access (.mdb / .accdb)</span>
+            <span className="fw-semibold">Загрузка файла Microsoft Access (.mdb / .accdb / .qcc / .run)</span>
             {mdbCaps && (
               <span className="badge text-bg-secondary border">
-                {mdbCaps.platform}: {mdbCaps.backend} ({mdbCaps.read_write_supported ? 'чтение и запись' : 'только чтение'})
+                {mdbCaps.platform}: {{
+                  pyodbc: 'pyodbc + Access Engine',
+                  mdbtools: 'mdbtools',
+                  python: 'чистый Python (access-parser)',
+                }[mdbCaps.backend] || mdbCaps.backend} ({mdbCaps.read_write_supported ? 'чтение и запись' : 'только чтение'})
               </span>
             )}
           </div>
@@ -522,17 +526,17 @@ export default function Files() {
                 await loadFileConnections();
                 fetchMdbLimits().then(setMdbLimits).catch(() => {});
               } catch (err) {
-                setError(err.message || 'Ошибка загрузки файла .mdb');
+                setError(err.message || 'Ошибка загрузки файла Access');
               } finally {
                 setBusy(false);
               }
             }}
           >
             <div className="col-md-4">
-              <label className="form-label form-label-sm">Файл .mdb / .accdb</label>
+              <label className="form-label form-label-sm">Файл .mdb / .accdb / .qcc / .run</label>
               <input
                 type="file"
-                accept=".mdb,.accdb"
+                accept=".mdb,.accdb,.qcc,.run"
                 className="form-control form-control-sm"
                 onChange={(e) => setMdbFile(e.target.files?.[0] || null)}
                 required
@@ -562,7 +566,7 @@ export default function Files() {
                 </label>
               </div>
               <button type="submit" className="btn btn-sm btn-primary" disabled={busy || !mdbFile}>
-                Загрузить .mdb
+                Загрузить файл Access
               </button>
             </div>
           </form>

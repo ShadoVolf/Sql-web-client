@@ -1,4 +1,6 @@
-"""Адаптер Microsoft Access (.mdb / .accdb): mdbtools (Linux) и pyodbc (Windows) (P4.5, P4.7)."""
+"""Адаптер Microsoft Access (.mdb / .accdb): mdbtools (Linux), pyodbc (Windows)
+и чистый Python через access-parser - без Access Database Engine и системных пакетов
+(P4.5, P4.7, Этап 16)."""
 
 from __future__ import annotations
 
@@ -11,6 +13,8 @@ import sqlite3
 import subprocess
 from collections.abc import Sequence
 from contextlib import contextmanager
+from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 from time import monotonic
 from typing import Any, Literal
@@ -31,14 +35,30 @@ from app.db.adapters.base import (
     register_adapter,
 )
 
-MdbBackend = Literal["mdbtools", "pyodbc"]
+MdbBackend = Literal["mdbtools", "pyodbc", "python"]
 
-# Расширения файлов Microsoft Access для режима папки (P11.3)
-MDB_FILE_EXTENSIONS = {".mdb", ".accdb"}
+# Расширения файлов Microsoft Access для режима папки (P11.3);
+# .qcc и .run - нестандартные расширения баз Access (Этап 16)
+MDB_FILE_EXTENSIONS = {".mdb", ".accdb", ".qcc", ".run"}
+
+# Псевдонимы значения params.mdb_backend (Этап 16)
+MDB_BACKEND_ALIASES: dict[str, MdbBackend] = {
+    "pyodbc": "pyodbc",
+    "windows": "pyodbc",
+    "odbc": "pyodbc",
+    "mdbtools": "mdbtools",
+    "linux": "mdbtools",
+    "python": "python",
+    "pure": "python",
+    "pure-python": "python",
+    "purepython": "python",
+    "access-parser": "python",
+    "accessparser": "python",
+}
 
 
 def scan_mdb_folder(folder: Path) -> list[Path]:
-    """Отсортированный список файлов .mdb/.accdb в папке (P11.3)."""
+    """Отсортированный список файлов Access (.mdb/.accdb/.qcc/.run) в папке (P11.3, Этап 16)."""
     items = [
         entry
         for entry in folder.iterdir()
@@ -55,15 +75,27 @@ _CREATE_TABLE_RE = re.compile(
 
 
 def detect_mdb_backend(preferred: str | None = None) -> MdbBackend:
-    """Автоматически определяет бэкенд Access по ОС: Windows -> pyodbc, иначе -> mdbtools."""
+    """Выбирает бэкенд чтения Access (P4.7, Этап 16).
+
+    Явное предпочтение (params.mdb_backend) имеет приоритет: "pyodbc"/"windows"/"odbc",
+    "mdbtools"/"linux", "python"/"pure" (чистый Python: без pyodbc, Access Database Engine
+    и системных пакетов). Значение "auto" (по умолчанию) берет первый доступный из цепочки
+    pyodbc + ODBC-драйвер Access -> mdbtools -> access-parser; если ничего не установлено,
+    возвращается платформенный вариант, чтобы подключение выдало понятную ошибку установки.
+    """
     pref = (preferred or "auto").strip().lower()
-    if pref in {"pyodbc", "windows", "odbc"}:
-        return "pyodbc"
-    if pref in {"mdbtools", "linux"}:
-        return "mdbtools"
-    if platform.system().lower() == "windows":
-        return "pyodbc"
-    return "mdbtools"
+    platform_default: MdbBackend = (
+        "pyodbc" if platform.system().lower() == "windows" else "mdbtools"
+    )
+    if pref == "auto":
+        if _pyodbc_access_available():
+            return "pyodbc"
+        if _mdbtools_available():
+            return "mdbtools"
+        if _access_parser_available():
+            return "python"
+        return platform_default
+    return MDB_BACKEND_ALIASES.get(pref, platform_default)
 
 
 def _import_pyodbc() -> Any:
@@ -71,9 +103,51 @@ def _import_pyodbc() -> Any:
         import pyodbc
     except ImportError as exc:
         raise UnsupportedDriverError(
-            "Драйвер pyodbc не установлен. Установите pyodbc и Microsoft Access Database Engine."
+            "Драйвер pyodbc не установлен. Установите pyodbc и Microsoft Access Database Engine "
+            "или используйте чистый Python-бэкенд: pip install access-parser "
+            "(params.mdb_backend='python')."
         ) from exc
     return pyodbc
+
+
+def _pyodbc_access_available() -> bool:
+    """True, если pyodbc установлен и найден ODBC-драйвер Access (Этап 16)."""
+    try:
+        pyodbc_mod = _import_pyodbc()
+        find_access_odbc_driver(pyodbc_mod)
+    except UnsupportedDriverError:
+        return False
+    return True
+
+
+def _import_access_parser() -> Any:
+    """Импортирует чистый Python-парсер MDB (access-parser, Этап 16)."""
+    try:
+        from access_parser import AccessParser
+    except ImportError as exc:
+        raise UnsupportedDriverError(
+            "Пакет access-parser не установлен (pip install access-parser). Он позволяет "
+            "читать .mdb без pyodbc/Access Database Engine и без системных утилит mdbtools."
+        ) from exc
+    return AccessParser
+
+
+def _access_parser_available() -> bool:
+    """True, если доступен чистый Python-бэкенд чтения Access (Этап 16)."""
+    try:
+        _import_access_parser()
+    except UnsupportedDriverError:
+        return False
+    return True
+
+
+def _mdbtools_available() -> bool:
+    """True, если системные утилиты mdbtools установлены (Этап 16)."""
+    try:
+        check_mdbtools_installed()
+    except UnsupportedDriverError:
+        return False
+    return True
 
 
 def find_access_odbc_driver(pyodbc_mod: Any, preferred: str | None = None) -> str:
@@ -95,42 +169,64 @@ def find_access_odbc_driver(pyodbc_mod: Any, preferred: str | None = None) -> st
 
 
 def get_mdb_capabilities() -> dict[str, Any]:
-    """Возвращает информацию о платформе и доступном способе работы с .mdb."""
-    sys_name = platform.system()
-    backend = detect_mdb_backend("auto")
-    if backend == "pyodbc":
-        available = False
-        driver_name: str | None = None
-        detail = ""
-        try:
-            pyodbc_mod = _import_pyodbc()
-            driver_name = find_access_odbc_driver(pyodbc_mod)
-            available = True
-        except UnsupportedDriverError as exc:
-            detail = exc.message
-        return {
-            "platform": sys_name,
-            "backend": "pyodbc",
-            "read_write_supported": True,
-            "available": available,
-            "driver": driver_name,
-            "detail": detail,
-        }
+    """Возвращает платформу и карту доступных способов работы с Access (P4.7, Этап 16).
 
-    available = False
-    detail = ""
+    Совместимость: ключи platform/backend/read_write_supported/available/driver/detail
+    описывают выбранный бэкенд (как раньше); новый ключ backends содержит проверку
+    всех трех вариантов: pyodbc (Windows, чтение и запись), mdbtools (Linux) и
+    python (access-parser, без внешних зависимостей).
+    """
+    sys_name = platform.system()
+
+    pyodbc_info: dict[str, Any] = {
+        "available": False,
+        "read_write_supported": True,
+        "driver": None,
+        "detail": "",
+    }
+    try:
+        pyodbc_mod = _import_pyodbc()
+        driver_name = find_access_odbc_driver(pyodbc_mod)
+        pyodbc_info["available"] = True
+        pyodbc_info["driver"] = driver_name
+    except UnsupportedDriverError as exc:
+        pyodbc_info["detail"] = exc.message
+
+    mdbtools_info: dict[str, Any] = {
+        "available": False,
+        "read_write_supported": False,
+        "driver": "mdbtools",
+        "detail": "",
+    }
     try:
         check_mdbtools_installed()
-        available = True
+        mdbtools_info["available"] = True
     except UnsupportedDriverError as exc:
-        detail = exc.message
+        mdbtools_info["detail"] = exc.message
+
+    python_info: dict[str, Any] = {
+        "available": False,
+        "read_write_supported": False,
+        "driver": "access-parser (чистый Python)",
+        "detail": "",
+    }
+    try:
+        _import_access_parser()
+        python_info["available"] = True
+    except UnsupportedDriverError as exc:
+        python_info["detail"] = exc.message
+
+    backends = {"pyodbc": pyodbc_info, "mdbtools": mdbtools_info, "python": python_info}
+    backend = detect_mdb_backend("auto")
+    chosen = backends[backend]
     return {
         "platform": sys_name,
-        "backend": "mdbtools",
-        "read_write_supported": False,
-        "available": available,
-        "driver": "mdbtools",
-        "detail": detail,
+        "backend": backend,
+        "read_write_supported": bool(chosen["read_write_supported"]),
+        "available": bool(chosen["available"]),
+        "driver": chosen["driver"],
+        "detail": chosen["detail"],
+        "backends": backends,
     }
 
 
@@ -336,6 +432,57 @@ def parse_mdb_export_csv(
     return headers, rows
 
 
+# ---------------- Чистый Python-бэкенд (access-parser, Этап 16) ----------------
+
+# Типы колонок Jet (младший байт типа, как в mdbtools): в Jet3 0x0A - TEXT,
+# 0x0C - MEMO, в Jet4 наоборот
+_JET_TYPES: dict[int, str] = {
+    0x01: "BOOLEAN",  # Yes/No
+    0x02: "INTEGER",  # Byte (беззнаковый байт)
+    0x03: "INTEGER",  # Integer (16 бит)
+    0x04: "INTEGER",  # Long Integer (32 бита)
+    0x05: "NUMERIC",  # Currency
+    0x06: "REAL",  # Single
+    0x07: "REAL",  # Double
+    0x08: "DATETIME",  # Date/Time
+    0x09: "BLOB",  # Binary
+    0x0A: "TEXT",  # Text (Jet3) / Memo (Jet4)
+    0x0B: "BLOB",  # OLE
+    0x0C: "TEXT",  # Memo (Jet3) / Text (Jet4)
+    0x0E: "BLOB",  # Complex (вложения)
+    0x0F: "BLOB",  # GUID
+    0x11: "NUMERIC",  # Decimal (96 бит, 17 байт)
+}
+
+
+def _jet_column_type(
+    jet_type: int, length: int | None, version: int | None
+) -> tuple[str, int | None]:
+    """Нормализует тип колонки Jet из access-parser (Этап 16)."""
+    base = _JET_TYPES.get(int(jet_type or 0), "TEXT")
+    max_len = int(length) if length else None
+    if base == "TEXT" and max_len:
+        # В Jet4+ длина текстовых колонок хранится в байтах UTF-16: символов вдвое меньше
+        if (version or 4) >= 4 and max_len % 2 == 0 and max_len > 255:
+            max_len //= 2
+        return f"VARCHAR({max_len})", max_len
+    if base in {"BOOLEAN", "INTEGER", "REAL", "NUMERIC", "DATETIME"}:
+        # Числовые и временные типы имеют фиксированный размер
+        return base, None
+    return base, max_len
+
+
+def _normalize_parser_value(value: Any) -> Any:
+    """Приводит значение access-parser к типам, безопасным для SQLite-зеркала (Этап 16)."""
+    if isinstance(value, datetime):
+        return value.isoformat(sep=" ")
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return float(value)
+    return value
+
+
 def check_mdbtools_installed() -> dict[str, str]:
     """Проверяет наличие CLI-утилит mdbtools в PATH."""
     bins: dict[str, str] = {}
@@ -348,7 +495,9 @@ def check_mdbtools_installed() -> dict[str, str]:
             bins[tool] = found
     if missing:
         raise UnsupportedDriverError(
-            f"Для чтения .mdb в Linux требуются утилиты mdbtools (не найдены: {', '.join(missing)})"
+            f"Для чтения .mdb в Linux требуются утилиты mdbtools (не найдены: {', '.join(missing)}). "
+            "Альтернатива без системных пакетов: pip install access-parser "
+            "(params.mdb_backend='python')"
         )
     return bins
 
@@ -440,7 +589,8 @@ def _prepare_access_select(
 
 
 class MdbAdapter(ConnectionAdapter):
-    """Адаптер файлов .mdb/.accdb: автовыбор mdbtools (Linux) или pyodbc+Access (Windows)."""
+    """Адаптер файлов .mdb/.accdb/.qcc/.run: автовыбор pyodbc (Windows), mdbtools (Linux)
+    или чистого Python-парсера access-parser (без внешних инструментов, Этап 16)."""
 
     kind = "mdb"
 
@@ -481,6 +631,8 @@ class MdbAdapter(ConnectionAdapter):
         self._odbc_conn: Any = None
         self._odbc_driver: str = ""
         self._active_cursor: Any = None
+        # Кэш чистых Python-парсеров access-parser по файлам (Этап 16)
+        self._parsers: dict[str, Any] = {}
 
     @property
     def backend(self) -> MdbBackend:
@@ -555,6 +707,84 @@ class MdbAdapter(ConnectionAdapter):
                 except Exception:
                     pass
 
+    # ---------------- Чистый Python-бэкенд (access-parser, Этап 16) ----------------
+
+    def _access_parser_for(self, file: Path) -> Any:
+        """Возвращает (с кэшем) AccessParser для файла Access."""
+        key = str(file).casefold()
+        parser = self._parsers.get(key)
+        if parser is None:
+            access_parser_cls = _import_access_parser()
+            try:
+                parser = access_parser_cls(str(file))
+            except Exception as exc:
+                raise ConnectionFailedError(
+                    f"Не удалось разобрать файл Access ({file.name}): {exc}"
+                ) from exc
+            self._parsers[key] = parser
+        return parser
+
+    @staticmethod
+    def _parser_table_names(parser: Any) -> list[str]:
+        """Пользовательские таблицы файла из каталога access-parser."""
+        names = [str(name) for name in parser.catalog]
+        return [name for name in names if not name.startswith(("MSys", "~"))]
+
+    @staticmethod
+    def _parser_table_obj(parser: Any, table: str) -> Any:
+        """Объект таблицы access-parser по имени без учета регистра."""
+        folded = _unquote(table.strip()).casefold()
+        for name in parser.catalog:
+            if str(name).casefold() == folded:
+                return parser.get_table(name)
+        raise QueryExecutionError(f"Таблица '{table}' не найдена в файле Access")
+
+    def _parser_columns(self, table_obj: Any) -> tuple[list[ColumnInfo], list[str]]:
+        """Колонки и первичный ключ таблицы через access-parser."""
+        version = int(getattr(table_obj, "version", 4) or 4)
+        cols: list[ColumnInfo] = []
+        for _idx, col in sorted(table_obj.columns.items()):
+            norm_type, max_len = _jet_column_type(
+                int(col.get("type") or 0), col.get("length"), version
+            )
+            cols.append(
+                ColumnInfo(
+                    name=str(col["col_name_str"]),
+                    data_type=norm_type,
+                    nullable=True,
+                    primary_key=False,
+                    max_length=max_len,
+                )
+            )
+        pk_names = [str(p) for p in (table_obj.primary_keys or [])]
+        pk_folded = {p.casefold() for p in pk_names}
+        for col in cols:
+            if col.name.casefold() in pk_folded:
+                col.primary_key = True
+                col.nullable = False
+        return cols, pk_names
+
+    @staticmethod
+    def _parser_rows(table_obj: Any) -> tuple[list[str], list[list[Any]]]:
+        """Читает все строки таблицы через access-parser."""
+        data = table_obj.parse()
+        headers = [
+            str(col["col_name_str"]) for _idx, col in sorted(table_obj.columns.items())
+        ]
+        column_values: list[list[Any]] = []
+        for name in headers:
+            values = data.get(name)
+            column_values.append(list(values) if isinstance(values, (list, tuple)) else [])
+        row_count = max((len(values) for values in column_values), default=0)
+        rows = [
+            [
+                _normalize_parser_value(values[i] if i < len(values) else None)
+                for values in column_values
+            ]
+            for i in range(row_count)
+        ]
+        return headers, rows
+
     def connect(self) -> None:
         if self.is_folder_mode:
             folder = self._folder
@@ -563,6 +793,8 @@ class MdbAdapter(ConnectionAdapter):
                 raise ConnectionFailedError(f"Папка .mdb не найдена: {folder}")
             if self._backend == "mdbtools":
                 check_mdbtools_installed()
+            elif self._backend == "python":
+                _import_access_parser()
             self._connected = True
             self._in_transaction = False
             return
@@ -592,6 +824,12 @@ class MdbAdapter(ConnectionAdapter):
                 ) from exc
             return
 
+        if self._backend == "python":
+            _import_access_parser()
+            self._connected = True
+            self._in_transaction = False
+            return
+
         check_mdbtools_installed()
         self._connected = True
 
@@ -613,6 +851,7 @@ class MdbAdapter(ConnectionAdapter):
         self._schema_cache = None
         self._schema_cache_by_file.clear()
         self._loaded_mirror_files.clear()
+        self._parsers.clear()
         self._connected = False
         self._in_transaction = False
 
@@ -670,6 +909,8 @@ class MdbAdapter(ConnectionAdapter):
             latency_ms = int((monotonic() - started) * 1000)
             if self._backend == "pyodbc":
                 ver = f"MS Access (pyodbc: {self._odbc_driver}, таблиц: {len(tables)})"
+            elif self._backend == "python":
+                ver = f"MS Access (python/access-parser, таблиц: {len(tables)})"
             else:
                 ver = f"MS Access (mdbtools, таблиц: {len(tables)})"
             return TestConnectionResult(ok=True, latency_ms=latency_ms, server_version=ver)
@@ -699,7 +940,7 @@ class MdbAdapter(ConnectionAdapter):
         if database:
             candidate = folder / database
             if not candidate.is_file():
-                for ext in (".mdb", ".accdb"):
+                for ext in sorted(MDB_FILE_EXTENSIONS):
                     alt = folder / f"{database}{ext}"
                     if alt.is_file():
                         candidate = alt
@@ -761,6 +1002,13 @@ class MdbAdapter(ConnectionAdapter):
                 finally:
                     cur.close()
 
+        if self._backend == "python":
+            parser = self._access_parser_for(file)
+            return [
+                TableInfo(name=name, schema=None, table_type="table")
+                for name in self._parser_table_names(parser)
+            ]
+
         stdout = self._run_tool(["mdb-tables", "-1", str(file)])
         return [
             TableInfo(name=name, schema=None, table_type="table")
@@ -815,6 +1063,13 @@ class MdbAdapter(ConnectionAdapter):
                 return tables
             finally:
                 cur.close()
+
+        if self._backend == "python":
+            parser = self._access_parser_for(self.file_path)
+            return [
+                TableInfo(name=name, schema=None, table_type="table")
+                for name in self._parser_table_names(parser)
+            ]
 
         stdout = self._run_tool(["mdb-tables", "-1", str(self.file_path)])
         return [
@@ -913,6 +1168,11 @@ class MdbAdapter(ConnectionAdapter):
             finally:
                 cur.close()
 
+        if self._backend == "python":
+            table_obj = self._parser_table_obj(self._access_parser_for(self.file_path), canonical)
+            cols_parser, _pk = self._parser_columns(table_obj)
+            return cols_parser
+
         schema = self._ensure_schema_cache()
         entry = schema.get(canonical.casefold())
         if entry is None:
@@ -958,6 +1218,11 @@ class MdbAdapter(ConnectionAdapter):
                 finally:
                     cur.close()
 
+        if self._backend == "python":
+            table_obj = self._parser_table_obj(self._access_parser_for(file), canonical)
+            cols_parser, _pk = self._parser_columns(table_obj)
+            return cols_parser
+
         schema = self._schema_cache_for_file(file)
         entry = schema.get(canonical.casefold())
         if entry is None:
@@ -976,6 +1241,16 @@ class MdbAdapter(ConnectionAdapter):
         if self.is_folder_mode:
             file, clean_table = self._resolve_folder_ref(table, database)
             canonical = self._canonical_table_name_in_file(file, clean_table)
+            if self._backend == "python":
+                table_obj = self._parser_table_obj(self._access_parser_for(file), canonical)
+                _cols, pk_names = self._parser_columns(table_obj)
+                if not pk_names:
+                    return []
+                return [
+                    IndexInfo(
+                        name=f"pk_{canonical}", columns=pk_names, unique=True, primary=True
+                    )
+                ]
             schema = self._schema_cache_for_file(file)
             entry = schema.get(canonical.casefold())
             return list(entry[1]) if entry else []
@@ -1022,6 +1297,13 @@ class MdbAdapter(ConnectionAdapter):
             finally:
                 cur.close()
 
+        if self._backend == "python":
+            table_obj = self._parser_table_obj(self._access_parser_for(self.file_path), canonical)
+            _cols, pk_names = self._parser_columns(table_obj)
+            if not pk_names:
+                return []
+            return [IndexInfo(name=f"pk_{canonical}", columns=pk_names, unique=True, primary=True)]
+
         schema = self._ensure_schema_cache()
         entry = schema.get(canonical.casefold())
         return list(entry[1]) if entry else []
@@ -1043,6 +1325,10 @@ class MdbAdapter(ConnectionAdapter):
         if self._backend == "pyodbc":
             qres = self.select(f"SELECT * FROM [{canonical}]", timeout_ms=timeout_ms)
             return qres.columns, qres.rows
+
+        if self._backend == "python":
+            table_obj = self._parser_table_obj(self._access_parser_for(self.file_path), canonical)
+            return self._parser_rows(table_obj)
 
         cols_meta = self.list_columns(canonical)
         timeout_s = max(1.0, timeout_ms / 1000.0) if timeout_ms else None
@@ -1070,6 +1356,10 @@ class MdbAdapter(ConnectionAdapter):
                     return headers, rows
                 finally:
                     cur.close()
+
+        if self._backend == "python":
+            table_obj = self._parser_table_obj(self._access_parser_for(file), canonical)
+            return self._parser_rows(table_obj)
 
         cols_meta = self._list_columns_for_file(file, canonical)
         timeout_s = max(1.0, timeout_ms / 1000.0) if timeout_ms else None
@@ -1272,8 +1562,8 @@ class MdbAdapter(ConnectionAdapter):
             )
         if self._backend != "pyodbc":
             raise ReadOnlyViolationError(
-                "Через mdbtools на Linux доступен только режим чтения .mdb; "
-                "запись поддерживается на Windows через pyodbc и драйвер Access"
+                "Через mdbtools или чистый Python-парсер (access-parser) доступен только "
+                "режим чтения .mdb; запись поддерживается через pyodbc и драйвер Access (Windows)"
             )
         if not self.is_connected:
             self.connect()
@@ -1314,7 +1604,7 @@ class MdbAdapter(ConnectionAdapter):
         self._ensure_writable()
         if self._backend != "pyodbc":
             raise ReadOnlyViolationError(
-                "Через mdbtools на Linux доступен только режим чтения .mdb"
+                "Через mdbtools или чистый Python-парсер (access-parser) доступен только режим чтения .mdb"
             )
         from app.db.adapters.sqlite import _split_sql_statements
 
