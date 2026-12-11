@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { fetchConnections } from '../api/connections.js';
+import { createJob } from '../api/jobs.js';
 import {
   clearCrossLiveLog,
   clearCrossRuns,
+  fetchCrossFieldMap,
   fetchCrossLiveLogEntries,
   fetchCrossLiveLogs,
   fetchCrossRuns,
@@ -42,8 +44,13 @@ const MODE_HINTS = {
   addrows: 'Дозаливка новых строк: переносятся строки с ключом больше максимума приемника (AddRows из Java-версии).',
   full: 'Полная перезаливка: приемник очищается, данные переносятся пакетами (FULL из Java-версии).',
   upsert: 'Обновление существующих и вставка отсутствующих строк по ключу.',
-  lot_rk: 'LotsRK (LotsRKSyncRun.java): двустороннее слияние mySQL LotRK <-> MSSQL ИзвещенияЗаказыНомераИзделий по ключу ID <-> Код. Новые строки переносятся в обе стороны; расхождение Извещение <-> КодПартииИзвещенияRQ обновляется в mySQL (вместе с Use <- Включить); новые строки mySQL обогащаются из таблицы Извещение (Name->Lot, Customer->Customer, Spc->Nomeklature); после прогона обновляется контрольная таблица synctablesrq (Sync_Status=100, LastSync, Work=false).',
+  lot_rk: 'Только для пары LotRK <-> ИзвещенияЗаказыНомераИзделий: двустороннее слияние партий (LotsRKSyncRun.java).',
 };
+
+// Режим lot_rk (Этап 14) - только для пары LotRK <-> ИзвещенияЗаказыНомераИзделий
+function isLotRkPair(mysqlTable, mssqlTable) {
+  return String(mysqlTable || '').trim().toLowerCase() === 'lotrk';
+}
 
 // Вкладка «MSSQL ↔ MySQL» (Этап 12): перекрестная синхронизация таблиц
 // между серверными СУБД по логике Java-проекта Main (Admin/DB/Sync):
@@ -61,9 +68,18 @@ export default function CrossSync() {
   const [stopOnError, setStopOnError] = useState(false);
   const [batchSize, setBatchSize] = useState(2000);
   // Режим lot_rk (LotsRKSyncRun.java): имена таблиц по сторонам и обогащение
+  // Этап 14: lot_rk доступен только для пары LotRK <-> ИзвещенияЗаказыНомераИзделий
   const [lotRkMysqlTable, setLotRkMysqlTable] = useState('LotRK');
   const [lotRkMssqlTable, setLotRkMssqlTable] = useState('ИзвещенияЗаказыНомераИзделий');
   const [lotRkLookup, setLotRkLookup] = useState(true);
+  // Сопоставление полей (Этап 14): просмотр карты для выбранной таблицы
+  const [fieldMap, setFieldMap] = useState(null);
+  const [fieldMapTable, setFieldMapTable] = useState(null);
+  const [fieldMapBusy, setFieldMapBusy] = useState(false);
+  // Расписание (Этап 14): перекрестная синхронизация задается в планировщик
+  const [scheduleType, setScheduleType] = useState('cron');
+  const [scheduleValue, setScheduleValue] = useState('0 5 * * *');
+  const [scheduling, setScheduling] = useState(false);
   const [checking, setChecking] = useState(false);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState(null);
@@ -150,6 +166,111 @@ export default function CrossSync() {
     });
   }
 
+  // ---------- сопоставление полей (Этап 14) ----------
+
+  async function handleShowFieldMap(tableName) {
+    if (!sourceId || !targetId) {
+      setError('Выберите источник и приемник');
+      return;
+    }
+    const targetName =
+      mode === 'lot_rk'
+        ? (sourceConn?.kind === 'mssql' ? lotRkMysqlTable : lotRkMssqlTable)
+        : tableName;
+    setFieldMapBusy(true);
+    setError(null);
+    try {
+      const report = await fetchCrossFieldMap({
+        sourceId: Number(sourceId),
+        targetId: Number(targetId),
+        table: tableName,
+        targetTable: targetName,
+        sourceDb: sourceDb || undefined,
+        targetDb: targetDb || undefined,
+      });
+      setFieldMap(report);
+      setFieldMapTable(tableName);
+    } catch (err) {
+      setError((err && (err.message || err.code)) || 'Не удалось получить сопоставление полей');
+    } finally {
+      setFieldMapBusy(false);
+    }
+  }
+
+  // ---------- расписание (Этап 14) ----------
+
+  function buildScheduleValue() {
+    if (scheduleType === 'once') {
+      const moment = new Date(scheduleValue);
+      return Number.isNaN(moment.getTime()) ? '' : moment.toISOString();
+    }
+    return scheduleValue.trim();
+  }
+
+  async function handleSchedule() {
+    if (!sourceId || !targetId) {
+      setError('Выберите источник и приемник');
+      return;
+    }
+    if (mode === 'lot_rk') {
+      if (!isLotRkPair(lotRkMysqlTable, lotRkMssqlTable)) {
+        setError('Режим lot_rk доступен только для таблицы LotRK (MySQL) <-> ИзвещенияЗаказыНомераИзделий (MSSQL)');
+        return;
+      }
+    }
+    const value = buildScheduleValue();
+    if (!value) {
+      setError('Укажите время запуска (однократно) или cron-выражение');
+      return;
+    }
+    const tables =
+      mode === 'lot_rk'
+        ? [
+            {
+              source: sourceConn?.kind === 'mssql' ? lotRkMssqlTable : lotRkMysqlTable,
+              target: sourceConn?.kind === 'mssql' ? lotRkMysqlTable : lotRkMssqlTable,
+            },
+          ]
+        : [...selected];
+    if (!tables.length) {
+      setError('Отметьте хотя бы одну таблицу в статусах');
+      return;
+    }
+    setScheduling(true);
+    setError(null);
+    try {
+      const job = await createJob({
+        name:
+          'Перекрестная синхронизация ' +
+          (mode === 'lot_rk' ? 'LotRK' : tables.length + ' табл.') +
+          ' (' + scheduleType + ')',
+        type: 'cross_sync',
+        connection_id: null,
+        payload: {
+          source: { connection_id: Number(sourceId), database: sourceDb || null },
+          target: { connection_id: Number(targetId), database: targetDb || null },
+          tables,
+          mode,
+          stop_on_error: stopOnError,
+          batch_size: Number(batchSize) || 2000,
+          ...(mode === 'lot_rk' ? { lot_rk_options: { lookup: lotRkLookup } } : {}),
+        },
+        schedule_type: scheduleType,
+        schedule_value: value,
+        enabled: true,
+      });
+      setInfo(
+        'Задание планировщика #' + job.id + ' создано: запуск ' +
+        (scheduleType === 'cron' ? 'по cron ' + scheduleValue : scheduleType === 'once' ? 'однократно' : 'по интервалу') +
+        '. Управление - на странице «Задания».'
+      );
+    } catch (err) {
+      setError((err && (err.message || err.code)) || 'Не удалось создать задание планировщика');
+    } finally {
+      setScheduling(false);
+    }
+  }
+
   function selectAll() {
     setSelected(new Set(tables.filter((t) => !t.issues?.length || t.recommended_mode).map((t) => t.table)));
   }
@@ -162,8 +283,10 @@ export default function CrossSync() {
       return;
     }
     if (mode === 'lot_rk') {
-      if (!lotRkMysqlTable.trim() || !lotRkMssqlTable.trim()) {
-        setError('Укажите имена таблиц: на стороне MySQL и на стороне MSSQL');
+      // Этап 14: lot_rk - только для пары LotRK <-> ИзвещенияЗаказыНомераИзделий;
+      // остальным таблицам MSSQL - стандартные режимы addrows/full/upsert
+      if (!isLotRkPair(lotRkMysqlTable, lotRkMssqlTable)) {
+        setError('Режим lot_rk доступен только для таблицы LotRK (MySQL) <-> ИзвещенияЗаказыНомераИзделий (MSSQL)');
         return;
       }
     } else if (selected.size === 0) {
@@ -345,13 +468,6 @@ export default function CrossSync() {
     <div className="d-flex flex-column gap-3">
       <div>
         <h1 className="h4 mb-1">MSSQL ↔ MySQL: перекрестная синхронизация</h1>
-        <div className="small text-muted">
-          Перенос данных между серверными СУБД по логике Admin/DB/Sync (Java): статус по числу
-          строк, дозаливка новых строк, полная перезаливка; живой лог и журнал прогонов,
-          остановка в процессе. Прогон каждой таблицы пишет отдельную запись журнала.
-          Режим lot_rk повторяет LotsRKSyncRun.java: двустороннее слияние
-          LotRK ↔ ИзвещенияЗаказыНомераИзделий с обогащением из «Извещение».
-        </div>
       </div>
 
       {error && <div className="alert alert-danger py-2 mb-0">{error}</div>}
@@ -424,13 +540,21 @@ export default function CrossSync() {
                 <select
                   className="form-select form-select-sm"
                   value={mode}
-                  onChange={(e) => setMode(e.target.value)}
+                  onChange={(e) => {
+                    const nextMode = e.target.value;
+                    setMode(nextMode);
+                    // Этап 14: lot_rk - только для пары LotRK <-> ИзвещенияЗаказыНомераИзделий
+                    if (nextMode === 'lot_rk') {
+                      setLotRkMysqlTable('LotRK');
+                      setLotRkMssqlTable('ИзвещенияЗаказыНомераИзделий');
+                    }
+                  }}
                   title={MODE_HINTS[mode]}
                 >
                   <option value="addrows">addrows — дозаливка новых строк</option>
                   <option value="full">full — полная перезаливка</option>
                   <option value="upsert">upsert — обновление и вставка по ключу</option>
-                  <option value="lot_rk">lot_rk — LotsRK: двустороннее слияние партий</option>
+                  <option value="lot_rk">lot_rk — LotRK ↔ ИзвещенияЗаказыНомераИзделий</option>
                 </select>
                 <input
                   className="form-control form-control-sm"
@@ -536,7 +660,7 @@ export default function CrossSync() {
               <button
                 type="button"
                 className="btn btn-sm btn-primary"
-                disabled={running || (mode === 'lot_rk' ? !lotRkMysqlTable.trim() || !lotRkMssqlTable.trim() : selected.size === 0)}
+                disabled={running || (mode === 'lot_rk' ? !isLotRkPair(lotRkMysqlTable, lotRkMssqlTable) : selected.size === 0)}
                 onClick={handleRun}
               >
                 {running
@@ -555,6 +679,7 @@ export default function CrossSync() {
                   <th>Приемник, строк</th>
                   <th>Статус</th>
                   <th>Режим</th>
+                  <th style={{ width: 90 }}>Поля</th>
                   <th>Примечания</th>
                 </tr>
               </thead>
@@ -597,6 +722,17 @@ export default function CrossSync() {
                         <span className="small text-success">ok</span>
                       )}
                     </td>
+                    <td>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline-secondary"
+                        disabled={fieldMapBusy}
+                        title="Показать сопоставление полей для этой таблицы"
+                        onClick={() => handleShowFieldMap(table.table)}
+                      >
+                        Поля
+                      </button>
+                    </td>
                     <td className="small text-muted">
                       {table.issues?.length ? table.issues.join('; ') : ''}
                     </td>
@@ -607,6 +743,147 @@ export default function CrossSync() {
           </div>
         </div>
       )}
+
+      {/* Сопоставление полей (Этап 14): карта полей выбранной таблицы */}
+      {fieldMap && (
+        <div className="card">
+          <div className="card-header d-flex justify-content-between align-items-center gap-2">
+            <span className="fw-semibold">
+              Сопоставление полей: {fieldMapTable}
+              {fieldMap.table && fieldMapTable !== fieldMap.table ? ' (' + fieldMap.table + ')' : ''}
+            </span>
+            <button
+              type="button"
+              className="btn-close"
+              aria-label="Закрыть"
+              onClick={() => setFieldMap(null)}
+            />
+          </div>
+          <div className="card-body">
+            <div className="small mb-2">
+              Стратегия при прогоне:
+              {fieldMap.map_table?.found ? (
+                <span className="badge text-bg-success ms-1">map-таблица «{fieldMap.map_table.table}» ({fieldMap.map_table.side === 'source' ? 'источник' : 'приемник'})</span>
+              ) : fieldMap.table && String(fieldMap.table).toLowerCase() === 'lotrk' ? (
+                <span className="badge text-bg-info ms-1">встроенная карта LotsFields</span>
+              ) : fieldMap.positional?.possible ? (
+                <span className="badge text-bg-info ms-1">позиционное слияние (getTableFields)</span>
+              ) : (
+                <span className="badge text-bg-secondary ms-1">по именам колонок</span>
+              )}
+              {fieldMap.positional?.reason && !fieldMap.positional.possible && (
+                <span className="text-warning ms-2">{fieldMap.positional.reason}</span>
+              )}
+            </div>
+            <table className="table table-sm mb-0" style={{ maxWidth: 640 }}>
+              <thead>
+                <tr>
+                  <th>Колонка источника</th>
+                  <th>Колонка приемника</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(fieldMap.map_table?.found
+                  ? Object.entries(fieldMap.map_table.map)
+                  : fieldMap.positional?.possible
+                    ? Object.entries(fieldMap.positional.map || {})
+                    : fieldMap.source_columns.map((name) => {
+                        const target = fieldMap.target_columns.find(
+                          (t) => t.toLowerCase() === name.toLowerCase()
+                        );
+                        return [name, target || name];
+                      })
+                ).map(([source, target]) => (
+                  <tr key={source}>
+                    <td>{source}</td>
+                    <td>{target}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!fieldMap.map_table?.found && fieldMap.map_table?.reason && (
+              <div className="small text-muted mt-2">
+                Map-таблица полей «{fieldMap.map_table.table}»: {fieldMap.map_table.reason}. Задать
+                карту можно таблицей с колонками (table_name, source, target) в одной из баз — имя
+                задается ключом app_settings cross_sync.field_map_table.
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Расписание (Этап 14): перекрестная синхронизация задается в планировщик */}
+      <div className="card">
+        <div className="card-header fw-semibold">Запуск по расписанию</div>
+        <div className="card-body">
+          <div className="row g-2 align-items-end">
+            <div className="col-md-3">
+              <label className="form-label form-label-sm mb-1">Тип расписания</label>
+              <select
+                className="form-select form-select-sm"
+                value={scheduleType}
+                onChange={(e) => setScheduleType(e.target.value)}
+              >
+                <option value="once">Однократно</option>
+                <option value="cron">Cron-выражение</option>
+                <option value="interval">Интервал</option>
+              </select>
+            </div>
+            <div className="col-md-4">
+              {scheduleType === 'once' && (
+                <>
+                  <label className="form-label form-label-sm mb-1">Дата и время запуска</label>
+                  <input
+                    type="datetime-local"
+                    className="form-control form-control-sm"
+                    value={scheduleValue}
+                    onChange={(e) => setScheduleValue(e.target.value)}
+                  />
+                </>
+              )}
+              {scheduleType === 'cron' && (
+                <>
+                  <label className="form-label form-label-sm mb-1">Cron (мин час день месяц день недели)</label>
+                  <input
+                    className="form-control form-control-sm font-monospace"
+                    value={scheduleValue}
+                    onChange={(e) => setScheduleValue(e.target.value)}
+                    placeholder="0 5 * * *"
+                  />
+                </>
+              )}
+              {scheduleType === 'interval' && (
+                <>
+                  <label className="form-label form-label-sm mb-1">Интервал, секунд</label>
+                  <input
+                    type="number"
+                    min="1"
+                    className="form-control form-control-sm"
+                    value={scheduleValue}
+                    onChange={(e) => setScheduleValue(e.target.value)}
+                  />
+                </>
+              )}
+            </div>
+            <div className="col-md-5">
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-primary"
+                disabled={scheduling || !sourceId || !targetId || (mode === 'lot_rk' ? false : selected.size === 0)}
+                title="Создать задание планировщика с текущими параметрами (режим, таблицы, режим и batchSize)"
+                onClick={handleSchedule}
+              >
+                {scheduling ? 'Создание...' : 'Создать задание в планировщике'}
+              </button>
+              <div className="form-text">
+                Задание типа cross_sync запускает синхронизацию выбранных таблиц с текущими
+                параметрами (режим {mode}{mode === 'lot_rk' ? ', пара LotRK' : ', таблиц: ' + selected.size});
+                прогон каждой таблицы пишет отдельную запись журнала.
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
 
       {/* Живой лог */}
       <div className="d-flex flex-column gap-2">

@@ -214,6 +214,87 @@ async def api_cross_run(payload: dict[str, Any], request: Request) -> dict[str, 
     }
 
 
+@router.get("/field-map")
+async def api_cross_field_map(
+    request: Request,
+    source_id: int = Query(..., description="Подключение источника"),
+    target_id: int = Query(..., description="Подключение приемника"),
+    table: str = Query(..., min_length=1, max_length=200, description="Таблица источника"),
+    target_table: str | None = Query(default=None, description="Таблица приемника (lot_rk)"),
+    source_db: str | None = Query(default=None),
+    target_db: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """Сопоставление полей таблицы без запуска прогона (Этап 14).
+
+    Показывает, какая стратегия будет применена: явная карта отсутствует,
+    поэтому цепочка такая: map-таблица с полями в одной из баз ->
+    встроенная карта LotsFields (LotRK) -> позиционное слияние по колонкам
+    (getTableFields из SyncLots.java) -> по именам без учета регистра.
+    """
+    pool_manager = _get_pool_manager(request)
+
+    def _run() -> dict[str, Any]:
+        from app.services.connections import get_connection, get_connection_config
+        from app.services.cross_field_map import (
+            builtin_target_table,
+            load_field_map_from_db,
+            positional_field_map,
+        )
+
+        src_stored = get_connection(int(source_id))
+        dst_stored = get_connection(int(target_id))
+        src_config = get_connection_config(int(source_id))
+        dst_config = get_connection_config(int(target_id))
+        resolved_table = (table or "").strip()
+        resolved_target = (target_table or "").strip() or resolved_table
+        with (
+            pool_manager.checkout(int(source_id), src_config) as src_adapter,
+            pool_manager.checkout(int(target_id), dst_config) as dst_adapter,
+        ):
+            src_columns = [
+                c.name
+                for c in src_adapter.list_columns(resolved_table, database=source_db)
+            ]
+            dst_columns = [
+                c.name
+                for c in dst_adapter.list_columns(resolved_target, database=target_db)
+            ]
+            db_map = load_field_map_from_db(
+                src_adapter,
+                dst_adapter,
+                source_kind=src_stored.kind,
+                target_kind=dst_stored.kind,
+                source_table=resolved_table,
+                target_table=resolved_target,
+                source_database=source_db,
+                target_database=target_db,
+            )
+            positional, reason = positional_field_map(src_columns, dst_columns)
+        builtin_pair = builtin_target_table(resolved_table)
+        return {
+            "kind": "cross_sync_field_map",
+            "table": resolved_table,
+            "target_table": resolved_target,
+            "builtin_table_pair": builtin_pair,
+            "map_table": {
+                "found": bool(db_map["map"]),
+                "side": db_map["side"],
+                "table": db_map["table"],
+                "reason": db_map["reason"],
+                "map": db_map["map"],
+            },
+            "positional": {
+                "possible": positional is not None,
+                "reason": reason,
+                "map": positional,
+            },
+            "source_columns": src_columns,
+            "target_columns": dst_columns,
+        }
+
+    return await asyncio.to_thread(_run)
+
+
 @router.post("/runs/{run_id}/stop", dependencies=[Depends(require_editor)])
 async def api_cross_stop(run_id: int, request: Request) -> dict[str, Any]:
     """Останавливает активный прогон перекрестной синхронизации (Этап 12)."""

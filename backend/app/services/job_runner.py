@@ -104,6 +104,18 @@ def execute_job_payload(
             db_path=db_path,
             user="scheduler",
         )
+    if job.type == "cross_sync":
+        from app.services.cross_sync import run_cross_sync_job
+
+        # перекрестная синхронизация MSSQL <-> MySQL по расписанию (Этап 14):
+        # каждая таблица пишет отдельную запись cross_sync_runs и отдельный
+        # живой лог, задание фиксирует сводку в job_runs
+        return run_cross_sync_job(
+            job.payload,
+            pool_manager,
+            db_path=db_path,
+            user="scheduler",
+        )
     config = get_connection_config(job.connection_id, db_path=db_path)
 
     if job.type == "query":

@@ -44,6 +44,7 @@ from app.db.adapters.base import ColumnInfo
 from app.services.alerts import ALERT_CLIENT
 from app.services.audit import log_error, log_operation
 from app.services.connections import get_connection, get_connection_config
+from app.services.cross_field_map import resolve_column_map
 from app.services.events import publish_event
 from app.services.sql_dialect import (
     build_insert_sql,
@@ -548,6 +549,10 @@ def run_cross_sync(
             http_status=400,
         )
     target_table = (target_table or table).strip() or table
+    if mode == "lot_rk":
+        # Этап 14: lot_rk - только для таблицы LotRK; остальным таблицам -
+        # стандартные режимы (addrows/full/upsert)
+        _ensure_lot_rk_table(table, target_table, lot_rk_options or {})
     src_id = int(source["connection_id"])
     dst_id = int(target["connection_id"])
     src_stored = get_connection(src_id, db_path=db_path)
@@ -755,6 +760,213 @@ def run_cross_sync(
         CROSS_RUN_REGISTRY.unregister(run_id)
 
 
+# ---------- Прогон по заданию планировщика (Этап 14) ----------
+
+
+def parse_cross_table_entry(entry: Any) -> tuple[str, str]:
+    """Разбирает элемент списка tables: строка либо пара {source, target}."""
+    if isinstance(entry, dict):
+        source_name = str(entry.get("source") or "").strip()
+        target_name = str(entry.get("target") or "").strip() or source_name
+        return source_name, target_name
+    name = str(entry).strip()
+    return name, name
+
+
+def run_cross_sync_job(
+    payload: dict[str, Any],
+    pool_manager: Any,
+    *,
+    db_path: Any = None,
+    user: str = "scheduler",
+) -> dict[str, Any]:
+    """Перекрестная синхронизация по заданию планировщика (Этап 14).
+
+    payload совпадает с телом POST /api/cross-sync/run: source/target
+    (connection_id, database), tables (строки либо пары {source, target}),
+    mode (addrows | full | upsert | lot_rk), stop_on_error, batch_size,
+    column_map, lot_rk_options. Прогон каждой таблицы пишет отдельную запись
+    cross_sync_runs и отдельный живой лог; таблица, которая уже
+    синхронизируется, пропускается (как в ручном запуске из API).
+    Возвращает сводку для job_runs задания.
+    """
+    source = payload.get("source") or {}
+    target = payload.get("target") or {}
+    if "connection_id" not in source or "connection_id" not in target:
+        raise AppError(
+            code="invalid_cross_sync_request",
+            message="payload.source.connection_id и payload.target.connection_id обязательны",
+            http_status=400,
+        )
+    mode = str(payload.get("mode") or "addrows")
+    if mode not in CROSS_SYNC_MODES:
+        raise AppError(
+            code="invalid_cross_sync_mode",
+            message=f"Неизвестный режим перекрестной синхронизации: {mode!r}",
+            http_status=400,
+        )
+    stop_on_error = bool(payload.get("stop_on_error", False))
+    try:
+        batch_size = int(payload.get("batch_size") or DEFAULT_BATCH_SIZE)
+    except (TypeError, ValueError):
+        batch_size = DEFAULT_BATCH_SIZE
+    batch_size = max(1, batch_size)
+    column_map = payload.get("column_map") or None
+    if not isinstance(column_map, dict):
+        column_map = None
+    lot_rk_options = payload.get("lot_rk_options") or None
+    if not isinstance(lot_rk_options, dict):
+        lot_rk_options = None
+
+    table_pairs = [parse_cross_table_entry(entry) for entry in (payload.get("tables") or [])]
+    table_pairs = [(s, t) for s, t in table_pairs if s and t]
+    if not table_pairs:
+        raise AppError(
+            code="invalid_cross_sync_request",
+            message="Список tables пуст: укажите хотя бы одну таблицу",
+            http_status=400,
+        )
+
+    src_stored = get_connection(int(source["connection_id"]), db_path=db_path)
+    dst_stored = get_connection(int(target["connection_id"]), db_path=db_path)
+    for kind in (src_stored.kind, dst_stored.kind):
+        if kind not in CROSS_SYNC_KINDS:
+            raise AppError(
+                code="cross_sync_kind_unsupported",
+                message=(
+                    "Перекрестная синхронизация поддерживает типы "
+                    f"{', '.join(CROSS_SYNC_KINDS)}; получен {kind}"
+                ),
+                http_status=400,
+            )
+
+    results: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    for source_table, target_table in table_pairs:
+        try:
+            run_id = try_start_cross_run(
+                mode=mode,
+                source_connection_id=int(source["connection_id"]),
+                target_connection_id=int(target["connection_id"]),
+                source_table=source_table,
+                target_table=target_table,
+                user=user,
+                db_path=db_path,
+            )
+        except AppError as exc:
+            if exc.code == "cross_sync_already_running":
+                skipped.append({"table": source_table, "reason": exc.message})
+                continue
+            results.append(
+                {
+                    "table": source_table,
+                    "target_table": target_table,
+                    "run_id": None,
+                    "status": "error",
+                    "message": exc.message,
+                }
+            )
+            continue
+        try:
+            outcome = run_cross_sync(
+                source,
+                target,
+                pool_manager,
+                table=source_table,
+                mode=mode,
+                run_id=run_id,
+                user=user,
+                stop_on_error=stop_on_error,
+                batch_size=batch_size,
+                column_map=column_map,
+                target_table=target_table,
+                lot_rk_options=lot_rk_options,
+                db_path=db_path,
+            )
+            results.append(
+                {
+                    "table": source_table,
+                    "target_table": target_table,
+                    "run_id": run_id,
+                    "status": outcome.get("status", "error"),
+                    "message": outcome.get("message", ""),
+                    "inserted": outcome.get("inserted", 0),
+                    "updated": outcome.get("updated", 0),
+                    "failed": outcome.get("failed", 0),
+                }
+            )
+        except Exception as exc:  # noqa: BLE001 - остальные таблицы продолжают
+            logger.error(
+                "Перекрестная синхронизация таблицы %s (run %s) упала: %s",
+                source_table,
+                run_id,
+                exc,
+                exc_info=True,
+            )
+            results.append(
+                {
+                    "table": source_table,
+                    "target_table": target_table,
+                    "run_id": run_id,
+                    "status": "error",
+                    "message": f"{type(exc).__name__}: {exc}",
+                }
+            )
+
+    ok_count = sum(1 for item in results if item.get("status") == "ok")
+    error_count = sum(1 for item in results if item.get("status") == "error")
+    stopped_count = sum(1 for item in results if item.get("status") == "stopped")
+    summary_status = "ok" if error_count == 0 and ok_count > 0 else ("error" if error_count else "ok")
+    message = (
+        f"Таблиц {len(results)}: ok {ok_count}, ошибок {error_count}, "
+        f"остановлено {stopped_count}, пропущено {len(skipped)}"
+    )
+    return {
+        "kind": "cross_sync_job",
+        "status": summary_status,
+        "mode": mode,
+        "message": message,
+        "tables_ok": ok_count,
+        "tables_error": error_count,
+        "tables_stopped": stopped_count,
+        "skipped": len(skipped),
+        "results": results,
+        "skipped_details": skipped,
+    }
+
+
+def _ensure_lot_rk_table(
+    table: str,
+    target_table: str,
+    options: dict[str, Any],
+    *,
+    src_kind: str | None = None,
+    dst_kind: str | None = None,
+) -> None:
+    """Режим lot_rk допустим только для пары LotRK <-> ИзвещенияЗаказыНомераИзделий.
+
+    Требование Этапа 14: перекрестная синхронизация lot_rk - только для
+    таблицы lotrk; остальным таблицам MSSQL - стандартные режимы addrows/
+    full/upsert. mySQL-имя берется из опций либо определяется по паре
+    (одно из двух имен обязано быть LotRK без учета регистра).
+    """
+    mysql_table = str(options.get("mysql_table") or "").strip()
+    if mysql_table:
+        candidates = {mysql_table.casefold()}
+    else:
+        candidates = {table.casefold(), target_table.casefold()}
+    if "lotrk" not in candidates:
+        raise AppError(
+            code="cross_sync_lot_rk_table_only",
+            message=(
+                "Режим lot_rk доступен только для пары LotRK (mySQL) <-> "
+                "ИзвещенияЗаказыНомераИзделий (MSSQL); для остальных таблиц "
+                "используются стандартные режимы addrows/full/upsert"
+            ),
+            http_status=400,
+        )
+
+
 def _run_table(
     run: _CrossRun,
     src_adapter: Any,
@@ -796,23 +1008,47 @@ def _run_table(
         )
         target_exists = True
 
-    mapping = _column_map(src_columns, run.column_map)
+    src_rows = _count_rows(src_adapter, src_qualified)
+    # Колонки приемника перечитываются после возможного создания таблицы
+    dst_columns: list[ColumnInfo] = (
+        dst_adapter.list_columns(target_table, database=target.get("database")) if target_exists else []
+    )
+
+    # Сопоставление полей (Этап 14, логика SyncLots.java): явная карта ->
+    # map-таблица с полями в одной из баз -> LotsFields для LotRK ->
+    # позиционное слияние по колонкам -> по именам без учета регистра
+    resolved_map, map_strategy, map_info = resolve_column_map(
+        explicit=run.column_map,
+        source_columns=[c.name for c in src_columns],
+        target_columns=[c.name for c in dst_columns],
+        source_table=source_table,
+        target_table=target_table,
+        source_kind=src_kind,
+        target_kind=dst_kind,
+        source_adapter=src_adapter,
+        target_adapter=dst_adapter,
+        source_database=source.get("database"),
+        target_database=target.get("database"),
+        db_path=db_path,
+    )
+    mapping = _column_map(src_columns, resolved_map)
     if not mapping:
         raise AppError(
             code="cross_sync_no_columns",
             message=f"Таблица {table} не содержит колонок",
             http_status=400,
         )
-    run.log(
-        f"Карта колонок: {len(mapping)}; ключей: "
-        f"{', '.join(c.name for c in src_columns if c.primary_key) or 'нет'}",
-        phase="prepare",
+    strategy_note = (
+        f", map-таблица {map_info['table']} ({map_info['side']})"
+        if map_strategy == "map_table"
+        else ""
     )
-
-    src_rows = _count_rows(src_adapter, src_qualified)
-    # Колонки приемника перечитываются после возможного создания таблицы
-    dst_columns: list[ColumnInfo] = (
-        dst_adapter.list_columns(target_table, database=target.get("database")) if target_exists else []
+    mismatch_note = f"; {map_info['reason']} - сопоставление по именам" if map_info.get("reason") else ""
+    run.log(
+        f"Карта колонок ({len(mapping)}): стратегия {map_strategy}{strategy_note}; "
+        f"ключей: {', '.join(c.name for c in src_columns if c.primary_key) or 'нет'}"
+        f"{mismatch_note}",
+        phase="prepare",
     )
     dst_folds = {c.name.casefold() for c in dst_columns}
     common_pairs = [(s, t) for s, t in mapping if t.casefold() in dst_folds] if target_exists else mapping

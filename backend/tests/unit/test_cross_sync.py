@@ -593,3 +593,275 @@ def test_lot_rk_control_table_updated(lot_rk_env: dict) -> None:
     assert row[1] == "false"
     assert row[2]  # Duration записан
     assert row[3]  # LastSync записан
+
+
+# ---------- Этап 14: ограничение lot_rk, планировщик, сопоставление полей ----------
+
+
+def test_lot_rk_only_for_lotrk(lot_rk_env: dict) -> None:
+    """Режим lot_rk отклоняется для таблиц, отличных от LotRK (Этап 14)."""
+    run_id = try_start_cross_run(
+        mode="lot_rk",
+        source_connection_id=lot_rk_env["source"]["connection_id"],
+        target_connection_id=lot_rk_env["target"]["connection_id"],
+        source_table="items",
+        target_table="items",
+        user="tester",
+        db_path=lot_rk_env["db"],
+    )
+    with pytest.raises(AppError) as exc_info:
+        run_cross_sync(
+            lot_rk_env["source"],
+            lot_rk_env["target"],
+            lot_rk_env["pool"],
+            table="items",
+            mode="lot_rk",
+            run_id=run_id,
+            user="tester",
+            db_path=lot_rk_env["db"],
+        )
+    assert exc_info.value.code == "cross_sync_lot_rk_table_only"
+
+
+def test_lot_rk_case_insensitive_allowed(lot_rk_env: dict) -> None:
+    """Имя таблицы LotRK распознается без учета регистра."""
+    run_id = try_start_cross_run(
+        mode="lot_rk",
+        source_connection_id=lot_rk_env["source"]["connection_id"],
+        target_connection_id=lot_rk_env["target"]["connection_id"],
+        source_table="lotrk",
+        target_table="ИзвещенияЗаказыНомераИзделий",
+        user="tester",
+        db_path=lot_rk_env["db"],
+    )
+    result = run_cross_sync(
+        lot_rk_env["source"],
+        lot_rk_env["target"],
+        lot_rk_env["pool"],
+        table="lotrk",
+        mode="lot_rk",
+        run_id=run_id,
+        user="tester",
+        target_table="ИзвещенияЗаказыНомераИзделий",
+        batch_size=2,
+        db_path=lot_rk_env["db"],
+    )
+    assert result["status"] == "ok"
+
+
+def test_run_cross_sync_job_per_table_journal(env: dict) -> None:
+    """Задание планировщика: прогон каждой таблицы - отдельная запись журнала."""
+    # вторая таблица в источнике
+    src = sqlite3.connect(env["src"].params["file_path"])
+    try:
+        src.execute("CREATE TABLE tags (id INTEGER PRIMARY KEY, label TEXT)")
+        src.execute("INSERT INTO tags (id, label) VALUES (1, 'a'), (2, 'b')")
+        src.commit()
+    finally:
+        src.close()
+    from app.services.cross_sync import run_cross_sync_job
+
+    summary = run_cross_sync_job(
+        {
+            "source": env["source"],
+            "target": env["target"],
+            "tables": ["items", "tags"],
+            "mode": "full",
+        },
+        env["pool"],
+        db_path=env["db"],
+        user="scheduler",
+    )
+    assert summary["status"] == "ok"
+    assert summary["tables_ok"] == 2
+    runs = list_cross_runs(limit=10, db_path=env["db"])
+    tables = {item["source_table"] for item in runs}
+    assert {"items", "tags"} <= tables
+
+
+def test_run_cross_sync_job_skips_running(env: dict) -> None:
+    """Таблица, которая уже синхронизируется, пропускается (как в API)."""
+    from app.services.cross_sync import run_cross_sync_job
+
+    run_id = try_start_cross_run(
+        mode="addrows",
+        source_connection_id=env["source"]["connection_id"],
+        target_connection_id=env["target"]["connection_id"],
+        source_table="items",
+        target_table="items",
+        user="tester",
+        db_path=env["db"],
+    )
+    summary = run_cross_sync_job(
+        {
+            "source": env["source"],
+            "target": env["target"],
+            "tables": ["items"],
+            "mode": "full",
+        },
+        env["pool"],
+        db_path=env["db"],
+    )
+    assert summary["status"] == "ok"
+    assert summary["skipped"] == 1
+    # прибираемся: зарегистрированный прогон закрываем как ошибку-заглушку
+    from app.services.cross_sync import finish_cross_run
+
+    finish_cross_run(run_id, status="error", message="cleanup", db_path=env["db"])
+
+
+def test_run_cross_sync_job_validates_mode(env: dict) -> None:
+    from app.core.errors import AppError
+    from app.services.cross_sync import run_cross_sync_job
+
+    with pytest.raises(AppError) as exc_info:
+        run_cross_sync_job(
+            {
+                "source": env["source"],
+                "target": env["target"],
+                "tables": ["items"],
+                "mode": "nope",
+            },
+            env["pool"],
+            db_path=env["db"],
+        )
+    assert exc_info.value.code == "invalid_cross_sync_mode"
+
+
+def test_field_map_positional_strategy(env: dict) -> None:
+    """Позиционное слияние полей (getTableFields из SyncLots.java)."""
+    # приемник с тем же числом колонок, но другим именем второй колонки:
+    # позиционное слияние сопоставит их по порядку
+    dst = sqlite3.connect(env["dst_db"])
+    try:
+        dst.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, caption TEXT)")
+        dst.commit()
+    finally:
+        dst.close()
+    from app.services.cross_field_map import positional_field_map
+
+    mapping, reason = positional_field_map(["id", "title"], ["id", "caption"])
+    assert reason is None
+    assert mapping == {"id": "id", "title": "caption"}
+
+    # несовпадение числа колонок -> откат к сопоставлению по именам
+    mapping2, reason2 = positional_field_map(["id", "title"], ["id", "caption", "extra"])
+    assert mapping2 is None
+    assert "несовпадение" in reason2
+
+
+def test_field_map_builtin_lot_rk() -> None:
+    """Встроенная карта LotsFields для LotRK (SyncLots.java)."""
+    from app.services.cross_field_map import builtin_field_map, builtin_target_table
+
+    assert builtin_target_table("LotRK") == "ИзвещенияЗаказыНомераИзделий"
+    assert builtin_target_table("nomeklatura_rk") == "Номенклатура"
+    fields = builtin_field_map("LotRK")
+    assert fields["ID"] == "Код"
+    assert fields["LotCode"] == "КодПартииЗаказаRQ"
+    assert fields["Извещение"] == "КодПартииИзвещенияRQ"
+    assert builtin_field_map("items") is None
+
+
+def test_field_map_table_in_target_db(env: dict) -> None:
+    """Map-таблица с полями в одной из баз (отдельная логика, Этап 14)."""
+    dst = sqlite3.connect(env["dst_db"])
+    try:
+        dst.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, caption TEXT)")
+        dst.execute(
+            "CREATE TABLE TableFields (table_name TEXT, source TEXT, target TEXT)"
+        )
+        dst.execute(
+            "INSERT INTO TableFields (table_name, source, target) VALUES ('items', 'title', 'caption')"
+        )
+        dst.commit()
+    finally:
+        dst.close()
+    from app.services.connections import get_connection_config
+    from app.services.cross_field_map import load_field_map_from_db
+
+    with (
+        env["pool"].checkout(
+            env["source"]["connection_id"],
+            get_connection_config(env["source"]["connection_id"], db_path=env["db"]),
+        ) as src_adapter,
+        env["pool"].checkout(
+            env["target"]["connection_id"],
+            get_connection_config(env["target"]["connection_id"], db_path=env["db"]),
+        ) as dst_adapter,
+    ):
+        result = load_field_map_from_db(
+            src_adapter,
+            dst_adapter,
+            source_kind="sqlite",
+            target_kind="sqlite",
+            source_table="items",
+            target_table="items",
+            source_database=None,
+            target_database=None,
+            db_path=env["db"],
+        )
+    assert result["map"] is not None
+    assert result["map"] == {"title": "caption"}
+    assert result["side"] == "target"
+
+
+def test_resolve_column_map_strategy_chain(env: dict) -> None:
+    """Цепочка: явная карта приоритетнее встроенной и позиционной."""
+    from app.services.connections import get_connection_config as _gcc
+    from app.services.cross_field_map import resolve_column_map
+
+    with (
+        env["pool"].checkout(
+            env["source"]["connection_id"], _gcc(env["source"]["connection_id"], db_path=env["db"])
+        ) as src_adapter,
+        env["pool"].checkout(
+            env["target"]["connection_id"], _gcc(env["target"]["connection_id"], db_path=env["db"])
+        ) as dst_adapter,
+    ):
+        resolved, strategy, _ = resolve_column_map(
+            explicit={"title": "name"},
+            source_columns=["id", "title"],
+            target_columns=["id", "title"],
+            source_table="items",
+            target_table="items",
+            source_kind="sqlite",
+            target_kind="sqlite",
+            source_adapter=src_adapter,
+            target_adapter=dst_adapter,
+            db_path=env["db"],
+        )
+        assert strategy == "explicit"
+        assert resolved == {"title": "name"}
+
+        # без явной карты для items стратегия позиционная (число колонок совпало)
+        resolved2, strategy2, _ = resolve_column_map(
+            explicit=None,
+            source_columns=["id", "title"],
+            target_columns=["id", "title"],
+            source_table="items",
+            target_table="items",
+            source_kind="sqlite",
+            target_kind="sqlite",
+            source_adapter=src_adapter,
+            target_adapter=dst_adapter,
+            db_path=env["db"],
+        )
+        assert strategy2 == "positional"
+        assert resolved2 == {"id": "id", "title": "title"}
+
+        # LotRK - встроенная карта
+        resolved3, strategy3, _ = resolve_column_map(
+            explicit=None,
+            source_columns=["ID", "LotCode"],
+            target_columns=["Код", "КодПартииЗаказаRQ"],
+            source_table="LotRK",
+            target_table="ИзвещенияЗаказыНомераИзделий",
+            source_kind="mysql",
+            target_kind="mssql",
+            source_adapter=src_adapter,
+            target_adapter=dst_adapter,
+            db_path=env["db"],
+        )
+        assert strategy3 == "builtin_lots_fields"
+        assert resolved3["ID"] == "Код"

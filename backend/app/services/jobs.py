@@ -19,15 +19,31 @@ from app.services.schedules import (
     validate_schedule_value,
 )
 
-JOB_TYPES: tuple[str, ...] = ("query", "script", "sync")
+JOB_TYPES: tuple[str, ...] = ("query", "script", "sync", "cross_sync")
 SCHEDULE_TYPES: tuple[str, ...] = ("once", "cron", "interval")
 
 MAX_SQL_LENGTH = 200_000
+_MAX_TABLES = 1000
+
+# Ключи payload перекрестной синхронизации (Этап 14): совпадают с телом
+# POST /api/cross-sync/run, чтобы задание планировщика запускало тот же
+# сценарий, что и ручной запуск со вкладки «MSSQL <-> MySQL»
+CROSS_SYNC_PAYLOAD_KEYS: tuple[str, ...] = (
+    "source",
+    "target",
+    "tables",
+    "mode",
+    "stop_on_error",
+    "batch_size",
+    "column_map",
+    "lot_rk_options",
+)
 
 _ALLOWED_PAYLOAD_KEYS: dict[str, tuple[str, ...]] = {
     "query": ("sql", "limit", "timeout_ms"),
     "script": ("script", "timeout_ms"),
     "sync": ("sync_task_id",),
+    "cross_sync": CROSS_SYNC_PAYLOAD_KEYS,
 }
 
 
@@ -76,6 +92,81 @@ def _optional_positive_int(
     return value
 
 
+def _validate_cross_sync_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Проверяет payload задания перекрестной синхронизации (Этап 14).
+
+    Структура повторяет тело POST /api/cross-sync/run: source/target -
+    {connection_id, database?}, tables - список имен или пар {source, target},
+    mode - addrows | full | upsert | lot_rk. lot_rk допустим только для пары
+    LotRK <-> ИзвещенияЗаказыНомераИзделий (проверяется и в прогоне).
+    """
+    from app.services.cross_sync import CROSS_SYNC_MODES, parse_cross_table_entry
+
+    normalized: dict[str, Any] = {}
+    for key in ("source", "target"):
+        spec = payload.get(key)
+        if not isinstance(spec, dict) or "connection_id" not in spec:
+            raise _payload_error(
+                f"payload.{key}: требуется объект с connection_id перекрестной синхронизации"
+            )
+        connection_id = spec["connection_id"]
+        if isinstance(connection_id, bool) or not isinstance(connection_id, int) or connection_id <= 0:
+            raise _payload_error(f"payload.{key}.connection_id: требуется положительный идентификатор")
+        entry: dict[str, Any] = {"connection_id": connection_id}
+        database = spec.get("database")
+        if database is not None:
+            if not isinstance(database, str) or not database.strip():
+                raise _payload_error(f"payload.{key}.database: пустое значение недопустимо")
+            entry["database"] = database.strip()
+        normalized[key] = entry
+
+    mode = str(payload.get("mode") or "addrows")
+    if mode not in CROSS_SYNC_MODES:
+        raise _payload_error(
+            f"payload.mode: неизвестный режим {mode!r} (допустимо: {', '.join(CROSS_SYNC_MODES)})"
+        )
+    normalized["mode"] = mode
+
+    tables_raw = payload.get("tables")
+    if not isinstance(tables_raw, list) or not tables_raw:
+        raise _payload_error("payload.tables: требуется непустой список таблиц")
+    if len(tables_raw) > _MAX_TABLES:
+        raise _payload_error(f"payload.tables: не более {_MAX_TABLES} таблиц")
+    pairs = [parse_cross_table_entry(entry) for entry in tables_raw]
+    pairs = [(s, t) for s, t in pairs if s and t]
+    if not pairs:
+        raise _payload_error("payload.tables: не удалось разобрать имена таблиц")
+    if mode == "lot_rk":
+        names = {s.casefold() for s, _ in pairs} | {t.casefold() for _, t in pairs}
+        options = payload.get("lot_rk_options") or {}
+        mysql_table = str(options.get("mysql_table") or "").strip() if isinstance(options, dict) else ""
+        if mysql_table:
+            names = {mysql_table.casefold()}
+        if "lotrk" not in names:
+            raise _payload_error(
+                "payload.tables: режим lot_rk доступен только для пары LotRK <-> "
+                "ИзвещенияЗаказыНомераИзделий; для остальных таблиц используются "
+                "режимы addrows/full/upsert"
+            )
+    normalized["tables"] = tables_raw
+
+    batch_size = _optional_positive_int(payload, "batch_size", max_value=20000)
+    if batch_size is not None:
+        normalized["batch_size"] = batch_size
+    normalized["stop_on_error"] = bool(payload.get("stop_on_error", False))
+    column_map = payload.get("column_map")
+    if column_map is not None:
+        if not isinstance(column_map, dict):
+            raise _payload_error("payload.column_map: требуется объект {колонка источника: колонка приемника}")
+        normalized["column_map"] = {str(k): str(v) for k, v in column_map.items() if k and v}
+    lot_rk_options = payload.get("lot_rk_options")
+    if lot_rk_options is not None:
+        if not isinstance(lot_rk_options, dict):
+            raise _payload_error("payload.lot_rk_options: требуется объект с настройками lot_rk")
+        normalized["lot_rk_options"] = lot_rk_options
+    return normalized
+
+
 def validate_job_payload(job_type: str, payload: Any) -> dict[str, Any]:
     """Проверяет и нормализует параметры запуска по типу задания."""
     if job_type not in JOB_TYPES:
@@ -117,6 +208,10 @@ def validate_job_payload(job_type: str, payload: Any) -> dict[str, Any]:
             normalized["timeout_ms"] = timeout_ms
         return normalized
 
+    # cross_sync: перекрестная синхронизация MSSQL <-> MySQL (Этап 14)
+    if job_type == "cross_sync":
+        return _validate_cross_sync_payload(payload)
+
     # sync: выполняется движком синхронизации Этапа 6, параметры проверяются здесь
     task_id = payload.get("sync_task_id")
     if isinstance(task_id, bool) or not isinstance(task_id, int) or task_id <= 0:
@@ -124,6 +219,15 @@ def validate_job_payload(job_type: str, payload: Any) -> dict[str, Any]:
             "payload.sync_task_id: требуется положительный идентификатор задачи синхронизации"
         )
     return {"sync_task_id": task_id}
+
+
+def _validate_cross_sync_connection(connection_id: int | None, db_path: Path | None) -> None:
+    """Для перекрестной синхронизации подключение задается в payload (Этап 14).
+
+    connection_id задания не используется; корректность source/target
+    (существование подключений и их типы) проверяет прогон при запуске.
+    """
+    del connection_id, db_path
 
 
 def _prepare_schedule(
@@ -157,6 +261,9 @@ def _validate_connection(job_type: str, connection_id: int | None, db_path: Path
             message="Для задания типа query или script укажите connection_id",
             http_status=400,
         )
+    if job_type == "cross_sync":
+        _validate_cross_sync_connection(connection_id, db_path)
+        return
     if connection_id is not None:
         get_connection(connection_id, db_path=db_path)  # поднимает 404, если не найдено
 

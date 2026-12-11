@@ -57,3 +57,20 @@ export async function clearCrossLiveLog(runId) {
   const response = await api.delete('/cross-sync/live-logs/' + runId);
   return response.data;
 }
+
+// Сопоставление полей таблицы без запуска прогона (Этап 14): map-таблица
+// с полями в одной из баз, встроенная карта LotsFields (LotRK), позиционное
+// слияние по колонкам (getTableFields из SyncLots.java), по именам.
+export async function fetchCrossFieldMap({ sourceId, targetId, table, targetTable, sourceDb, targetDb }) {
+  const response = await api.get('/cross-sync/field-map', {
+    params: {
+      source_id: sourceId,
+      target_id: targetId,
+      table,
+      target_table: targetTable || undefined,
+      source_db: sourceDb || undefined,
+      target_db: targetDb || undefined,
+    },
+  });
+  return response.data;
+}
