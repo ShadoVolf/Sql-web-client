@@ -356,3 +356,240 @@ def test_invalid_mode_rejected(env: dict) -> None:
             db_path=env["db"],
         )
     assert exc_info.value.code == "invalid_cross_sync_mode"
+
+
+# ---------- режим lot_rk (LotsRKSyncRun.java) ----------
+
+LOT_RK_SQL_DDL = """
+CREATE TABLE "LotRK" (
+    "ID" INTEGER PRIMARY KEY,
+    "LotCode" TEXT,
+    "Numbers" TEXT,
+    "Count" INTEGER,
+    "Извещение" TEXT,
+    "Use" TEXT,
+    "Lot" TEXT,
+    "Customer" TEXT,
+    "Nomeklature" TEXT,
+    "_Date" TEXT,
+    "Notice" TEXT,
+    "Protokol_ID" TEXT
+);
+INSERT INTO "LotRK" ("ID","LotCode","Numbers","Count","Извещение","Use")
+    VALUES (1, 'L1', 'N-001', 10, NULL, '0'), (2, 'L2', 'N-002', 5, 'old', '1');
+CREATE TABLE "Извещение" (
+    "Code" TEXT PRIMARY KEY,
+    "Name" TEXT,
+    "Customer" TEXT,
+    "Spc" TEXT
+);
+INSERT INTO "Извещение" ("Code","Name","Customer","Spc")
+    VALUES ('L1', 'Партия 1', 'Заказчик А', 'Изделие X');
+"""
+
+LOT_RK_RQ_DDL = """
+CREATE TABLE "ИзвещенияЗаказыНомераИзделий" (
+    "Код" INTEGER PRIMARY KEY,
+    "КодПартииЗаказаRQ" TEXT,
+    "НомераИзделий" TEXT,
+    "Количество" INTEGER,
+    "КодПартииИзвещенияRQ" TEXT,
+    "Включить" TEXT
+);
+INSERT INTO "ИзвещенияЗаказыНомераИзделий"
+    ("Код","КодПартииЗаказаRQ","НомераИзделий","Количество","КодПартииИзвещенияRQ","Включить")
+    VALUES
+    (2, 'L2', 'N-002', 5, 'rq-777', '0'),
+    (3, 'L1', 'N-003', 7, NULL, NULL);
+"""
+
+
+@pytest.fixture()
+def lot_rk_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    """Пара sqlite: источник играет роль mySQL (LotRK), приемник - MSSQL."""
+    db_path = tmp_path / "service.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        apply_schema(conn)
+        conn.commit()
+    finally:
+        conn.close()
+    monkeypatch.setenv("DATABASE_PATH", str(db_path))
+    get_settings.cache_clear()
+
+    src_db = tmp_path / "mysql_side.db"
+    src = sqlite3.connect(src_db)
+    src.executescript(LOT_RK_SQL_DDL)
+    src.commit()
+    src.close()
+
+    dst_db = tmp_path / "mssql_side.db"
+    dst = sqlite3.connect(dst_db)
+    dst.executescript(LOT_RK_RQ_DDL)
+    dst.commit()
+    dst.close()
+
+    src_conn = create_connection("mysql-side", "sqlite", {"file_path": str(src_db)}, db_path=db_path)
+    dst_conn = create_connection("mssql-side", "sqlite", {"file_path": str(dst_db)}, db_path=db_path)
+    return {
+        "db": db_path,
+        "src_db": src_db,
+        "dst_db": dst_db,
+        "src": src_conn,
+        "dst": dst_conn,
+        "pool": ConnectionPoolManager(),
+        "source": {"connection_id": src_conn.id, "database": None},
+        "target": {"connection_id": dst_conn.id, "database": None},
+    }
+
+
+def _run_lot_rk(env: dict, **kwargs) -> dict:
+    run_id = try_start_cross_run(
+        mode="lot_rk",
+        source_connection_id=env["source"]["connection_id"],
+        target_connection_id=env["target"]["connection_id"],
+        source_table="LotRK",
+        target_table="ИзвещенияЗаказыНомераИзделий",
+        user="tester",
+        db_path=env["db"],
+    )
+    return run_cross_sync(
+        env["source"],
+        env["target"],
+        env["pool"],
+        table="LotRK",
+        mode="lot_rk",
+        run_id=run_id,
+        user="tester",
+        target_table="ИзвещенияЗаказыНомераИзделий",
+        batch_size=2,
+        db_path=env["db"],
+        **kwargs,
+    )
+
+
+def test_lot_rk_bidirectional_merge(lot_rk_env: dict) -> None:
+    """Слияние JoinData: новые строки в обе стороны, обновление расхождений."""
+    stats = _run_lot_rk(lot_rk_env)
+    assert stats["status"] == "ok"
+    assert stats["updated"] == 1  # ID=2: Извещение 'old' -> 'rq-777'
+    # вставлено: 1 новая строка в mySQL (Код=3) + 1 в MSSQL (Код=1)
+    assert stats["inserted"] == 2
+    assert stats["failed"] == 0
+
+    # mySQL-сторона: строка ID=2 обновлена (Извещение + Use)
+    src = sqlite3.connect(lot_rk_env["src_db"])
+    try:
+        row2 = src.execute(
+            'SELECT "Извещение", "Use" FROM "LotRK" WHERE "ID" = 2'
+        ).fetchone()
+        assert row2 == ("rq-777", "0")
+        # новая строка из MSSQL с обогащением из таблицы Извещение (L1)
+        row3 = src.execute(
+            'SELECT "ID", "LotCode", "Numbers", "Count", "Lot", "Customer", '
+            '"Nomeklature", "Извещение", "Use" FROM "LotRK" WHERE "ID" = 3'
+        ).fetchone()
+    finally:
+        src.close()
+    assert row3 == (3, "L1", "N-003", 7, "Партия 1", "Заказчик А", "Изделие X", "0", "0")
+
+    # MSSQL-сторона: новая строка из mySQL (ID=1 -> Код=1)
+    dst = sqlite3.connect(lot_rk_env["dst_db"])
+    try:
+        row1 = dst.execute(
+            'SELECT "Код", "КодПартииЗаказаRQ", "НомераИзделий", "Количество" '
+            'FROM "ИзвещенияЗаказыНомераИзделий" WHERE "Код" = 1'
+        ).fetchone()
+    finally:
+        dst.close()
+    assert row1 == (1, "L1", "N-001", 10)
+
+
+def test_lot_rk_idempotent(lot_rk_env: dict) -> None:
+    """Повторный прогон не добавляет и не обновляет строки."""
+    assert _run_lot_rk(lot_rk_env)["status"] == "ok"
+    second = _run_lot_rk(lot_rk_env)
+    assert second["status"] == "ok"
+    assert second["inserted"] == 0
+    assert second["updated"] == 0
+    assert second["failed"] == 0
+
+    src = sqlite3.connect(lot_rk_env["src_db"])
+    try:
+        count = src.execute('SELECT COUNT(*) FROM "LotRK"').fetchone()[0]
+    finally:
+        src.close()
+    assert count == 3
+
+
+def test_lot_rk_missing_table(lot_rk_env: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Отсутствие таблицы MSSQL-стороны - понятная ошибка, не падение."""
+    conn = sqlite3.connect(lot_rk_env["dst_db"])
+    try:
+        conn.execute('DROP TABLE "ИзвещенияЗаказыНомераИзделий"')
+        conn.commit()
+    finally:
+        conn.close()
+    with pytest.raises(AppError) as exc_info:
+        _run_lot_rk(lot_rk_env)
+    assert exc_info.value.code == "cross_sync_table_missing"
+
+
+def test_lot_rk_missing_column(lot_rk_env: dict) -> None:
+    """Нет колонки сравнения на MSSQL-стороне - ошибка cross_sync_column_missing."""
+    conn = sqlite3.connect(lot_rk_env["dst_db"])
+    try:
+        conn.execute(
+            'ALTER TABLE "ИзвещенияЗаказыНомераИзделий" RENAME COLUMN '
+            '"КодПартииИзвещенияRQ" TO "Другое"'
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    with pytest.raises(AppError) as exc_info:
+        _run_lot_rk(lot_rk_env)
+    assert exc_info.value.code == "cross_sync_column_missing"
+
+
+def test_lot_rk_without_lookup(lot_rk_env: dict) -> None:
+    """lookup=False: новые строки mySQL без Lot/Customer/Nomeklature."""
+    stats = _run_lot_rk(lot_rk_env, lot_rk_options={"lookup": False})
+    assert stats["status"] == "ok"
+    src = sqlite3.connect(lot_rk_env["src_db"])
+    try:
+        row3 = src.execute(
+            'SELECT "Lot", "Customer", "Nomeklature", "Извещение" FROM "LotRK" WHERE "ID" = 3'
+        ).fetchone()
+    finally:
+        src.close()
+    assert row3 == ("", "", "", "0")
+
+
+def test_lot_rk_control_table_updated(lot_rk_env: dict) -> None:
+    """Контрольная таблица synctablesrq обновляется как в Java (100/false)."""
+    src = sqlite3.connect(lot_rk_env["src_db"])
+    try:
+        src.execute(
+            'CREATE TABLE "synctablesrq" ("Name" TEXT, "Sync_Status" TEXT, '
+            '"Duration" TEXT, "LastSync" TEXT, "Work" TEXT)'
+        )
+        src.execute(
+            'INSERT INTO "synctablesrq" ("Name","Sync_Status","Work") '
+            "VALUES ('LotRK', '50', 'true')"
+        )
+        src.commit()
+    finally:
+        src.close()
+    assert _run_lot_rk(lot_rk_env)["status"] == "ok"
+    src = sqlite3.connect(lot_rk_env["src_db"])
+    try:
+        row = src.execute(
+            'SELECT "Sync_Status", "Work", "Duration", "LastSync" FROM "synctablesrq" '
+            "WHERE \"Name\" = 'LotRK'"
+        ).fetchone()
+    finally:
+        src.close()
+    assert row[0] == "100"
+    assert row[1] == "false"
+    assert row[2]  # Duration записан
+    assert row[3]  # LastSync записан

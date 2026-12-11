@@ -2,7 +2,8 @@
 
 Статусы таблиц (сравнение числа строк), запуск прогона с живым логом,
 остановка в процессе, журнал прогонов и его очистка. Логика сервисного слоя
-- services/cross_sync.py (перенос Admin/DB/Sync из Java-проекта Main).
+- services/cross_sync.py (перенос Admin/DB/Sync из Java-проекта Main,
+включая режим lot_rk из LotsRKSyncRun.java).
 """
 
 from __future__ import annotations
@@ -37,6 +38,20 @@ logger = logging.getLogger(__name__)
 _background_runs: set[asyncio.Task[None]] = set()
 
 DEFAULT_ENTRY_LIMIT_CROSS = DEFAULT_ENTRY_LIMIT
+
+
+def _normalize_table_entry(entry: Any) -> tuple[str, str]:
+    """Разбирает элемент списка tables: строка либо пара {source, target}.
+
+    Для режима lot_rk имена таблиц на сторонах различаются
+    (LotRK на mySQL и ИзвещенияЗаказыНомераИзделий на MSSQL).
+    """
+    if isinstance(entry, dict):
+        source_name = str(entry.get("source") or "").strip()
+        target_name = str(entry.get("target") or "").strip() or source_name
+        return source_name, target_name
+    name = str(entry).strip()
+    return name, name
 
 
 @router.post("/status")
@@ -82,26 +97,34 @@ async def api_cross_run(payload: dict[str, Any], request: Request) -> dict[str, 
     """Запускает перекрестную синхронизацию списка таблиц (фоновый прогон).
 
     Тело: {"source": {...}, "target": {...}, "tables": [...], "mode":
-    "addrows" | "full" | "upsert", "stop_on_error": bool, "batch_size": int,
-    "column_map": {"src": "dst"}}. Прогон каждой таблицы - отдельная запись
-    журнала cross_sync_runs; остановка - POST /runs/{run_id}/stop.
+    "addrows" | "full" | "upsert" | "lot_rk", "stop_on_error": bool,
+    "batch_size": int, "column_map": {"src": "dst"}, "lot_rk_options": {...}}.
+    Элемент tables - строка либо пара {"source", "target"} для режима lot_rk
+    (LotsRKSyncRun: LotRK <-> ИзвещенияЗаказыНомераИзделий). Прогон каждой
+    таблицы - отдельная запись журнала cross_sync_runs; остановка -
+    POST /runs/{run_id}/stop.
     """
     actor = resolve_request_user(request)
     pool_manager = _get_pool_manager(request)
     source = payload.get("source") or {}
     target = payload.get("target") or {}
-    tables = [str(t).strip() for t in (payload.get("tables") or []) if str(t).strip()]
+    tables_raw = payload.get("tables") or []
     mode = str(payload.get("mode") or "addrows")
     stop_on_error = bool(payload.get("stop_on_error", False))
     batch_size = int(payload.get("batch_size") or 2000)
     column_map = payload.get("column_map") or None
+    lot_rk_options = payload.get("lot_rk_options") or None
+    if not isinstance(lot_rk_options, dict):
+        lot_rk_options = None
     if "connection_id" not in source or "connection_id" not in target:
         raise AppError(
             code="invalid_cross_sync_request",
             message="Укажите source.connection_id и target.connection_id",
             http_status=400,
         )
-    if not tables:
+    table_pairs = [_normalize_table_entry(entry) for entry in tables_raw]
+    table_pairs = [(s, t) for s, t in table_pairs if s and t]
+    if not table_pairs:
         raise AppError(
             code="invalid_cross_sync_request",
             message="Список таблиц пуст: выберите хотя бы одну таблицу",
@@ -125,23 +148,23 @@ async def api_cross_run(payload: dict[str, Any], request: Request) -> dict[str, 
     # синхронизируются, пропускаются
     runs: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
-    for table in tables:
+    for source_table, target_table in table_pairs:
         try:
             run_id = await asyncio.to_thread(
                 try_start_cross_run,
                 mode=mode,
                 source_connection_id=int(source["connection_id"]),
                 target_connection_id=int(target["connection_id"]),
-                source_table=table,
-                target_table=table,
+                source_table=source_table,
+                target_table=target_table,
                 user=actor,
             )
         except AppError as exc:
             if exc.code == "cross_sync_already_running":
-                skipped.append({"table": table, "reason": exc.message})
+                skipped.append({"table": source_table, "reason": exc.message})
                 continue
             raise
-        runs.append({"run_id": run_id, "table": table})
+        runs.append({"run_id": run_id, "table": source_table, "target_table": target_table})
 
     if runs:
 
@@ -161,6 +184,8 @@ async def api_cross_run(payload: dict[str, Any], request: Request) -> dict[str, 
                         stop_on_error=stop_on_error,
                         batch_size=batch_size,
                         column_map=column_map,
+                        target_table=item.get("target_table"),
+                        lot_rk_options=lot_rk_options,
                     )
                 except Exception as exc:  # noqa: BLE001 - остальные таблицы продолжают
                     logger.error(

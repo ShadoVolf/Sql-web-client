@@ -35,6 +35,7 @@ import contextlib
 import json
 import logging
 import threading
+from datetime import datetime
 from time import monotonic
 from typing import Any
 
@@ -44,7 +45,13 @@ from app.services.alerts import ALERT_CLIENT
 from app.services.audit import log_error, log_operation
 from app.services.connections import get_connection, get_connection_config
 from app.services.events import publish_event
-from app.services.sql_dialect import build_insert_sql, build_limit, placeholder, quote_ident
+from app.services.sql_dialect import (
+    build_insert_sql,
+    build_limit,
+    build_update_sql,
+    placeholder,
+    quote_ident,
+)
 from app.services.sync_control import SyncCancelledError, SyncStopOnError, SyncRunRegistry
 from app.services.sync_convert import convert_value
 from app.services.sync_database import build_create_table_sql
@@ -53,10 +60,62 @@ from app.db.service_db import open_service_db, service_db_session
 
 logger = logging.getLogger(__name__)
 
-# Режимы синхронизации (аналоги SyncType из Java DB_SYNC_SERVER)
-CROSS_SYNC_MODES: tuple[str, ...] = ("addrows", "full", "upsert")
+# Режимы синхронизации (аналоги SyncType из Java DB_SYNC_SERVER);
+# lot_rk - двустороннее слияние из LotsRKSyncRun.java (Admin/DB/Sync/MSSQL)
+CROSS_SYNC_MODES: tuple[str, ...] = ("addrows", "full", "upsert", "lot_rk")
 DEFAULT_BATCH_SIZE = 2000  # как в Java SyncLots: страницы по 2000 строк
 INSERT_BLOCK = 50  # размер блока транзакции вставки (как insertByBlockPR)
+
+# ---------- Режим lot_rk: LotsRKSyncRun.java ----------
+# Перенос логики LotsRKSyncRun.run() + SyncLots.JoinData(): таблица mySQL
+# LotRK и таблица MSSQL ИзвещенияЗаказыНомераИзделий сливаются по ключу
+# ID <-> Код: новые строки переносятся в ОБЕ стороны, а расхождение полей
+# Извещение <-> КодПартииИзвещенияRQ обновляется на стороне mySQL.
+
+# Таблицы по умолчанию (как setTables() в Java: LotRK -> ИзвещенияЗаказыНомераИзделий)
+LOT_RK_MYSQL_TABLE = "LotRK"
+LOT_RK_MSSQL_TABLE = "ИзвещенияЗаказыНомераИзделий"
+LOT_RK_KEY_MYSQL = "ID"   # ключ на стороне mySQL (Java: ArrayList_To_HashMap(Sql_data, "ID"))
+LOT_RK_KEY_MSSQL = "Код"  # ключ на стороне MSSQL (Java: ArrayList_To_HashMap(RQ_Data, "Код"))
+
+# Пары колонок (mySQL -> MSSQL), аналог LotsFields() из Java:
+# LotCode->КодПартииЗаказаRQ, ID->Код, Use->Включить, Count->Количество,
+# Извещение->КодПартииИзвещенияRQ
+LOT_RK_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("ID", "Код"),
+    ("LotCode", "КодПартииЗаказаRQ"),
+    ("Numbers", "НомераИзделий"),
+    ("Count", "Количество"),
+    ("Извещение", "КодПартииИзвещенияRQ"),
+    ("Use", "Включить"),
+)
+LOT_RK_COMPARE_MYSQL = "Извещение"           # поле сравнения на стороне mySQL
+LOT_RK_COMPARE_MSSQL = "КодПартииИзвещенияRQ"  # поле сравнения на стороне MSSQL
+LOT_RK_USE_MYSQL = "Use"       # признак «включено», переносится вместе с сравнением
+LOT_RK_USE_MSSQL = "Включить"
+
+# Таблица обогащения новых строк mySQL (как в Java JoinData): по LotCode ->
+# Code из таблицы Извещение берутся Name -> Lot, Customer -> Customer,
+# Spc -> Nomeklature; отсутствующие поля -> пустые значения
+LOT_RK_LOOKUP_TABLE = "Извещение"
+LOT_RK_LOOKUP_KEY = "Code"
+LOT_RK_LOOKUP_FIELDS: dict[str, str] = {
+    "Lot": "Name",
+    "Customer": "Customer",
+    "Nomeklature": "Spc",
+}
+# Значения по умолчанию новой строки mySQL (как в Java JoinData)
+LOT_RK_DEFAULTS: dict[str, str] = {
+    "Use": "0",
+    "Notice": "",
+    "Извещение": "0",
+    "Protokol_ID": "0",
+}
+
+# Контрольная таблица статусов синхронизации (Java: synctablesrq, куда после
+# прогона пишутся Duration/Sync_Status=100/LastSync/Work=false); если таблицы
+# нет на mySQL-сервере - обновление пропускается без ошибки
+LOT_RK_CONTROL_TABLE = "synctablesrq"
 
 # Группа типов серверных СУБД, между которыми выполняется перекрестная
 # синхронизация; файловые форматы (dbf/mdb) приемником запрещены
@@ -467,6 +526,8 @@ def run_cross_sync(
     stop_on_error: bool = False,
     batch_size: int = DEFAULT_BATCH_SIZE,
     column_map: dict[str, str] | None = None,
+    target_table: str | None = None,
+    lot_rk_options: dict[str, Any] | None = None,
     db_path: Any = None,
 ) -> dict[str, Any]:
     """Выполняет прогон перекрестной синхронизации одной таблицы.
@@ -475,6 +536,10 @@ def run_cross_sync(
     дозаливка новых строк (AddRows) или полная перезаливка (FULL); журнал
     процесса - в живой лог и WebSocket. Пробный прогон (dry_run) только
     фиксирует статус без записи в приемник.
+
+    Для режима lot_rk (LotsRKSyncRun) имена таблиц на сторонах могут
+    различаться: table - на стороне источника, target_table - на стороне
+    приемника; настройки слияния передаются в lot_rk_options.
     """
     if mode not in CROSS_SYNC_MODES:
         raise AppError(
@@ -482,6 +547,7 @@ def run_cross_sync(
             message=f"Неизвестный режим перекрестной синхронизации: {mode!r}",
             http_status=400,
         )
+    target_table = (target_table or table).strip() or table
     src_id = int(source["connection_id"])
     dst_id = int(target["connection_id"])
     src_stored = get_connection(src_id, db_path=db_path)
@@ -501,7 +567,7 @@ def run_cross_sync(
     stop_event = CROSS_RUN_REGISTRY.register(
         run_id=run_id,
         sync_task_id=0,
-        task_name=f"{src_stored.name} -> {dst_stored.name}: {table}",
+        task_name=f"{src_stored.name} ({table}) -> {dst_stored.name} ({target_table})",
         dry_run=dry_run,
         user=user,
     )
@@ -520,7 +586,7 @@ def run_cross_sync(
     started = monotonic()
     run.log(
         f"Перекрестная синхронизация #{run_id} запущена: {src_stored.name} ({src_stored.kind})"
-        f" -> {dst_stored.name} ({dst_stored.kind}), таблица {table}, режим {mode}",
+        f" -> {dst_stored.name} ({dst_stored.kind}), таблицы {table} -> {target_table}, режим {mode}",
         phase="start",
         status="running",
     )
@@ -531,6 +597,7 @@ def run_cross_sync(
             "source": run.source.get("name"),
             "target": run.target.get("name"),
             "table": table,
+            "target_table": target_table,
             "mode": mode,
         },
     )
@@ -547,7 +614,22 @@ def run_cross_sync(
             pool_manager.checkout(src_id, src_config) as src_adapter,
             pool_manager.checkout(dst_id, dst_config) as dst_adapter,
         ):
-            _run_table(run, src_adapter, src_stored, dst_adapter, dst_stored, source, target, table, db_path)
+            if mode == "lot_rk":
+                _run_lot_rk(
+                    run,
+                    src_adapter,
+                    src_stored,
+                    dst_adapter,
+                    dst_stored,
+                    source,
+                    target,
+                    table,
+                    target_table,
+                    lot_rk_options or {},
+                    db_path,
+                )
+            else:
+                _run_table(run, src_adapter, src_stored, dst_adapter, dst_stored, source, target, table, db_path)
         duration_ms = int((monotonic() - started) * 1000)
         run_status = "error" if run.stats["failed"] else "ok"
         run.log(
@@ -801,6 +883,490 @@ def _run_table(
             key_source,
             key_target,
         )
+
+
+# ---------- Режим lot_rk: перенос LotsRKSyncRun.java ----------
+
+
+def _run_lot_rk(
+    run: _CrossRun,
+    src_adapter: Any,
+    src_stored: Any,
+    dst_adapter: Any,
+    dst_stored: Any,
+    source: dict[str, Any],
+    target: dict[str, Any],
+    table: str,
+    target_table: str,
+    options: dict[str, Any],
+    db_path: Any,
+) -> None:
+    """Двустороннее слияние mySQL <-> MSSQL (LotsRKSyncRun.run + SyncLots.JoinData).
+
+    Стороны определяются по типу подключений: mySQL - сторона LotRK, MSSQL -
+    сторона ИзвещенияЗаказыНомераИзделий (как в Java: Source="mySql",
+    Target="MSSql"). Если оба подключения одного типа (unit-тесты на sqlite),
+    источник считается mySQL-стороной, приемник - MSSQL-стороной.
+
+    Алгоритм JoinData из Java:
+    1. читаются все строки обеих таблиц (getDataSQL/getDataRQ);
+    2. строки mySQL с ключом ID, которого нет среди Код MSSQL, добавляются
+       в MSSQL (Код, КодПартииЗаказаRQ, НомераИзделий, Количество);
+    3. строки MSSQL с ключом Код, которого нет среди ID mySQL, добавляются
+       в mySQL с обогащением из таблицы Извещение (по LotCode -> Code:
+       Name->Lot, Customer->Customer, Spc->Nomeklature) и значениями по
+       умолчанию (_Date=текущая, Use='0', Notice='', Извещение='0',
+       Protokol_ID='0');
+    4. строки, совпавшие по ключу, сравниваются по Извещение <->
+       КодПартииИзвещенияRQ; расхождение обновляется в mySQL вместе с
+       Use <- Включить;
+    5. после записи в контрольной таблице synctablesrq проставляются
+       Sync_Status=100, Duration, LastSync, Work=false (если она есть).
+    """
+    started = monotonic()
+    run.log(f"Начата синхронизация таблицы {table} (LotsRKSyncRun)", phase="start")
+
+    # Стороны по типам подключений (как в Java: mySql <-> MSSql)
+    if src_stored.kind == "mysql" and dst_stored.kind == "mssql":
+        sql_adapter, sql_stored, sql_spec = src_adapter, src_stored, source
+        rq_adapter, rq_stored, rq_spec = dst_adapter, dst_stored, target
+    elif src_stored.kind == "mssql" and dst_stored.kind == "mysql":
+        sql_adapter, sql_stored, sql_spec = dst_adapter, dst_stored, target
+        rq_adapter, rq_stored, rq_spec = src_adapter, src_stored, source
+    else:
+        # Универсальный запасной вариант (unit-тесты на sqlite): источник -
+        # mySQL-сторона, приемник - MSSQL-сторона
+        sql_adapter, sql_stored, sql_spec = src_adapter, src_stored, source
+        rq_adapter, rq_stored, rq_spec = dst_adapter, dst_stored, target
+    sql_kind, rq_kind = sql_stored.kind, rq_stored.kind
+
+    # Имена таблиц по сторонам; опции mysql_table/mssql_table приоритетны
+    # (аналог TableNames в Java: LotRK -> ИзвещенияЗаказыНомераИзделий)
+    mysql_table = str(options.get("mysql_table") or "").strip()
+    mssql_table = str(options.get("mssql_table") or "").strip()
+    if src_stored.kind == "mssql":  # источник - сторона MSSQL
+        mssql_table = mssql_table or table
+        mysql_table = mysql_table or target_table
+    else:
+        mysql_table = mysql_table or table
+        mssql_table = mssql_table or target_table
+
+    key_mysql = str(options.get("key_mysql") or LOT_RK_KEY_MYSQL)
+    key_mssql = str(options.get("key_mssql") or LOT_RK_KEY_MSSQL)
+    compare_mysql = str(options.get("compare_mysql") or LOT_RK_COMPARE_MYSQL)
+    compare_mssql = str(options.get("compare_mssql") or LOT_RK_COMPARE_MSSQL)
+    use_mysql = str(options.get("use_mysql") or LOT_RK_USE_MYSQL)
+    use_mssql = str(options.get("use_mssql") or LOT_RK_USE_MSSQL)
+    lookup_enabled = bool(options.get("lookup", True))
+
+    sql_qualified = _qualified(sql_kind, mysql_table, sql_spec.get("database"))
+    rq_qualified = _qualified(rq_kind, mssql_table, rq_spec.get("database"))
+    if not _table_exists(sql_adapter, mysql_table, sql_spec.get("database")):
+        raise AppError(
+            code="cross_sync_table_missing",
+            message=f"Таблица {mysql_table} отсутствует на mySQL-стороне ({sql_stored.name})",
+            http_status=404,
+        )
+    if not _table_exists(rq_adapter, mssql_table, rq_spec.get("database")):
+        raise AppError(
+            code="cross_sync_table_missing",
+            message=f"Таблица {mssql_table} отсутствует на MSSQL-стороне ({rq_stored.name})",
+            http_status=404,
+        )
+
+    # Фактические имена колонок обеих таблиц (без учета регистра)
+    sql_columns = {
+        c.name.casefold(): c.name
+        for c in sql_adapter.list_columns(mysql_table, database=sql_spec.get("database"))
+    }
+    rq_columns = {
+        c.name.casefold(): c.name
+        for c in rq_adapter.list_columns(mssql_table, database=rq_spec.get("database"))
+    }
+
+    def _sql_actual(name: str) -> str | None:
+        return sql_columns.get(str(name).casefold())
+
+    def _rq_actual(name: str) -> str | None:
+        return rq_columns.get(str(name).casefold())
+
+    # Обязательные колонки: ключ и поле сравнения (как ID/Извещение и
+    # Код/КодПартииИзвещенияRQ в Java)
+    sql_key = _sql_actual(key_mysql)
+    sql_compare = _sql_actual(compare_mysql)
+    rq_key = _rq_actual(key_mssql)
+    rq_compare = _rq_actual(compare_mssql)
+    if sql_key is None or sql_compare is None:
+        raise AppError(
+            code="cross_sync_column_missing",
+            message=(
+                f"В таблице {mysql_table} нет колонок {key_mysql}/{compare_mysql} (режим lot_rk)"
+            ),
+            http_status=400,
+        )
+    if rq_key is None or rq_compare is None:
+        raise AppError(
+            code="cross_sync_column_missing",
+            message=(
+                f"В таблице {mssql_table} нет колонок {key_mssql}/{compare_mssql} (режим lot_rk)"
+            ),
+            http_status=400,
+        )
+    sql_use = _sql_actual(use_mysql)
+    rq_use = _rq_actual(use_mssql)
+
+    # Пары данных (LotCode/Numbers/Count <-> КодПартииЗаказаRQ/НомераИзделий/
+    # Количество): ключ и поля сравнения обрабатываются отдельно
+    special_sql = {key_mysql.casefold(), compare_mysql.casefold(), use_mysql.casefold()}
+    payload_pairs = [
+        (sql_actual, rq_actual)
+        for sql_name, rq_name in LOT_RK_COLUMNS
+        if sql_name.casefold() not in special_sql
+        and (sql_actual := _sql_actual(sql_name)) is not None
+        and (rq_actual := _rq_actual(rq_name)) is not None
+    ]
+
+    # Колонки чтения: ключ, сравнение, Use и все пары данных
+    sql_cols = [sql_key, sql_compare] + [p[0] for p in payload_pairs]
+    if sql_use and sql_use not in sql_cols:
+        sql_cols.append(sql_use)
+    rq_cols = [rq_key, rq_compare] + [p[1] for p in payload_pairs]
+    if rq_use and rq_use not in rq_cols:
+        rq_cols.append(rq_use)
+
+    run.log(
+        f"Проверка состояния синхронизации: mySQL {sql_stored.name}.{mysql_table} <-> "
+        f"MSSQL {rq_stored.name}.{mssql_table}; колонок mySQL {len(sql_cols)}, "
+        f"MSSQL {len(rq_cols)}; ключ {sql_key} <-> {rq_key}",
+        phase="prepare",
+    )
+
+    # 1. Чтение обеих таблиц (getDataSQL/getDataRQ из Java)
+    run.log("Получение данных таблиц и их объединение", phase="read")
+    sql_rows = _lot_rk_read_all(sql_adapter, sql_kind, sql_qualified, sql_cols, sql_key, run.batch_size)
+    rq_rows = _lot_rk_read_all(rq_adapter, rq_kind, rq_qualified, rq_cols, rq_key, run.batch_size)
+    run.stats["processed"] += len(sql_rows) + len(rq_rows)
+    run.log(f"Строк в mySQL {len(sql_rows)}, в MSSQL {len(rq_rows)}", phase="read")
+
+    # Индексы по ключам (ArrayList_To_HashMap(Sql_data, "ID") /
+    # ArrayList_To_HashMap(RQ_Data, "Код") в Java)
+    rq_by_key: dict[str, dict[str, Any]] = {}
+    for row in rq_rows:
+        key = _lot_rk_text(row.get(rq_key))
+        if key is not None:
+            rq_by_key[key] = row
+    sql_by_key: dict[str, dict[str, Any]] = {}
+    for row in sql_rows:
+        key = _lot_rk_text(row.get(sql_key))
+        if key is not None:
+            sql_by_key[key] = row
+
+    # 2. Объединение (JoinData): расхождения mySQL и новые строки MSSQL
+    update_sql_rows: list[dict[str, Any]] = []
+    new_rq_rows: list[dict[str, Any]] = []
+    for row in sql_rows:
+        run.check_stop()
+        key = _lot_rk_text(row.get(sql_key))
+        if key is None:
+            run.log(
+                f"Пропущена строка mySQL с пустым ключом {sql_key}",
+                level="warning",
+                phase="merge",
+            )
+            continue
+        rq_row = rq_by_key.get(key)
+        if rq_row is None:
+            # Кода нет в MSSQL - новая строка MSSQL (как в Java: Код=ID,
+            # КодПартииЗаказаRQ=LotCode, НомераИзделий=Numbers, Количество=Count)
+            new_rq_rows.append({rq_key: row.get(sql_key), **{rq_c: row.get(sql_c) for sql_c, rq_c in payload_pairs}})
+            continue
+        rq_value = rq_row.get(rq_compare)
+        if rq_value is None or str(rq_value) == "":
+            continue
+        cur_value = row.get(sql_compare)
+        if cur_value is not None and str(cur_value) == str(rq_value):
+            continue
+        # Расхождение: Извещение <- КодПартииИзвещенияRQ, Use <- Включить
+        update_sql_rows.append(
+            {
+                "key": row.get(sql_key),
+                sql_compare: str(rq_value),
+                **({"use": str(rq_row.get(rq_use))} if rq_use is not None else {}),
+            }
+        )
+
+    # Обогащение новых строк mySQL из таблицы Извещение: Java ищет по
+    # КодПартииЗаказаRQ (LotCode) -> Code
+    lookup_table = str(options.get("lookup_table") or LOT_RK_LOOKUP_TABLE).strip()
+    lookup_key_name = str(options.get("lookup_key") or LOT_RK_LOOKUP_KEY)
+    lookup_source_name = str(options.get("lookup_source_field") or "LotCode")
+    lookup_fields = dict(options.get("lookup_fields") or LOT_RK_LOOKUP_FIELDS)
+    sql_lookup_source = _sql_actual(lookup_source_name)
+    rq_lookup_source = next(
+        (rq_c for sql_c, rq_c in payload_pairs if sql_c == sql_lookup_source),
+        None,
+    ) if sql_lookup_source is not None else None
+    lookup_cache: dict[str, dict[str, Any]] = {}
+    if lookup_enabled and lookup_table:
+        lookup_exists = _table_exists(sql_adapter, lookup_table, sql_spec.get("database"))
+        lookup_columns: dict[str, str] = {}
+        if lookup_exists:
+            lookup_columns = {
+                c.name.casefold(): c.name
+                for c in sql_adapter.list_columns(lookup_table, database=sql_spec.get("database"))
+            }
+        lookup_key_actual = lookup_columns.get(lookup_key_name.casefold())
+        if not lookup_exists or lookup_key_actual is None:
+            run.log(
+                f"Таблица обогащения {lookup_table} недоступна или без колонки "
+                f"{lookup_key_name}: новые строки mySQL создаются без Lot/Customer/Nomeklature",
+                level="warning",
+                phase="prepare",
+            )
+        elif rq_lookup_source is None:
+            run.log(
+                f"В таблице {mssql_table} нет колонки {lookup_source_name}: "
+                "обогащение новых строк mySQL пропущено",
+                level="warning",
+                phase="prepare",
+            )
+        else:
+            lookup_value_actuals = {
+                field: actual
+                for field, value in lookup_fields.items()
+                if (actual := lookup_columns.get(value.casefold())) is not None
+            }
+            lookup_cols = [lookup_key_actual] + list(lookup_value_actuals.values())
+            lot_codes = sorted(
+                {
+                    code
+                    for row in rq_rows
+                    if _lot_rk_text(row.get(rq_key)) not in sql_by_key
+                    and (code := _lot_rk_text(row.get(rq_lookup_source))) is not None
+                }
+            )
+            ph = placeholder(sql_kind)
+            lookup_qualified = _qualified(sql_kind, lookup_table, sql_spec.get("database"))
+            select_list = ", ".join(quote_ident(sql_kind, name) for name in lookup_cols)
+            for start in range(0, len(lot_codes), run.batch_size):
+                run.check_stop()
+                chunk = lot_codes[start : start + run.batch_size]
+                in_sql = ", ".join(ph for _ in chunk)
+                page = sql_adapter.select(
+                    f"SELECT {select_list} FROM {lookup_qualified} "
+                    f"WHERE {quote_ident(sql_kind, lookup_key_actual)} IN ({in_sql})",
+                    list(chunk),
+                )
+                for values in page.rows:
+                    record = dict(zip(lookup_cols, values))
+                    cache_key = _lot_rk_text(record.get(lookup_key_actual))
+                    if cache_key is not None:
+                        lookup_cache[cache_key] = record
+
+    # Новые строки mySQL (как в Java JoinData): данные MSSQL + обогащение +
+    # значения по умолчанию
+    new_sql_rows: list[dict[str, Any]] = []
+    defaults = {actual: value for name, value in LOT_RK_DEFAULTS.items() if (actual := _sql_actual(name)) is not None}
+    for rq_row in rq_rows:
+        run.check_stop()
+        key = _lot_rk_text(rq_row.get(rq_key))
+        if key is None or key in sql_by_key:
+            continue
+        record: dict[str, Any] = {sql_key: rq_row.get(rq_key)}
+        record.update({sql_c: rq_row.get(rq_c) for sql_c, rq_c in payload_pairs})
+        lot_code = _lot_rk_text(rq_row.get(rq_lookup_source)) if rq_lookup_source is not None else None
+        lookup_row = lookup_cache.get(lot_code) if lot_code is not None else None
+        # Обогащение из таблицы Извещение: Lot=Name, Customer=Customer,
+        # Nomeklature=Spc; значения нет -> пустая строка (как в Java)
+        for mysql_field, lookup_field in lookup_fields.items():
+            actual = _sql_actual(mysql_field)
+            if actual is None or actual in record:
+                continue
+            value = lookup_row.get(lookup_field) if lookup_row is not None else None
+            record[actual] = value if value is not None else ""
+        if sql_compare not in record:
+            record[sql_compare] = "0"  # как в Java: Извещение="0" у новой строки
+        for name, value in defaults.items():
+            if name not in record:
+                record[name] = value
+        if sql_use is not None and sql_use not in record:
+            record[sql_use] = "0"
+        new_sql_rows.append(record)
+        run.log(f"Добавлена запись {key}", phase="merge")
+
+    run.log(
+        f"Объединение таблиц: новых строк для mySQL {len(new_sql_rows)}, "
+        f"обновлено строк mySQL {len(update_sql_rows)}, "
+        f"новых строк для MSSQL {len(new_rq_rows)}",
+        phase="merge",
+    )
+
+    # 3. Запись новых строк в mySQL (writeSql из Java)
+    if new_sql_rows:
+        run.log(f"Добавление строк в таблицу mySQL строк {len(new_sql_rows)}", phase="writing")
+        pairs = [(name, name) for name in sorted({n for row in new_sql_rows for n in row})]
+        src_columns = [s for s, _ in pairs]
+        dst_columns = _dst_columns(sql_adapter, sql_qualified, sql_kind, pairs)
+        rows_values = [[row.get(name) for name in src_columns] for row in new_sql_rows]
+        if not run.dry_run:
+            _insert_page(run, sql_adapter, sql_kind, sql_qualified, pairs, rows_values, src_columns, dst_columns)
+
+    # 4. Обновление расхождений в mySQL (UpdateSql из Java: WHERE ID=...)
+    if update_sql_rows:
+        run.log(f"Обновление таблицы mySQL строк {len(update_sql_rows)}", phase="writing")
+        set_names = [sql_compare] + ([sql_use] if sql_use else [])
+        update_sql = build_update_sql(
+            sql_kind,
+            sql_qualified,
+            set_names,
+            f"{quote_ident(sql_kind, sql_key)} = {placeholder(sql_kind)}",
+        )
+        for item in update_sql_rows:
+            run.check_stop()
+            params = [item.get(sql_compare)]
+            if sql_use is not None:
+                params.append(item.get("use"))
+            params.append(item.get("key"))
+            try:
+                if not run.dry_run:
+                    sql_adapter.begin()
+                    sql_adapter.execute(update_sql, params)
+                    sql_adapter.commit()
+                run.stats["updated"] += 1
+            except Exception as exc:
+                with contextlib.suppress(Exception):
+                    sql_adapter.rollback()
+                run.stats["failed"] += 1
+                run.detail(
+                    level="error",
+                    row_key=_lot_rk_text(item.get("key")),
+                    action="update",
+                    message=f"Ошибка обновления строки: {exc}",
+                )
+                run.log(
+                    f"Строка {_lot_rk_text(item.get('key'))}: ошибка обновления: {exc}",
+                    level="error",
+                    phase="writing",
+                )
+                run.check_error_stop()
+
+    # 5. Запись новых строк в MSSQL (writeMSSQL из Java)
+    if new_rq_rows:
+        run.log(f"Добавление строк в таблицу MSSQL строк {len(new_rq_rows)}", phase="writing")
+        rq_pairs = [(name, name) for name in sorted({n for row in new_rq_rows for n in row})]
+        rq_src_columns = [s for s, _ in rq_pairs]
+        rq_dst_columns = _dst_columns(rq_adapter, rq_qualified, rq_kind, rq_pairs)
+        rq_values = [[row.get(name) for name in rq_src_columns] for row in new_rq_rows]
+        if not run.dry_run:
+            _insert_page(run, rq_adapter, rq_kind, rq_qualified, rq_pairs, rq_values, rq_src_columns, rq_dst_columns)
+
+    run.log("Освобождение таблицы", phase="finish")
+
+    # 6. Контрольная таблица synctablesrq (как в LotsRKSyncRun.run: Duration,
+    #    Sync_Status=100, LastSync, Work=false); таблицы нет - пропуск
+    control_table = str(options.get("control_table") or LOT_RK_CONTROL_TABLE).strip()
+    duration_ms = int((monotonic() - started) * 1000)
+    if control_table and _table_exists(sql_adapter, control_table, sql_spec.get("database")):
+        try:
+            control_columns = {
+                c.name.casefold()
+                for c in sql_adapter.list_columns(control_table, database=sql_spec.get("database"))
+            }
+            set_names: list[str] = []
+            params: list[Any] = []
+            if "sync_status" in control_columns:
+                set_names.append("Sync_Status")
+                params.append("100")
+            if "duration" in control_columns:
+                set_names.append("Duration")
+                params.append(str(duration_ms))
+            if "lastsync" in control_columns:
+                set_names.append("LastSync")
+                params.append(datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+            if "work" in control_columns:
+                set_names.append("Work")
+                params.append("false")
+            if set_names and "name" in control_columns:
+                control_qualified = _qualified(sql_kind, control_table, sql_spec.get("database"))
+                update_sql = build_update_sql(
+                    sql_kind,
+                    control_qualified,
+                    set_names,
+                    f"{quote_ident(sql_kind, 'Name')} = {placeholder(sql_kind)}",
+                )
+                if not run.dry_run:
+                    sql_adapter.begin()
+                    sql_adapter.execute(update_sql, params + [mysql_table])
+                    sql_adapter.commit()
+                run.log(
+                    f"Контрольная таблица {control_table}: Sync_Status=100, Work=false (строка {mysql_table})",
+                    phase="finish",
+                )
+        except Exception as exc:
+            with contextlib.suppress(Exception):
+                sql_adapter.rollback()
+            run.log(
+                f"Не удалось обновить контрольную таблицу {control_table}: {exc}",
+                level="warning",
+                phase="finish",
+            )
+    elif control_table:
+        run.log(
+            f"Контрольная таблица {control_table} не найдена на mySQL-сервере - статус не обновлялся",
+            level="debug",
+            phase="finish",
+        )
+
+    run.log(
+        f"Завершена синхронизация {mysql_table}. Время выполнения {duration_ms} мс",
+        phase="finish",
+    )
+    run.stats["lot_rk"] = {
+        "mysql_table": mysql_table,
+        "mssql_table": mssql_table,
+        "mysql_new": len(new_sql_rows),
+        "mysql_updated": len(update_sql_rows),
+        "mssql_new": len(new_rq_rows),
+    }
+
+
+def _lot_rk_text(value: Any) -> str | None:
+    """Ключ в виде строки (Java: toString()); None/пустое значение -> None."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _lot_rk_read_all(
+    adapter: Any,
+    kind: str,
+    qualified: str,
+    columns: list[str],
+    order_column: str,
+    batch_size: int,
+) -> list[dict[str, Any]]:
+    """Читает все строки таблицы постранично (getDataSQL/getDataRQ из Java).
+
+    Возвращает список словарей по запрошенным именам колонок; порядок
+    значений совпадает с порядком SELECT, как в остальном движке.
+    """
+    rows: list[dict[str, Any]] = []
+    select_list = ", ".join(quote_ident(kind, name) for name in columns)
+    order_sql = quote_ident(kind, order_column)
+    offset = 0
+    while True:
+        limit_sql, limit_params = build_limit(kind, limit=batch_size, offset=offset)
+        page = adapter.select(
+            f"SELECT {select_list} FROM {qualified} ORDER BY {order_sql}{limit_sql}",
+            list(limit_params),
+        )
+        for values in page.rows:
+            rows.append(dict(zip(columns, values)))
+        if len(page.rows) < batch_size:
+            break
+        offset += batch_size
+    return rows
 
 
 def _insert_page(
