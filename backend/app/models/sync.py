@@ -181,3 +181,29 @@ class SyncCompareRequest(BaseModel):
     key_columns: list[str] = Field(default_factory=list, max_length=20)
     column_map: dict[str, str] = Field(default_factory=dict)
     auto_add_columns: bool = True
+
+
+
+class DatabaseSyncEndpoint(BaseModel):
+    """Сторона синхронизации баз: подключение и база данных (P6.15)."""
+
+    connection_id: int = Field(ge=1)
+    database: str | None = Field(default=None, max_length=200)
+
+
+class DatabaseSyncPlanRequest(BaseModel):
+    """Запрос плана синхронизации баз: сравнение списков таблиц (P6.15)."""
+
+    source: DatabaseSyncEndpoint
+    target: DatabaseSyncEndpoint
+    mode: SyncMode = "upsert"
+    auto_add_columns: bool = True
+
+
+class DatabaseSyncApplyRequest(DatabaseSyncPlanRequest):
+    """Запрос применения синхронизации баз: таблицы, задачи, прогоны (P6.15)."""
+
+    create_tasks: bool = True
+    run: bool = False
+    dry_run: bool = False
+

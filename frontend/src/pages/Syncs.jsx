@@ -16,6 +16,7 @@ import {
   updateSyncTask,
 } from '../api/sync.js';
 import { connection as wsConnection } from '../api/ws.js';
+import { DatabaseSyncPanel } from '../components/DatabaseSyncPanel.jsx';
 
 const MODE_LABELS = {
   replace: 'Полная замена',
@@ -1257,6 +1258,14 @@ export default function Syncs() {
           Создать синхронизацию
         </button>
       </div>
+
+      <DatabaseSyncPanel
+        connections={connections}
+        onChanged={() => {
+          loadTasks();
+          loadRuns(runsFilter || undefined);
+        }}
+      />
 
       {error && <div className="alert alert-danger py-2 mb-0">{error}</div>}
       {statusMsg && <div className="alert alert-success py-2 mb-0">{statusMsg}</div>}

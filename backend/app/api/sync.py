@@ -10,6 +10,8 @@ from fastapi import APIRouter, Depends, Query, Request, status
 from app.api.deps import require_editor
 from app.core.errors import AppError
 from app.models.sync import (
+    DatabaseSyncApplyRequest,
+    DatabaseSyncPlanRequest,
     SyncCompareRequest,
     SyncDetailResponse,
     SyncDetailsPage,
@@ -21,6 +23,7 @@ from app.models.sync import (
 )
 from app.services.audit import log_error, log_operation, resolve_request_user
 from app.services.pool import ConnectionPoolManager
+from app.services.sync_database import apply_database_sync, plan_database_sync
 from app.services.sync_engine import compare_sync_task, run_sync
 from app.services.sync_runs import (
     count_sync_details,
@@ -358,3 +361,74 @@ async def api_list_runs_for_task(
     await asyncio.to_thread(get_sync_task, task_id)  # 404, если задачи нет
     runs = await asyncio.to_thread(list_sync_runs, sync_task_id=task_id, limit=limit)
     return [SyncRunResponse(**run) for run in runs]
+
+
+
+# ---------- Синхронизация баз целиком (P6.15) ----------
+
+
+@router.post("/database/plan")
+async def api_plan_database_sync(
+    payload: DatabaseSyncPlanRequest, request: Request
+) -> dict[str, Any]:
+    """Сравнение списков таблиц двух подключений без изменений (P6.15)."""
+    pool_manager = _get_pool_manager(request)
+    return await asyncio.to_thread(
+        plan_database_sync,
+        payload.source.model_dump(),
+        payload.target.model_dump(),
+        pool_manager,
+        mode=payload.mode,
+        auto_add_columns=payload.auto_add_columns,
+    )
+
+
+@router.post("/database/apply", dependencies=[Depends(require_editor)])
+async def api_apply_database_sync(
+    payload: DatabaseSyncApplyRequest, request: Request
+) -> dict[str, Any]:
+    """Создание недостающих таблиц, задач синхронизации и их прогон (P6.15)."""
+    actor = resolve_request_user(request)
+    pool_manager = _get_pool_manager(request)
+
+    def _run() -> dict[str, Any]:
+        try:
+            report = apply_database_sync(
+                payload.source.model_dump(),
+                payload.target.model_dump(),
+                pool_manager,
+                mode=payload.mode,
+                auto_add_columns=payload.auto_add_columns,
+                create_tasks=payload.create_tasks,
+                run=payload.run,
+                dry_run=payload.dry_run,
+                user=actor,
+            )
+        except AppError:
+            raise
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=payload.target.connection_id,
+                source="sync.database_apply",
+                message=str(exc),
+                exc=exc,
+            )
+            raise
+        log_operation(
+            user=actor,
+            connection_id=payload.target.connection_id,
+            action="sync_database_apply",
+            object_name=f"{report['source']['name']} -> {report['target']['name']}",
+            details={
+                "dry_run": report["dry_run"],
+                "created_tables": report["created_tables"],
+                "tasks_created": len(report["tasks_created"]),
+                "tasks_reused": len(report["tasks_reused"]),
+                "runs": len(report["runs"]),
+            },
+        )
+        return report
+
+    return await asyncio.to_thread(_run)
+

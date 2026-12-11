@@ -83,3 +83,20 @@ export async function fetchSyncRunDetails(runId, params = {}) {
   });
   return response.data;
 }
+
+
+
+// ---------- Синхронизация баз целиком (P6.15) ----------
+
+// План синхронизации баз: сравнение списков таблиц без изменений (P6.15).
+export async function planDatabaseSync(payload) {
+  const response = await api.post('/sync/database/plan', payload, { timeout: 120000 });
+  return response.data;
+}
+
+// Применение: создание таблиц, задач и (опционально) перенос данных (P6.15).
+export async function applyDatabaseSync(payload) {
+  const response = await api.post('/sync/database/apply', payload, { timeout: 600000 });
+  return response.data;
+}
+
