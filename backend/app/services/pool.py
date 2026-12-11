@@ -152,6 +152,19 @@ class ConnectionPool:
             self._cond.notify()
 
     def release(self, adapter: ConnectionAdapter, *, broken: bool = False) -> None:
+        if not broken and adapter.is_connected and getattr(adapter, "_in_transaction", False):
+            # страховка: адаптер вернулся с открытой транзакцией (сбой посреди
+            # пакета). Не откатим - соединение вернется в пул с блокировками
+            # и устаревшим снапшотом (REPEATABLE READ), и следующий клиент
+            # получит отравленное соединение
+            try:
+                adapter.rollback()
+            except Exception:
+                logger.info(
+                    "Не удалось откатить транзакцию соединения connection_id=%s - закрываем его",
+                    self.connection_id,
+                )
+                broken = True
         should_close = broken
         with self._cond:
             self._active_count = max(0, self._active_count - 1)

@@ -268,6 +268,40 @@ def test_run_unknown_task(client: TestClient) -> None:
     assert client.post("/api/sync/tasks/99999/run").status_code == 404
 
 
+def test_crashed_background_run_marked_error(client: TestClient, tmp_path: Path) -> None:
+    """Фоновый прогон, упавший вне run_sync, не остается навсегда running.
+
+    Раньше исключение фоновой задачи молча проглатывалось: прогон висел в
+    статусе running и блокировал задачу (409 «уже выполняется») до перезапуска
+    сервера.
+    """
+    import app.api.sync as sync_api
+
+    src, dst = _create_sqlite_pair(client, tmp_path)
+    task = client.post("/api/sync/tasks", json=_task_body(src, dst)).json()
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("внезапный сбой потока")
+
+    original = sync_api.run_sync
+    sync_api.run_sync = _boom
+    try:
+        resp = client.post(f"/api/sync/tasks/{task['id']}/run")
+        assert resp.status_code == 202, resp.text
+        run_id = resp.json()["run_id"]
+        run = _wait_run_finished(client, run_id)
+    finally:
+        sync_api.run_sync = original
+
+    assert run["status"] == "error"
+    assert "внезапный сбой потока" in (run["message"] or "")
+
+    # задача не заблокирована: новый запуск возможен
+    resp = client.post(f"/api/sync/tasks/{task['id']}/run")
+    assert resp.status_code == 202, resp.text
+    _wait_run_finished(client, resp.json()["run_id"])
+
+
 # ---------- Журнал прогонов и детали (P6.10, P6.12) ----------
 
 

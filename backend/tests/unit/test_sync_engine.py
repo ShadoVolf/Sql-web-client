@@ -234,6 +234,33 @@ def test_track_changes_mod_column(env: dict) -> None:
     assert stats2["unchanged"] == 3
 
 
+def test_track_changes_key_not_first_in_map(env: dict) -> None:
+    """Порядок колонок контрольной суммы совпадает на стороне источника и приемника.
+
+    Раньше приемник сканировался в порядке «ключи, затем остальные», а сумма
+    источника считалась по порядку карты: если ключ стоял в карте не первым,
+    суммы одних и тех же строк не совпадали и track_changes обновлял все
+    строки при каждом прогоне.
+    """
+    warmup = _make_task(env, mode="upsert")
+    _run(env, warmup)  # выравниваем приемник
+    # ключ id стоит в карте НЕ первым
+    reordered = {"name": "title", "active": "active", "score": "score", "id": "id"}
+    task = _make_task(
+        env,
+        mode="track_changes",
+        name="track-reordered",
+        column_map=reordered,
+    )
+    first = _run(env, task)
+    assert first["inserted"] == 0
+    assert first["updated"] == 0
+    assert first["unchanged"] == 3
+    second = _run(env, task)
+    assert second["updated"] == 0
+    assert second["unchanged"] == 3
+
+
 # ---------- P6.4 replace ----------
 
 
@@ -274,6 +301,37 @@ def test_replace_rolls_back_on_error(env: dict) -> None:
         (1, "старая"),
         (2, "строка"),
     ]
+
+
+def test_replace_conversion_failure_aborts_and_keeps_target(env: dict) -> None:
+    # источник хранит flag=7 (не логическое), приемник - BOOLEAN: строка не
+    # приводится. Полная замена должна откатиться ЦЕЛИКОМ, иначе DELETE
+    # зафиксируется, вставки пропустятся и приемник потеряет данные
+    src = sqlite3.connect(env["src_db"])
+    src.execute("ALTER TABLE users ADD COLUMN flag INTEGER")
+    src.execute("UPDATE users SET flag = 7")
+    src.commit()
+    src.close()
+    dst = sqlite3.connect(env["dst_db"])
+    dst.execute("ALTER TABLE clients ADD COLUMN flag BOOLEAN")
+    dst.commit()
+    dst.close()
+
+    task = _make_task(
+        env,
+        mode="replace",
+        column_map={"id": "id", "name": "title", "flag": "flag"},
+    )
+    with pytest.raises(AppError) as err:
+        _run(env, task)
+    assert err.value.code == "sync_row_conversion_failed"
+
+    # приемник не тронут: ни удаления, ни вставки
+    assert _dst_rows(env, "SELECT id, title FROM clients ORDER BY id") == [
+        (2, "Старое имя"),
+        (99, "Лишний"),
+    ]
+    assert _dst_rows(env, "SELECT COUNT(*) FROM clients")[0][0] == 2
 
 
 # ---------- P6.3 автосоздание колонок ----------
@@ -415,6 +473,8 @@ def test_row_error_isolated_in_keyed_mode(env: dict) -> None:
     assert stats["failed"] == 1
     assert stats["inserted"] == 1  # id 1
     assert stats["updated"] == 1  # id 2
+    # прогон с упавшими строками - это ошибка, а не «успех»
+    assert stats["status"] == "error"
     errors = list_sync_details(stats["run_id"], level="error", db_path=env["db"])
     assert len(errors) == 1
     assert errors[0]["row_key"] == "[3]"

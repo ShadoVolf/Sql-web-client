@@ -767,7 +767,18 @@ def _run_replace(
                         action="insert",
                         message=f"Ошибка преобразования строки: {exc}",
                     )
-                    continue
+                    # Замена атомарна (P6.4): если строку не удается привести к
+                    # типам приемника, откатываем все целиком. Иначе DELETE
+                    # зафиксируется, а упавшие вставки пропустятся - приемник
+                    # потеряет данные.
+                    raise AppError(
+                        code="sync_row_conversion_failed",
+                        message=(
+                            f"Полная замена отменена: строка {key_display} не приводится "
+                            f"к типам приемника ({exc}). Приемник не изменен."
+                        ),
+                        http_status=400,
+                    ) from exc
                 dst.adapter.execute(insert_sql, values)
                 stats.inserted += 1
                 ctx.detail(
@@ -793,25 +804,45 @@ def _scan_target_keys(
     mode: str,
 ) -> dict[tuple[Any, ...], Any]:
     """Индекс ключей приемника: ключ -> контрольная сумма, значение колонки
-    модификации или факт наличия (P6.7)."""
+    модификации или факт наличия (P6.7).
+
+    Значения приемника приводятся к типам колонок тем же convert_value, что
+    и значения источника: иначе одни и те же данные в разных представлениях
+    (bytes из MySQL BIT против bool, int из YEAR против str) дают разные
+    ключи и контрольные суммы, и строки не находят себя в приемнике.
+    """
     index: dict[tuple[Any, ...], Any] = {}
     key_columns = mapping.target_key_names
     key_folded = {name.casefold() for name in key_columns}
     scan_columns = key_columns + [
         name for name in extra_columns if name.casefold() not in key_folded
     ]
+    scan_column_infos = [dst.column(name) for name in scan_columns]
     order = _order_columns(dst, key_columns)
     batch_size = int(ctx.task.options.get("batch_size", DEFAULT_BATCH_SIZE))
     with_checksum = mode == "checksum"
     with_mod_column = mode == "mod_column"
 
+    def _converted(value: Any, column: ColumnInfo | None) -> Any:
+        if column is None:
+            return value
+        try:
+            return convert_value(value, column, dst.kind)
+        except (ValueError, TypeError, OverflowError, ArithmeticError):
+            return value
+
     for page in _iter_pages(dst.adapter, dst.kind, dst.qualified, scan_columns, order, batch_size):
         for row in page:
             ctx.stats.scanned_target += 1
-            key = tuple(_hashable(value) for value in row[: len(key_columns)])
+            values = [
+                _converted(value, column)
+                for value, column in zip(row, scan_column_infos, strict=False)
+            ]
+            key = tuple(_hashable(value) for value in values[: len(key_columns)])
             if with_checksum:
-                index[key] = row_checksum(list(row))
-            elif with_mod_column:
+                index[key] = row_checksum(values)
+            elif with_mod_column and len(values) > len(key_columns):
+                # сырое значение: колонка модификации сравнивается с сырым значением источника
                 index[key] = row[len(key_columns)]
             else:
                 index[key] = None
@@ -850,7 +881,12 @@ def _changed_columns(
     target_row = list(result.rows[0])
     changed: list[str] = []
     for index, pair in enumerate(mapping.pairs):
-        if row_checksum([converted[index]]) != row_checksum([target_row[index]]):
+        target_value = target_row[index]
+        try:
+            target_value = convert_value(target_value, pair.target, dst.kind)
+        except (ValueError, TypeError, OverflowError, ArithmeticError):
+            pass  # сырое значение: контрольная сумма посчитается по нему как есть
+        if row_checksum([converted[index]]) != row_checksum([target_value]):
             changed.append(pair.target.name)
     return changed
 
@@ -891,12 +927,35 @@ def _run_keyed_mode(
     extra_columns: list[str] = []
     if mode == "track_changes" and detection == "checksum":
         scan_mode = "checksum"
-        extra_columns = [pair.target.name for pair in mapping.pairs]
-    elif mod_pair is not None:
+        key_target_folded = {name.casefold() for name in mapping.target_key_names}
+        # контрольная сумма считается по колонкам, существующим в приемнике:
+        # колонки, которые только предстоит создать автосозданием (пробный
+        # прогон), читать из приемника нельзя
+        extra_columns = [
+            pair.target.name
+            for pair in mapping.pairs
+            if not pair.to_create and pair.target.name.casefold() not in key_target_folded
+        ]
+    elif mod_pair is not None and not mod_pair.to_create:
         scan_mode = "mod_column"
         extra_columns = [mod_pair.target.name]
+    elif mod_pair is not None:
+        # пробный прогон: колонки модификации в приемнике еще нет, у всех
+        # существующих строк она NULL, то есть источник всегда новее
+        scan_mode = "mod_column"
 
     target_index = _scan_target_keys(ctx, dst, mapping, extra_columns, scan_mode)
+
+    # порядок колонок контрольной суммы источника строго совпадает с порядком
+    # сканирования приемника (ключи, затем остальные колонки), иначе суммы
+    # одних и тех же строк не равны, если ключ стоит в карте не первым
+    checksum_source_indexes: list[int] = [
+        index
+        for index in [
+            mapping.index_by_target(name) for name in [*mapping.target_key_names, *extra_columns]
+        ]
+        if index is not None
+    ]
 
     insert_sql = build_insert_sql(
         dst.kind, dst.qualified, [pair.target.name for pair in mapping.pairs]
@@ -1030,7 +1089,10 @@ def _run_keyed_mode(
                 continue
 
             if scan_mode == "checksum":
-                changed = row_checksum(converted) != target_index[key]
+                changed = (
+                    row_checksum([converted[i] for i in checksum_source_indexes])
+                    != target_index[key]
+                )
             elif scan_mode == "mod_column" and mod_source_index is not None:
                 changed = mod_value_changed(row[mod_source_index], target_index[key])
             else:
@@ -1200,9 +1262,12 @@ def run_sync(
                 _run_keyed_mode(ctx, task, src, dst, mapping)
 
         duration_ms = int((monotonic() - started) * 1000)
+        # строки, не поддающиеся записи/преобразованию, - это ошибка прогона:
+        # иначе в журнале «успех», хотя данные перенесены не полностью
+        run_status = "dry_run" if dry_run else ("error" if stats.failed else "ok")
         result_stats: dict[str, Any] = {
             "kind": "sync",
-            "status": "ok",
+            "status": run_status,
             "run_id": run_id,
             "sync_task_id": task.id,
             "mode": task.mode,
@@ -1216,7 +1281,7 @@ def run_sync(
         }
         finish_sync_run(
             run_id,
-            status="dry_run" if dry_run else "ok",
+            status=run_status,
             message=_result_message(task.mode, stats, dry_run),
             stats=result_stats,
             db_path=db_path,
@@ -1245,7 +1310,7 @@ def run_sync(
                 "sync_run_id": run_id,
                 "mode": task.mode,
                 "dry_run": dry_run,
-                "status": "ok",
+                "status": run_status,
                 "message": _result_message(task.mode, stats, dry_run),
                 "duration_ms": duration_ms,
                 "inserted": stats.to_insert if dry_run else stats.inserted,
@@ -1258,20 +1323,24 @@ def run_sync(
         return result_stats
     except Exception as exc:
         duration_ms = int((monotonic() - started) * 1000)
-        finish_sync_run(
-            run_id,
-            status="error",
-            message=str(exc),
-            stats={
-                "kind": "sync",
-                "status": "error",
-                "mode": task.mode,
-                "dry_run": dry_run,
-                "duration_ms": duration_ms,
-                **stats.as_dict(),
-            },
-            db_path=db_path,
-        )
+        try:
+            finish_sync_run(
+                run_id,
+                status="error",
+                message=str(exc),
+                stats={
+                    "kind": "sync",
+                    "status": "error",
+                    "mode": task.mode,
+                    "dry_run": dry_run,
+                    "duration_ms": duration_ms,
+                    **stats.as_dict(),
+                },
+                db_path=db_path,
+            )
+        except Exception:
+            # ошибка фиксации не должна затирать исходную причину сбоя прогона
+            logger.exception("Не удалось пометить прогон синхронизации id=%s ошибкой", run_id)
         logger.exception(
             "Прогон синхронизации id=%s (задача '%s') завершился ошибкой", run_id, task.name
         )

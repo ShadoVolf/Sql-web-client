@@ -14,6 +14,7 @@ from app.services.sync_runs import (
     add_sync_details,
     count_sync_details,
     fail_stale_sync_runs,
+    fail_sync_run_if_running,
     finish_sync_run,
     get_sync_run,
     is_task_running,
@@ -138,3 +139,20 @@ def test_fail_stale_sync_runs(env: dict) -> None:
     run = get_sync_run(stale, db_path=env["db"])
     assert run["status"] == "error"
     assert "Прервано" in (run["message"] or "")
+
+
+def test_fail_sync_run_if_running(env: dict) -> None:
+    # страховка фонового прогона: помечает только записи в статусе running
+    run_id = try_start_sync_run(env["task"].id, mode="upsert", db_path=env["db"])
+    assert fail_sync_run_if_running(run_id, message="сбой потока", db_path=env["db"]) is True
+    run = get_sync_run(run_id, db_path=env["db"])
+    assert run["status"] == "error"
+    assert run["message"] == "сбой потока"
+
+    # завершенный прогон второй раз не перезаписывается
+    assert fail_sync_run_if_running(run_id, message="позже", db_path=env["db"]) is False
+    assert get_sync_run(run_id, db_path=env["db"])["message"] == "сбой потока"
+
+    # после страховки задача снова запускается, не 409 «уже выполняется»
+    assert is_task_running(env["task"].id, db_path=env["db"]) is False
+    assert try_start_sync_run(env["task"].id, mode="upsert", db_path=env["db"]) is not None

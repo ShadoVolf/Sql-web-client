@@ -140,6 +140,113 @@ def test_fail_stale_runs(env) -> None:
     assert "Перезапущен" in row[1] or "перезапущен" in row[1]
 
 
+def test_resync_does_not_fail_live_runs(env) -> None:
+    """Периодическая ресинхронизация не помечает идущие прогоны зависшими.
+
+    Раньше sync_from_db каждые 15 секунд помечал ВСЕ записи running как
+    «Прервано: сервер перезапущен», даже пока прогон шел: длительная
+    синхронизация MySQL «падала» на ровном месте и могла запуститься второй
+    параллельный прогон. Отмечать зависшие можно только при старте сервера.
+    """
+    from app.services.sync_tasks import create_sync_task
+
+    job = create_job(
+        name="long-job",
+        type="query",
+        connection_id=env["conn_id"],
+        payload={"sql": "SELECT 1"},
+        schedule_type="interval",
+        schedule_value="60",
+        db_path=env["db"],
+    )
+    task = create_sync_task(
+        name="live-sync",
+        source={"connection_id": env["conn_id"], "database": None, "table": "counter"},
+        target={"connection_id": env["conn_id"], "database": None, "table": "counter_copy"},
+        mode="replace",
+        db_path=env["db"],
+    )
+
+    async def scenario() -> tuple[int, int]:
+        svc = JobSchedulerService(
+            pool_manager=env["pool"],
+            db_path=env["db"],
+            lock_path=env["tmp"] / "live.lock",
+            resync_seconds=1,
+        )
+        svc.start()
+        try:
+            from app.services.sync_runs import try_start_sync_run
+
+            # запуски «идут» уже после старта: ресинхронизация видит их running
+            job_run_id = try_start_job_run(job.id, env["db"])
+            sync_run_id = try_start_sync_run(task.id, mode="replace", db_path=env["db"])
+            await asyncio.sleep(2.5)  # минимум две ресинхронизации
+            return job_run_id, sync_run_id
+        finally:
+            await svc.stop()
+
+    job_run_id, sync_run_id = asyncio.run(scenario())
+
+    with sqlite3.connect(env["db"]) as conn:
+        job_status = conn.execute(
+            "SELECT status FROM job_runs WHERE id = ?", (job_run_id,)
+        ).fetchone()[0]
+        sync_status = conn.execute(
+            "SELECT status FROM sync_runs WHERE id = ?", (sync_run_id,)
+        ).fetchone()[0]
+    assert job_status == "running", "ресинхронизация не должна помечать идущий запуск"
+    assert sync_status == "running", "ресинхронизация не должна помечать идущий прогон"
+
+
+def test_startup_recovers_stale_runs(env) -> None:
+    """Старт планировщика (после перезапуска сервера) помечает зависшие прогоны."""
+    from app.services.sync_runs import try_start_sync_run
+    from app.services.sync_tasks import create_sync_task
+
+    job = create_job(
+        name="crashed-job",
+        type="query",
+        connection_id=env["conn_id"],
+        payload={"sql": "SELECT 1"},
+        schedule_type="interval",
+        schedule_value="60",
+        db_path=env["db"],
+    )
+    job_run_id = try_start_job_run(job.id, env["db"])
+    task = create_sync_task(
+        name="crashed-sync",
+        source={"connection_id": env["conn_id"], "database": None, "table": "counter"},
+        target={"connection_id": env["conn_id"], "database": None, "table": "counter_copy"},
+        mode="replace",
+        db_path=env["db"],
+    )
+    sync_run_id = try_start_sync_run(task.id, mode="replace", db_path=env["db"])
+
+    async def scenario() -> None:
+        svc = JobSchedulerService(
+            pool_manager=env["pool"],
+            db_path=env["db"],
+            lock_path=env["tmp"] / "crashed.lock",
+        )
+        svc.start()
+        await svc.stop()
+
+    asyncio.run(scenario())
+
+    with sqlite3.connect(env["db"]) as conn:
+        job_row = conn.execute(
+            "SELECT status, message FROM job_runs WHERE id = ?", (job_run_id,)
+        ).fetchone()
+        sync_row = conn.execute(
+            "SELECT status, message FROM sync_runs WHERE id = ?", (sync_run_id,)
+        ).fetchone()
+    assert job_row[0] == "error"
+    assert "перезапущен" in job_row[1].lower()
+    assert sync_row[0] == "error"
+    assert "перезапущен" in sync_row[1].lower()
+
+
 # ---------- Выполнение payload ----------
 
 

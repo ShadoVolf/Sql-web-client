@@ -36,6 +36,18 @@ def test_convert_bool_to_bool_and_int() -> None:
     assert convert_value(True, _col("INTEGER"), "sqlite") == 1
 
 
+def test_convert_mysql_bit_bytes_to_bool() -> None:
+    # PyMySQL возвращает BIT как bytes: b'\x01' / b'\x00'
+    assert convert_value(b"\x01", _col("BIT(1)"), "mysql") is True
+    assert convert_value(b"\x00", _col("BIT(1)"), "mysql") is False
+    assert convert_value(memoryview(b"\x01"), _col("bit(1)"), "mysql") is True
+    # BIT(8) хранит байт: ненулевое значение - истина
+    assert convert_value(b"\xff", _col("BIT(8)"), "mysql") is True
+    assert convert_value(b"\x00\x01", _col("BIT(16)"), "mysql") is True
+    with pytest.raises(ValueError):
+        convert_value("нечто", _col("BIT(1)"), "mysql")
+
+
 def test_convert_bool_to_text_and_binary() -> None:
     assert convert_value(True, _col("TEXT"), "sqlite") == "1"
     assert convert_value(False, _col("TEXT"), "sqlite") == "0"

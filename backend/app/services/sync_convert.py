@@ -47,6 +47,12 @@ def _parse_temporal(value: str) -> date | datetime | time | None:
 def _to_bool(value: Any, column_name: str) -> bool:
     if isinstance(value, bool):
         return value
+    # MySQL BIT возвращается драйверами как bytes: b'\x00' = ложь, b'\x01' = истина
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        data = bytes(value)
+        if len(data) == 1:
+            return data != b"\x00"
+        return int.from_bytes(data, "big") != 0
     if isinstance(value, int) and value in (0, 1):
         return bool(value)
     if isinstance(value, float) and value in (0.0, 1.0):

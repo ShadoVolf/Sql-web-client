@@ -89,6 +89,28 @@ def fail_stale_sync_runs(db_path: Any = None) -> int:
         return int(cur.rowcount)
 
 
+def fail_sync_run_if_running(
+    run_id: int,
+    *,
+    message: str,
+    db_path: Any = None,
+) -> bool:
+    """Помечает прогон ошибкой, если он еще числится running.
+
+    Страховка фонового запуска: если поток прогона умер, не завершив запись
+    (например, исключение до finish_sync_run), прогон не должен навсегда
+    остаться running и блокировать задачу (409 «уже выполняется»).
+    Возвращает True, если прогон был помечен.
+    """
+    with service_db_session(db_path) as conn:
+        cur = conn.execute(
+            "UPDATE sync_runs SET finished_at = datetime('now'), status = 'error', "
+            "message = ? WHERE id = ? AND status = 'running'",
+            (message, run_id),
+        )
+        return int(cur.rowcount) > 0
+
+
 def sync_run_is_dry(run: dict[str, Any]) -> bool:
     """Прогон пробный, если он завершен со статусом dry_run."""
     return run.get("status") == "dry_run"

@@ -1,6 +1,6 @@
 [project]
 name = "sql-web-client"
-version = "1.2.0"
+version = "1.2.1"
 description = "Web-клиент для работы с MySQL, MSSQL, SQLite, Db2, .dbf и .mdb"
 requires-python = ">=3.11"
 

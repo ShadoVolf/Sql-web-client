@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request, status
@@ -27,6 +28,7 @@ from app.services.sync_database import apply_database_sync, plan_database_sync
 from app.services.sync_engine import compare_sync_task, run_sync
 from app.services.sync_runs import (
     count_sync_details,
+    fail_sync_run_if_running,
     get_sync_run,
     is_task_running,
     list_sync_details,
@@ -45,8 +47,35 @@ from app.services.sync_tasks import (
 
 router = APIRouter(prefix="/api/sync", tags=["sync"])
 
+logger = logging.getLogger(__name__)
+
 # Ссылки на фоновые прогоны, чтобы сборщик мусора их не убил
 _background_runs: set[asyncio.Task[None]] = set()
+
+
+def _fail_abandoned_run(run_id: int, task: asyncio.Task[None]) -> None:
+    """Страховка фонового прогона: исключение вне run_sync не должно молча
+    оставить прогон в статусе running навсегда (иначе задача заблокируется).
+    """
+    if task.cancelled():
+        return  # задачу отменили при остановке: поток сам завершит прогон
+    exc = task.exception()
+    if exc is None:
+        return
+    logger.error(
+        "Фоновый прогон синхронизации id=%s упал: %s: %s",
+        run_id,
+        type(exc).__name__,
+        exc,
+        exc_info=exc,
+    )
+    try:
+        fail_sync_run_if_running(
+            run_id,
+            message=f"Прервано из-за внутренней ошибки: {type(exc).__name__}: {exc}",
+        )
+    except Exception:
+        logger.warning("Не удалось пометить сбойный прогон id=%s", run_id, exc_info=True)
 
 
 def _get_pool_manager(request: Request) -> ConnectionPoolManager:
@@ -105,6 +134,7 @@ def _start_run(
     )
     _background_runs.add(bg)
     bg.add_done_callback(_background_runs.discard)
+    bg.add_done_callback(lambda finished, run_id=run_id: _fail_abandoned_run(run_id, finished))
     if dry_run:
         message = "Пробный прогон запущен; отчет - в журнале прогонов"
     else:

@@ -185,6 +185,7 @@ class JobSchedulerService:
         self._lock = lock
         self.is_leader = True
 
+        # Среда выполнения доступна pickled-функциям jobstore этого воркера
         global _runtime
         _runtime = SchedulerRuntime(
             pool_manager=self.pool_manager,
@@ -205,6 +206,7 @@ class JobSchedulerService:
             self._on_job_event, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR | EVENT_JOB_MISSED
         )
         self._scheduler.start()
+        self.recover_stale_runs()
         self.sync_from_db()
         self._resync_task = asyncio.create_task(self._resync_loop())
         logger.info(
@@ -235,11 +237,15 @@ class JobSchedulerService:
 
     # ---------- Синхронизация с таблицей jobs ----------
 
-    def sync_from_db(self) -> None:
-        """Приводит jobstore в соответствие с таблицей jobs (идемпотентно).
+    def recover_stale_runs(self) -> None:
+        """Помечает зависшие запуски при старте планировщика.
 
-        Восстановление после перезапуска (P5.5): включает задания из БД,
-        убирает выключенные и удаленные, обновляет next_run.
+        Вызывается только при старте: предыдущий процесс сервера (и его потоки
+        прогонов) гарантированно мертв. Периодическая ресинхронизация сюда не
+        заходит: она работает каждые scheduler_resync секунд, и прогон, идущий
+        дольше интервала ресинхронизации (например, большую таблицу MySQL),
+        был бы ложно помечен «Прервано: сервер перезапущен» прямо во время
+        работы, а задача получила бы второй параллельный прогон.
         """
         stale = fail_stale_runs(self.db_path)
         if stale:
@@ -247,6 +253,15 @@ class JobSchedulerService:
         stale_sync = fail_stale_sync_runs(self.db_path)
         if stale_sync:
             logger.warning("Отмечено зависших прогонов синхронизации после сбоя: %s", stale_sync)
+
+    def sync_from_db(self) -> None:
+        """Приводит jobstore в соответствие с таблицей jobs (идемпотентно).
+
+        Восстановление после перезапуска (P5.5): включает задания из БД,
+        убирает выключенные и удаленные, обновляет next_run. Зависшие запуски
+        не трогает: их отмечает recover_stale_runs один раз при старте, иначе
+        периодическая ресинхронизация ложно прерывает идущие прогоны.
+        """
         jobs = list_jobs(self.db_path)
         known_ids = {job.id for job in jobs}
 
