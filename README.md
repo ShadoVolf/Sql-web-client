@@ -84,7 +84,10 @@ python run.py
 # веб-интерфейс: http://localhost:8000
 ```
 
-Драйверы для отдельных СУБД ставятся по потребности (в `requirements.txt` они закомментированы): MSSQL - `pip install pyodbc` и [Microsoft ODBC Driver 18](https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server); IBM Db2 - `pip install ibm_db` и клиентские библиотеки; чтение .mdb на Linux - системный пакет `mdbtools`. Без них остальные источники работают, а подключение соответствующего типа вернет понятную ошибку драйвера.
+Файлы Microsoft Access (.mdb/.accdb/.qcc/.run) читаются без каких-либо внешних
+инструментов: пакет access-parser входит в requirements.txt (Этап 16).
+Драйверы для остальных СУБД ставятся по потребности (в `requirements.txt` они
+закомментированы): MSSQL - `pip install pyodbc` и [Microsoft ODBC Driver 18](https://learn.microsoft.com/sql/connect/odbc/download-odbc-driver-for-sql-server); IBM Db2 - `pip install ibm_db` и клиентские библиотеки. Без них остальные источники работают, а подключение соответствующего типа вернет понятную ошибку драйвера.
 
 ### Вариант 3. exe (PyInstaller, Windows)
 
@@ -217,7 +220,7 @@ stability-тесты пройдены, релиз собран и докумен
 
 ## Технологии
 
-Backend: Python 3.11+, FastAPI, gunicorn + UvicornWorker, uvicorn (run.py), SQLAlchemy, PyMySQL, pyodbc, ibm_db, dbf, mdbtools, APScheduler
+Backend: Python 3.11+, FastAPI, gunicorn + UvicornWorker, uvicorn (run.py), SQLAlchemy, PyMySQL, pyodbc, ibm_db, dbf, access-parser, mdbtools, APScheduler
 
 Frontend: React 18, Vite (только сборка и разработка), AG Grid, CodeMirror 6
 

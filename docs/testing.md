@@ -42,10 +42,14 @@ CI (`.github/workflows/ci.yml`) выполняет все четыре шага 
 
 Тесты SQLite-файла и файловых источников (.dbf: cp1251/cp866, staging,
 запись, синхронизация в SQLite) выполняются везде - для них достаточно
-стандартной библиотеки и зависимостей из requirements.txt. Тест .mdb через
-mdbtools пропускается, если инструментарий не установлен; полный сценарий
-чтения/записи .mdb (Windows, pyodbc + Access Database Engine) покрывается
-unit-тестами с заглушкой драйвера (`test_mdb_windows_pyodbc.py`).
+стандартной библиотеки и зависимостей из requirements.txt. Чтение .mdb через
+чистый Python-бэкенд (access-parser, Этап 16) покрывается unit-тестами на
+реальном файле Jet4 (`tests/fixtures/access_sample.mdb`):
+`test_mdb_python_backend.py` - таблицы, колонки, PK, строки, SELECT,
+режим папки с .qcc/.run, авто-фолбэк и загрузка; тест mdbtools пропускается,
+если инструментарий не установлен; полный сценарий чтения/записи .mdb
+(Windows, pyodbc + Access Database Engine) покрывается unit-тестами с
+заглушкой драйвера (`test_mdb_windows_pyodbc.py`).
 
 ## Многопользовательский и нагрузочный тесты (`tests/load`, P9.3-P9.5)
 

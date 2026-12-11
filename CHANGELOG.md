@@ -6,6 +6,34 @@
 
 ### Добавлено
 
+- Чистый Python-бэкенд чтения Microsoft Access без pyodbc/Access Database
+  Engine и без системных пакетов (Этап 16, 2026-12-12). При открытии .mdb на
+  Windows без Access Engine сервер раньше падал с «Драйвер pyodbc не
+  установлен. Установите pyodbc и Microsoft Access Database Engine.» - теперь
+  `detect_mdb_backend()` в авто-режиме выбирает первый доступный бэкенд из
+  цепочки pyodbc + ODBC-драйвер Access -> mdbtools -> access-parser (чистый
+  Python, входит в requirements.txt), а явное значение `params.mdb_backend`
+  (`pyodbc`/`mdbtools`/`python`/`pure`) имеет приоритет. Новый бэкенд
+  работает по той же схеме, что mdbtools: таблицы, колонки, первичный ключ и
+  строки читаются access-parser'ом (Jet3/Jet4/ACE), данные зеркалируются в
+  SQLite в памяти, поэтому SELECT с фильтрами, JOIN и агрегатами работает;
+  запись через него запрещена (как и через mdbtools) с понятной ошибкой.
+  Типы колонок Jet приводятся к нормализованному виду (INTEGER, REAL,
+  NUMERIC, DATETIME, VARCHAR(n) с пересчетом длины UTF-16 Jet4 в символы),
+  datetime/date/Decimal конвертируются в строки и float для зеркала.
+  `GET /api/files/mdb/capabilities` дополнительно возвращает карту `backends`
+  по всем трем вариантам (доступность, driver, read_write_supported, detail);
+  фронтенд показывает дружелюбную подпись «чистый Python (access-parser)».
+  Тесты: tests/unit/test_mdb_python_backend.py (реальный файл Jet4 из
+  репозитория access-parser: таблицы, колонки, PK, строки, SELECT, режим
+  папки с .qcc/.run, авто-фолбэк, загрузка .qcc/.run).
+- Расширения .qcc и .run считаются файлами Microsoft Access (Этап 16):
+  загрузка через браузер (принимает .mdb/.accdb/.qcc/.run), режим папки и
+  ручные подключения (файл или папка) видят их наравне с .mdb/.accdb,
+  квалифицированные имена вида "base.qcc"."Table" работают в SELECT.
+  Список расширений единый - `MDB_FILE_EXTENSIONS` в адаптере mdb, его же
+  использует лимит загрузки (`allowed_extensions` в ответе
+  `GET /api/files/mdb/limits`).
 - Автоимя подключения по имени MDT/DBF-файла с числовым индексом при
   дубликате (Этап 15, 2026-12-12). При создании подключения к файлу .mdt/.dbf
   (карточка MDT на странице «Файлы»: путь на сервере или загрузка с клиента)
