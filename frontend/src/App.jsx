@@ -8,6 +8,7 @@ import Logs from './pages/Logs.jsx';
 import Placeholder from './pages/Placeholder.jsx';
 import Queries from './pages/Queries.jsx';
 import Settings from './pages/Settings.jsx';
+import SyncLogs from './pages/SyncLogs.jsx';
 import Syncs from './pages/Syncs.jsx';
 import Tables from './pages/Tables.jsx';
 import { AuthProvider, useAuth } from './state/auth.jsx';
@@ -46,6 +47,7 @@ export default function App() {
             <Route path="/files" element={<Files />} />
             <Route path="/jobs" element={<Jobs />} />
             <Route path="/sync" element={<Syncs />} />
+            <Route path="/sync-logs" element={<SyncLogs />} />
             <Route path="/logs" element={<Logs />} />
             <Route path="/settings" element={<Settings />} />
             <Route path="*" element={<Placeholder title="Страница не найдена" />} />

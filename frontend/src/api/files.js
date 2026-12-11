@@ -1,15 +1,38 @@
 import { api } from './client.js';
 
-// REST-клиент файловых источников .dbf и .mdb (Этап 4).
+// REST-клиент файловых источников .dbf/.mdt и .mdb (Этап 4).
 
 export async function fetchConnections() {
   const response = await api.get('/connections');
   return response.data;
 }
 
+// Обозреватель файловой системы сервера: выбор папки DBF или файла .mdt/.dbf.
+// mode: 'folders' - только папки; 'dbf_files' - папки и файлы .dbf/.mdt.
+export async function browseFileSystem(path = '', mode = 'folders') {
+  const response = await api.get('/files/browse', {
+    params: { path: path || undefined, mode },
+  });
+  return response.data;
+}
+
 export async function inspectDbfFolder(folderPath, encoding = 'cp866') {
   const response = await api.get('/files/dbf/inspect', {
     params: { folder_path: folderPath, encoding },
+  });
+  return response.data;
+}
+
+// Загрузка файла .dbf/.mdt (аналог dBase IV) с клиента на сервер.
+export async function uploadDbfFile(file, { name = '', encoding = 'cp866', readOnly = true } = {}) {
+  const formData = new FormData();
+  formData.append('file', file);
+  if (name.trim()) formData.append('name', name.trim());
+  formData.append('encoding', encoding);
+  formData.append('read_only', String(Boolean(readOnly)));
+  const response = await api.post('/files/dbf/upload', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    timeout: 120000,
   });
   return response.data;
 }

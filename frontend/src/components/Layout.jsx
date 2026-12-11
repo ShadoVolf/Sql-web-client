@@ -12,6 +12,7 @@ const sections = [
   { to: '/files', label: 'Файлы (.dbf / .mdb)' },
   { to: '/jobs', label: 'Задания' },
   { to: '/sync', label: 'Синхронизации' },
+  { to: '/sync-logs', label: 'Лог синхронизации' },
   { to: '/logs', label: 'Журналы' },
   { to: '/settings', label: 'Настройки' },
 ];

@@ -94,6 +94,37 @@ export async function fetchSyncRunDetails(runId, params = {}) {
 
 
 
+// ---------- Живой лог процессов синхронизации ----------
+
+// Сводки прогонов в живом журнале (для под-вкладок по задачам).
+export async function fetchLiveLogRuns(syncTaskId = null) {
+  const response = await api.get('/sync/live-logs', {
+    params: syncTaskId ? { sync_task_id: syncTaskId } : {},
+  });
+  return response.data;
+}
+
+// Строки живого лога одного прогона (after_seq - инкрементальная дозагрузка).
+export async function fetchLiveLogEntries(runId, { afterSeq = 0, limit = 1000 } = {}) {
+  const response = await api.get('/sync/live-logs/' + runId, {
+    params: { after_seq: afterSeq, limit },
+  });
+  return response.data;
+}
+
+// Очистить живой лог одного прогона.
+export async function clearLiveLogRun(runId) {
+  const response = await api.delete('/sync/live-logs/' + runId);
+  return response.data;
+}
+
+// Очистить живые логи всех прогонов задачи.
+export async function clearLiveLogTask(taskId) {
+  const response = await api.delete('/sync/live-logs/task/' + taskId);
+  return response.data;
+}
+
+
 // ---------- Синхронизация баз целиком (P6.15) ----------
 
 // План синхронизации баз: сравнение списков таблиц без изменений (P6.15).

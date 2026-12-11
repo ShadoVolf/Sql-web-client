@@ -28,6 +28,7 @@ from app.services.pool import ConnectionPoolManager
 from app.services.sync_batch import create_sync_tasks_batch
 from app.services.sync_database import apply_database_sync, plan_database_sync
 from app.services.sync_engine import compare_sync_task, run_sync
+from app.services.sync_live_log import DEFAULT_ENTRY_LIMIT, LIVE_LOG_STORE
 from app.services.sync_runs import (
     count_sync_details,
     fail_sync_run_if_running,
@@ -441,6 +442,69 @@ async def api_list_runs_for_task(
     await asyncio.to_thread(get_sync_task, task_id)  # 404, если задачи нет
     runs = await asyncio.to_thread(list_sync_runs, sync_task_id=task_id, limit=limit)
     return [SyncRunResponse(**run) for run in runs]
+
+
+# ---------- Живой лог процессов синхронизации ----------
+
+
+@router.get("/live-logs")
+async def api_list_live_log_runs(
+    sync_task_id: int | None = Query(default=None, description="Фильтр по задаче"),
+) -> dict[str, Any]:
+    """Сводки прогонов в живом журнале (для под-вкладок по задачам).
+
+    Активные прогоны идут первыми; заполнение буфера происходит во время
+    выполнения синхронизации, строки также транслируются по WebSocket
+    (события sync_log).
+    """
+    runs = await asyncio.to_thread(LIVE_LOG_STORE.list_runs, sync_task_id)
+    return {"items": runs, "task_ids": await asyncio.to_thread(LIVE_LOG_STORE.task_ids)}
+
+
+@router.get("/live-logs/{run_id}")
+async def api_get_live_log_entries(
+    run_id: int,
+    after_seq: int = Query(default=0, ge=0, description="Возвращать строки с seq больше этого"),
+    limit: int = Query(default=DEFAULT_ENTRY_LIMIT, ge=1, le=DEFAULT_ENTRY_LIMIT),
+) -> dict[str, Any]:
+    """Строки живого лога одного прогона (история при открытии вкладки или обрыве WS)."""
+    try:
+        summary, entries = await asyncio.to_thread(
+            LIVE_LOG_STORE.get_entries, run_id, after_seq=after_seq, limit=limit
+        )
+    except KeyError:
+        raise AppError(
+            code="sync_live_log_not_found",
+            message=f"Живой лог прогона id={run_id} не найден (буфер очищен или сервер перезапущен)",
+            http_status=404,
+        ) from None
+    return {"summary": summary, "items": entries}
+
+
+@router.delete(
+    "/live-logs/{run_id}",
+    dependencies=[Depends(require_editor)],
+)
+async def api_clear_live_log_run(run_id: int) -> dict[str, Any]:
+    """Очищает живой лог одного прогона."""
+    removed = await asyncio.to_thread(LIVE_LOG_STORE.clear_run, run_id)
+    if not removed:
+        raise AppError(
+            code="sync_live_log_not_found",
+            message=f"Живой лог прогона id={run_id} не найден",
+            http_status=404,
+        )
+    return {"deleted": removed}
+
+
+@router.delete(
+    "/live-logs/task/{task_id}",
+    dependencies=[Depends(require_editor)],
+)
+async def api_clear_live_log_task(task_id: int) -> dict[str, Any]:
+    """Очищает живые логи всех прогонов задачи."""
+    removed = await asyncio.to_thread(LIVE_LOG_STORE.clear_task, task_id)
+    return {"deleted": removed}
 
 
 # ---------- Синхронизация баз целиком (P6.15) ----------

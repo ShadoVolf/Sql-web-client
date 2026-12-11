@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
+import FileSystemBrowser from '../components/FileSystemBrowser.jsx';
 import {
   cleanupStaging,
   createDbfConnection,
@@ -10,12 +11,13 @@ import {
   fetchStagingInfo,
   importDbfToStaging,
   importMdbToStaging,
+  uploadDbfFile,
   uploadMdbFile,
   inspectDbfFolder,
   testDbfConnection,
 } from '../api/files.js';
 
-// Страница подключения и обслуживания файловых источников (.dbf и .mdb) (Этап 4).
+// Страница подключения и обслуживания файловых источников (.dbf, .mdt и .mdb) (Этап 4).
 export default function Files() {
   const [connections, setConnections] = useState([]);
   const [dbfName, setDbfName] = useState('');
@@ -32,6 +34,15 @@ export default function Files() {
   const [mdbFile, setMdbFile] = useState(null);
   const [mdbName, setMdbName] = useState('');
   const [mdbReadOnly, setMdbReadOnly] = useState(true);
+  // Обозреватель файловой системы сервера (папка DBF или файл MDT)
+  const [browserOpen, setBrowserOpen] = useState(false);
+  const [browserMode, setBrowserMode] = useState('folders'); // folders | dbf_files
+  // Карточка MDT (аналог dBase IV): файл на сервере или загрузка с клиента
+  const [mdtName, setMdtName] = useState('');
+  const [mdtPath, setMdtPath] = useState('');
+  const [mdtEncoding, setMdtEncoding] = useState('cp866');
+  const [mdtReadOnly, setMdtReadOnly] = useState(true);
+  const [mdtUploadFile, setMdtUploadFile] = useState(null);
 
   const loadFileConnections = useCallback(async () => {
     try {
@@ -108,15 +119,106 @@ export default function Files() {
     }
   }
 
+  // Открытие обозревателя файловой системы сервера
+  function openBrowser(mode) {
+    setBrowserMode(mode);
+    setBrowserOpen(true);
+  }
+
+  function handleBrowserSelect(path) {
+    setBrowserOpen(false);
+    if (!path) return;
+    if (browserMode === 'folders') {
+      setDbfFolder(path);
+    } else {
+      setMdtPath(path);
+      if (!mdtName.trim()) {
+        setMdtName(path.replace(/\\/g, '/').split('/').pop().replace(/\.(mdt|dbf)$/i, ''));
+      }
+    }
+  }
+
+  // Создание подключения к файлу MDT (аналог dBase IV), лежащему на сервере
+  async function handleCreateMdt() {
+    if (!mdtName.trim() || !mdtPath.trim()) return;
+    setBusy(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const created = await createDbfConnection({
+        name: mdtName.trim(),
+        folderPath: mdtPath.trim(),
+        encoding: mdtEncoding,
+        readOnly: mdtReadOnly,
+      });
+      setStatusMsg(`Подключение MDT "${created.name}" создано (id=${created.id})`);
+      setMdtName('');
+      setMdtPath('');
+      await loadFileConnections();
+    } catch (err) {
+      setError(err.message || 'Не удалось создать MDT-подключение');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Тест подключения к файлу MDT на сервере
+  async function handleTestMdt() {
+    if (!mdtPath.trim()) return;
+    setBusy(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const res = await testDbfConnection(mdtPath.trim(), mdtEncoding);
+      if (res.ok) {
+        setStatusMsg(`MDT-файл доступен: ${res.server_version} (${res.latency_ms} мс)`);
+      } else {
+        setError(res.error || 'Проверка MDT-файла не пройдена');
+      }
+    } catch (err) {
+      setError(err.message || 'Ошибка проверки MDT-файла');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Загрузка .mdt/.dbf файла с клиента на сервер
+  async function handleUploadMdt(e) {
+    e.preventDefault();
+    if (!mdtUploadFile) return;
+    setBusy(true);
+    setError(null);
+    setStatusMsg(null);
+    try {
+      const res = await uploadDbfFile(mdtUploadFile, {
+        name: mdtName,
+        encoding: mdtEncoding,
+        readOnly: mdtReadOnly,
+      });
+      setStatusMsg(
+        `Файл ${res.filename} (${Math.round(res.size_bytes / 1024)} КБ) загружен как "${res.connection_name}"`
+      );
+      setMdtName('');
+      setMdtUploadFile(null);
+      await loadFileConnections();
+    } catch (err) {
+      setError(err.message || 'Ошибка загрузки файла MDT');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="d-flex flex-column gap-3">
-      <h1 className="h4 mb-0">Файловые источники (.dbf / .mdb)</h1>
+      <h1 className="h4 mb-0">Файловые источники (.dbf / .mdt / .mdb)</h1>
 
       {error && <div className="alert alert-danger py-2 mb-0">{error}</div>}
       {statusMsg && <div className="alert alert-success py-2 mb-0">{statusMsg}</div>}
 
       <div className="card">
-        <div className="card-header fw-semibold">Подключение папки DBF (dBase / FoxPro)</div>
+        <div className="card-header fw-semibold">
+          Подключение папки DBF (dBase / FoxPro; файлы .dbf и .mdt видны как таблицы)
+        </div>
         <div className="card-body">
           <form onSubmit={handleCreateDbf} className="row g-3 align-items-end">
             <div className="col-md-3">
@@ -131,15 +233,25 @@ export default function Files() {
               />
             </div>
             <div className="col-md-4">
-              <label className="form-label form-label-sm">Папка с файлами .dbf</label>
-              <input
-                type="text"
-                className="form-control form-control-sm"
-                placeholder="/data/dbf"
-                value={dbfFolder}
-                onChange={(e) => setDbfFolder(e.target.value)}
-                required
-              />
+              <label className="form-label form-label-sm">Папка с файлами .dbf / .mdt</label>
+              <div className="input-group input-group-sm">
+                <input
+                  type="text"
+                  className="form-control"
+                  placeholder="/data/dbf"
+                  value={dbfFolder}
+                  onChange={(e) => setDbfFolder(e.target.value)}
+                  required
+                />
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary"
+                  onClick={() => openBrowser('folders')}
+                  title="Выбрать папку на сервере"
+                >
+                  Обзор...
+                </button>
+              </div>
             </div>
             <div className="col-md-2">
               <label className="form-label form-label-sm">Кодировка</label>
@@ -197,7 +309,7 @@ export default function Files() {
                 Найдено таблиц: {preview.tables.length} (кодировка {preview.encoding})
               </div>
               {preview.tables.length === 0 ? (
-                <div className="small text-muted">В папке нет файлов .dbf.</div>
+                <div className="small text-muted">В папке нет файлов .dbf / .mdt.</div>
               ) : (
                 <ul className="list-group list-group-flush small border rounded">
                   {preview.tables.map((t) => (
@@ -212,6 +324,115 @@ export default function Files() {
               )}
             </div>
           )}
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-header fw-semibold">
+          Открытие файла MDT (аналог dBase IV / DBF) с кнопкой выбора файла
+        </div>
+        <div className="card-body">
+          <div className="row g-3 align-items-end">
+            <div className="col-md-3">
+              <label className="form-label form-label-sm">Имя подключения</label>
+              <input
+                type="text"
+                className="form-control form-control-sm"
+                placeholder="Например: Измерения 010211"
+                value={mdtName}
+                onChange={(e) => setMdtName(e.target.value)}
+              />
+            </div>
+            <div className="col-md-5">
+              <label className="form-label form-label-sm">Файл .mdt (или .dbf) на сервере</label>
+              <div className="input-group input-group-sm">
+                <input
+                  type="text"
+                  className="form-control font-monospace"
+                  placeholder="/data/meas/010211-1a4.MDT"
+                  value={mdtPath}
+                  onChange={(e) => setMdtPath(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn btn-outline-secondary"
+                  onClick={() => openBrowser('dbf_files')}
+                  title="Выбрать файл на сервере"
+                >
+                  Выбрать файл...
+                </button>
+              </div>
+            </div>
+            <div className="col-md-2">
+              <label className="form-label form-label-sm">Кодировка</label>
+              <select
+                className="form-select form-select-sm"
+                value={mdtEncoding}
+                onChange={(e) => setMdtEncoding(e.target.value)}
+              >
+                <option value="cp866">cp866 (DOS)</option>
+                <option value="cp1251">cp1251 (Windows)</option>
+              </select>
+            </div>
+            <div className="col-md-2 d-flex flex-wrap gap-2 align-items-center">
+              <div className="form-check me-2">
+                <input
+                  id="mdt-ro"
+                  type="checkbox"
+                  className="form-check-input"
+                  checked={mdtReadOnly}
+                  onChange={(e) => setMdtReadOnly(e.target.checked)}
+                />
+                <label className="form-check-label small" htmlFor="mdt-ro">
+                  Только чтение
+                </label>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-primary"
+                disabled={busy || !mdtPath.trim()}
+                onClick={handleTestMdt}
+              >
+                Тест
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={busy || !mdtName.trim() || !mdtPath.trim()}
+                onClick={handleCreateMdt}
+              >
+                Открыть
+              </button>
+            </div>
+          </div>
+
+          <hr className="my-3" />
+          <form className="row g-3 align-items-end" onSubmit={handleUploadMdt}>
+            <div className="col-md-5">
+              <label className="form-label form-label-sm">
+                Либо загрузите файл .mdt / .dbf с компьютера
+              </label>
+              <input
+                type="file"
+                accept=".mdt,.dbf"
+                className="form-control form-control-sm"
+                onChange={(e) => setMdtUploadFile(e.target.files?.[0] || null)}
+              />
+            </div>
+            <div className="col-md-3 d-flex align-items-end">
+              <button
+                type="submit"
+                className="btn btn-sm btn-outline-primary"
+                disabled={busy || !mdtUploadFile}
+              >
+                Загрузить файл
+              </button>
+            </div>
+            <div className="col-12 small text-muted">
+              MDT открывается как обычная DBF-таблица: имя файла (без расширения) становится именем
+              таблицы. Дальше файл доступен в SQL-запросах, таблицах и синхронизациях наравне с .dbf.
+            </div>
+          </form>
         </div>
       </div>
 
@@ -458,6 +679,18 @@ export default function Files() {
           )}
         </div>
       </div>
+
+      <FileSystemBrowser
+        open={browserOpen}
+        mode={browserMode}
+        title={
+          browserMode === 'folders'
+            ? 'Выбор папки с файлами .dbf / .mdt на сервере'
+            : 'Выбор файла .mdt / .dbf на сервере'
+        }
+        onCancel={() => setBrowserOpen(false)}
+        onSelect={handleBrowserSelect}
+      />
     </div>
   );
 }

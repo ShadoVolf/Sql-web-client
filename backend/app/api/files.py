@@ -1,8 +1,10 @@
-"""REST API для файловых источников .dbf и .mdb (Этап 4)."""
+"""REST API для файловых источников .dbf/.mdt и .mdb (Этап 4)."""
 
 from __future__ import annotations
 
 import asyncio
+import os
+import string
 from dataclasses import asdict
 from pathlib import Path
 from typing import Annotated, Any
@@ -14,9 +16,15 @@ from app.api.deps import require_admin, require_editor, visible_connection
 from app.core.config import get_settings
 from app.core.errors import AppError
 from app.db.adapters.base import ConnectionConfig
-from app.db.adapters.dbf_adapter import ALLOWED_DBF_ENCODINGS, DbfAdapter, normalize_dbf_encoding
+from app.db.adapters.dbf_adapter import (
+    ALLOWED_DBF_ENCODINGS,
+    DBF_FILE_EXTENSIONS,
+    DbfAdapter,
+    normalize_dbf_encoding,
+)
 from app.db.adapters.mdb_adapter import get_mdb_capabilities
 from app.services.audit import log_error, log_operation, resolve_request_user
+from app.services.dbf_upload import save_dbf_upload
 from app.services.mdb_upload import get_mdb_upload_limits, save_mdb_upload
 from app.services.staging import (
     cleanup_staging,
@@ -38,15 +46,15 @@ async def api_inspect_dbf_folder(
     folder_path: str = Query(..., min_length=1),
     encoding: str = Query(default="cp866"),
 ) -> dict[str, Any]:
-    """Проверяет папку с файлами .dbf и возвращает список таблиц (файлов) и их колонок."""
+    """Проверяет папку/файл .dbf/.mdt и возвращает список таблиц (файлов) и их колонок."""
 
     def _run() -> dict[str, Any]:
         enc = normalize_dbf_encoding(encoding)
         folder = Path(folder_path.strip())
-        if not folder.exists() or not folder.is_dir():
+        if not folder.exists():
             raise AppError(
                 code="dbf_folder_not_found",
-                message=f"Папка DBF не найдена: {folder}",
+                message=f"Путь DBF не найден: {folder}",
                 http_status=404,
             )
         adapter = DbfAdapter(
@@ -58,6 +66,9 @@ async def api_inspect_dbf_folder(
         )
         adapter.connect()
         try:
+            files_by_stem = {
+                path.stem.casefold(): path.name for path in adapter.list_source_files()
+            }
             tables = adapter.list_tables()
             preview = []
             for tbl in tables:
@@ -65,7 +76,7 @@ async def api_inspect_dbf_folder(
                 preview.append(
                     {
                         "name": tbl.name,
-                        "file": f"{tbl.name}.dbf",
+                        "file": files_by_stem.get(tbl.name.casefold(), f"{tbl.name}.dbf"),
                         "columns": [asdict(c) for c in cols],
                     }
                 )
@@ -73,12 +84,148 @@ async def api_inspect_dbf_folder(
                 "folder_path": str(folder),
                 "encoding": enc,
                 "allowed_encodings": list(ALLOWED_DBF_ENCODINGS),
+                "supported_extensions": list(DBF_FILE_EXTENSIONS),
                 "tables": preview,
             }
         finally:
             adapter.close()
 
     return await asyncio.to_thread(_run)
+
+
+@router.get("/browse")
+async def api_browse_filesystem(
+    path: str = Query(
+        default="", description="Путь для просмотра; пустой - корни файловой системы"
+    ),
+    mode: str = Query(
+        default="folders",
+        description="folders - только папки; dbf_files - папки и файлы .dbf/.mdt",
+    ),
+) -> dict[str, Any]:
+    """Обозреватель файловой системы сервера для выбора папки DBF или файла .mdt/.dbf.
+
+    Показывает подкаталоги текущего каталога (и файлы dBase-расширений в
+    режиме dbf_files); на POSIX пустой путь означает корень «/», на Windows
+    - список дисков. Количество записей ограничено для больших каталогов.
+    """
+
+    def _run() -> dict[str, Any]:
+        clean = (path or "").strip()
+        if not clean:
+            roots: list[dict[str, Any]] = []
+            if os.name == "nt":
+                for letter in string.ascii_uppercase:
+                    drive = f"{letter}:\\"
+                    if Path(drive).exists():
+                        roots.append({"name": drive, "path": drive, "is_dir": True})
+            else:
+                roots.append({"name": "/", "path": "/", "is_dir": True})
+            return {"path": "", "parent": None, "roots": roots, "entries": [], "mode": mode}
+
+        current = Path(clean)
+        if not current.exists():
+            raise AppError(
+                code="browse_path_not_found",
+                message=f"Путь не найден: {current}",
+                http_status=404,
+            )
+        if current.is_file():
+            current = current.parent
+
+        show_files = mode == "dbf_files"
+        entries: list[dict[str, Any]] = []
+        try:
+            children = sorted(current.iterdir(), key=lambda p: p.name.lower())
+        except PermissionError as exc:
+            raise AppError(
+                code="browse_permission_denied",
+                message=f"Нет доступа к каталогу: {current}",
+                http_status=403,
+            ) from exc
+        for child in children[:500]:
+            is_dir = child.is_dir()
+            if not is_dir:
+                if not show_files or child.suffix.lower() not in DBF_FILE_EXTENSIONS:
+                    continue
+            try:
+                stat = child.stat()
+                size = stat.st_size if not is_dir else None
+            except OSError:
+                size = None
+            entries.append(
+                {
+                    "name": child.name,
+                    "path": str(child),
+                    "is_dir": is_dir,
+                    "size": size,
+                    "suffix": child.suffix.lower() if not is_dir else None,
+                }
+            )
+        parent = current.parent if current.parent != current else None
+        return {
+            "path": str(current),
+            "parent": str(parent) if parent else None,
+            "roots": [],
+            "entries": entries,
+            "mode": mode,
+        }
+
+    return await asyncio.to_thread(_run)
+
+
+@router.post("/dbf/upload", dependencies=[Depends(require_editor)])
+async def api_upload_dbf(
+    request: Request,
+    file: Annotated[UploadFile, File()],
+    name: Annotated[str | None, Form()] = None,
+    encoding: Annotated[str, Form()] = "cp866",
+    read_only: Annotated[bool, Form()] = True,
+) -> dict[str, Any]:
+    """Загружает файл .dbf/.mdt на сервер и регистрирует подключение dbf (один файл)."""
+    actor = resolve_request_user(request)
+    content_length_raw = request.headers.get("content-length")
+    content_length = (
+        int(content_length_raw) if content_length_raw and content_length_raw.isdigit() else None
+    )
+
+    def _run() -> dict[str, Any]:
+        try:
+            enc = normalize_dbf_encoding(encoding)
+            res = save_dbf_upload(
+                filename=file.filename or "table.dbf",
+                stream=file.file,
+                content_length=content_length,
+                connection_name=name,
+                encoding=enc,
+                read_only=read_only,
+            )
+            log_operation(
+                user=actor,
+                connection_id=int(res["connection_id"]),
+                action="dbf_upload",
+                object_name=str(res["filename"]),
+                details={"size_bytes": res["size_bytes"], "file_path": res["file_path"]},
+                rows_affected=0,
+                duration_ms=int(res["duration_ms"]),
+            )
+            return res
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=None,
+                source="files.dbf_upload",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"filename": file.filename},
+            )
+            raise
+
+    try:
+        return await asyncio.to_thread(_run)
+    finally:
+        await file.close()
 
 
 @router.post(

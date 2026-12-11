@@ -1,4 +1,9 @@
-"""Адаптер для папок с файлами dBase/FoxPro (.dbf) (P4.1, P4.2)."""
+"""Адаптер для папок с файлами dBase/FoxPro (.dbf, .mdt) (P4.1, P4.2).
+
+Расширение .mdt (аналог dBase IV, используется системами контроля/измерений)
+поддерживается наравне с .dbf: структура заголовка совпадает, отличия только
+в расширении файла. Каждый файл = одна таблица с именем файла без расширения.
+"""
 
 from __future__ import annotations
 
@@ -29,6 +34,10 @@ from app.db.adapters.base import (
 )
 
 ALLOWED_DBF_ENCODINGS = ("cp866", "cp1251")
+
+# Файловые расширения dBase-совместимых таблиц: .dbf (dBase III/IV, FoxPro)
+# и .mdt (аналог DBF/dBase IV)
+DBF_FILE_EXTENSIONS: tuple[str, ...] = (".dbf", ".mdt")
 _ENCODING_ALIASES = {
     "cp866": "cp866",
     "866": "cp866",
@@ -277,12 +286,12 @@ def _strip_outer_parens(text: str) -> str:
 
 
 class DbfAdapter(ConnectionAdapter):
-    """Адаптер папки с .dbf файлами или отдельного файла .dbf (каждый файл = таблица).
+    """Адаптер папки с .dbf/.mdt файлами или отдельного файла (каждый файл = таблица).
 
-    Режим файла (P11.2): подключение указывает путь к отдельному .dbf-файлу,
-    и в списке таблиц оказывается ровно одна таблица с именем файла без
-    расширения. Остальная логика (зеркало в памяти, запись, транзакции)
-    не отличается от режима папки.
+    Режим файла (P11.2): подключение указывает путь к отдельному .dbf- или
+    .mdt-файлу, и в списке таблиц оказывается ровно одна таблица с именем
+    файла без расширения. Остальная логика (зеркало в памяти, запись,
+    транзакции) не отличается от режима папки.
     """
 
     kind = "dbf"
@@ -294,8 +303,8 @@ class DbfAdapter(ConnectionAdapter):
         ).strip()
         self._single_file: Path | None = None
         self._folder: Path | None = Path(raw) if raw else None
-        if self._folder is not None and self._folder.suffix.lower() == ".dbf":
-            # Указан отдельный файл .dbf, а не папка (P11.2)
+        if self._folder is not None and self._folder.suffix.lower() in DBF_FILE_EXTENSIONS:
+            # Указан отдельный файл .dbf/.mdt, а не папка (P11.2)
             self._single_file = self._folder
             self._folder = self._folder.parent
         self._encoding = normalize_dbf_encoding(str(config.params.get("encoding") or "cp866"))
@@ -314,7 +323,7 @@ class DbfAdapter(ConnectionAdapter):
 
     @property
     def single_file(self) -> Path | None:
-        """Путь к отдельному .dbf-файлу в режиме одного файла (P11.2)."""
+        """Путь к отдельному .dbf/.mdt файлу в режиме одного файла (P11.2)."""
         return self._single_file
 
     @property
@@ -337,6 +346,10 @@ class DbfAdapter(ConnectionAdapter):
                 raise ConnectionFailedError(f"Папка DBF не найдена: {folder}")
         self._connected = True
         self._reset_mirror()
+
+    def list_source_files(self) -> list[Path]:
+        """Список исходных файлов .dbf/.mdt источника (для UI и API)."""
+        return self._scan_dbf_files()
 
     def close(self) -> None:
         self._close_mirror()
@@ -446,18 +459,20 @@ class DbfAdapter(ConnectionAdapter):
         items = [
             entry
             for entry in folder.iterdir()
-            if entry.is_file() and entry.suffix.lower() == ".dbf"
+            if entry.is_file() and entry.suffix.lower() in DBF_FILE_EXTENSIONS
         ]
         items.sort(key=lambda p: p.stem.lower())
         return items
 
     def _resolve_dbf_file(self, table: str) -> Path:
         clean = _unquote_ident(table.strip())
+        # сначала срезаем dBase-расширение (.dbf/.mdt), иначе сплит
+        # "schema.table" превратит "measure.mdt" в "mdt"
+        if clean.lower().endswith(DBF_FILE_EXTENSIONS):
+            clean = clean[: clean.rfind(".")]
         if "." in clean:
             _, clean = clean.split(".", 1)
             clean = _unquote_ident(clean.strip())
-        if clean.lower().endswith(".dbf"):
-            clean = clean[:-4]
         target = clean.casefold()
         for entry in self._scan_dbf_files():
             if entry.stem.casefold() == target:

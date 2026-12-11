@@ -47,6 +47,7 @@ from app.services.sync_convert import (
     mod_value_changed,
     row_checksum,
 )
+from app.services.sync_live_log import LIVE_LOG_STORE
 from app.services.sync_runs import add_sync_details, finish_sync_run, try_start_sync_run
 from app.services.sync_tasks import KEYED_SYNC_MODES, SyncTaskRecord, get_sync_task
 from app.services.tables import resolve_table
@@ -553,6 +554,41 @@ class _RunContext:
             {"level": level, "row_key": row_key, "action": action, "message": message}
         )
 
+    def log(
+        self,
+        message: str,
+        *,
+        level: str = "info",
+        phase: str | None = None,
+        status: str | None = None,
+    ) -> None:
+        """Строка живого лога: в память (REST-история) и в ws_events (WebSocket)."""
+        entry = LIVE_LOG_STORE.append(
+            run_id=self.run_id,
+            task_id=self.task.id,
+            task_name=self.task.name,
+            dry_run=self.dry_run,
+            level=level,
+            message=message,
+            phase=phase,
+            status=status,
+            stats=self.stats.as_dict(),
+        )
+        publish_event(
+            {
+                "type": "sync_log",
+                "sync_task_id": self.task.id,
+                "task_name": self.task.name,
+                "sync_run_id": self.run_id,
+                "mode": self.task.mode,
+                "dry_run": self.dry_run,
+                "phase": phase,
+                "status": status,
+                "entry": entry,
+            },
+            self.db_path,
+        )
+
     def flush_details(self) -> None:
         add_sync_details(self.run_id, self.details, db_path=self.db_path)
         self.details = []
@@ -688,6 +724,11 @@ def _apply_ops(ctx: _RunContext, dst: ResolvedEndpoint, ops: list[_Op]) -> None:
                     action=op.action,
                     message=f"Ошибка записи строки: {exc}",
                 )
+                ctx.log(
+                    f"Строка {op.key}: ошибка записи ({op.action}): {exc}",
+                    level="error",
+                    phase="writing",
+                )
             else:
                 _count_ok(op)
         return
@@ -750,6 +791,10 @@ def _run_replace(
     try:
         delete_result = dst.adapter.execute(f"DELETE FROM {dst.qualified}")
         stats.deleted = max(delete_result.row_count, 0)
+        ctx.log(
+            f"Полная замена: удалено {stats.deleted} строк приемника, начинаю вставку",
+            phase="writing",
+        )
         for page in _iter_pages(
             src.adapter, src.kind, src.qualified, mapping.source_columns, order, batch_size
         ):
@@ -766,6 +811,11 @@ def _run_replace(
                         row_key=key_display,
                         action="insert",
                         message=f"Ошибка преобразования строки: {exc}",
+                    )
+                    ctx.log(
+                        f"Строка {key_display}: ошибка преобразования: {exc}",
+                        level="error",
+                        phase="writing",
                     )
                     # Замена атомарна (P6.4): если строку не удается привести к
                     # типам приемника, откатываем все целиком. Иначе DELETE
@@ -789,6 +839,10 @@ def _run_replace(
                 )
             ctx.flush_details()
             ctx.publish_progress("writing")
+            ctx.log(
+                f"Записано {stats.inserted} из {ctx.total_rows} строк (пакет {batch_size})",
+                phase="writing",
+            )
         dst.adapter.commit()
     except Exception:
         with suppress(Exception):
@@ -847,6 +901,7 @@ def _scan_target_keys(
             else:
                 index[key] = None
         ctx.publish_progress("reading_target")
+    ctx.log(f"Индекс приемника прочитан: {ctx.stats.scanned_target} строк", phase="reading_target")
     return index
 
 
@@ -986,6 +1041,11 @@ def _run_keyed_mode(
                     action="convert",
                     message=f"Ошибка преобразования строки: {exc}",
                 )
+                ctx.log(
+                    f"Строка {key_display}: ошибка преобразования: {exc}",
+                    level="error",
+                    phase="writing",
+                )
                 continue
 
             key = _key_of(mapping, converted)
@@ -996,6 +1056,11 @@ def _run_keyed_mode(
                     row_key=key_display,
                     action="skip",
                     message="Строка пропущена: NULL в ключевой колонке",
+                )
+                ctx.log(
+                    f"Строка {key_display} пропущена: NULL в ключевой колонке",
+                    level="error",
+                    phase="writing",
                 )
                 continue
 
@@ -1133,6 +1198,11 @@ def _run_keyed_mode(
             ops = []
         ctx.flush_details()
         ctx.publish_progress("writing")
+        ctx.log(
+            f"Обработано {stats.processed} из {ctx.total_rows} строк (пакет {batch_size}):"
+            f" вставлено {stats.inserted}, обновлено {stats.updated}, ошибок {stats.failed}",
+            phase="writing",
+        )
 
     # Строки приемника, которых нет в источнике: журнал изменений (P6.7)
     if mode == "track_changes":
@@ -1189,6 +1259,14 @@ def run_sync(
     dst_conn_id = int(task.target["connection_id"])
     src_conn_id = int(task.source["connection_id"])
 
+    run_kind = "пробный" if dry_run else "боевой"
+    ctx.log(
+        f"Прогон #{run_id} задачи «{task.name}» запущен"
+        f" (режим {task.mode}, {run_kind}, пользователь {user})",
+        phase="start",
+        status="running",
+    )
+
     publish_event(
         {
             "type": "sync_started",
@@ -1220,6 +1298,11 @@ def run_sync(
             dst = _resolve_endpoint(
                 task.target, dst_adapter, dst_stored.kind, dst_stored.name, dst_stored.read_only
             )
+            ctx.log(
+                f"Источник: {src.connection_name}.{src.table} ({src.kind});"
+                f" приемник: {dst.connection_name}.{dst.table} ({dst.kind})",
+                phase="prepare",
+            )
 
             mapping = build_mapping(task, src, dst)
             if mapping.issues:
@@ -1228,8 +1311,18 @@ def run_sync(
                     message="Карта синхронизации некорректна: " + "; ".join(mapping.issues),
                     http_status=400,
                 )
+            ctx.log(
+                f"Карта колонок: {len(mapping.pairs)} колонок; ключ: "
+                f"{', '.join(mapping.target_key_names) or 'нет'};"
+                f" отсутствуют в приемнике: {len(mapping.missing_target)}",
+                phase="prepare",
+            )
 
             ctx.total_rows = _count_rows(src)
+            ctx.log(
+                f"Строк в источнике: {ctx.total_rows} (пакет {int(task.options.get('batch_size', DEFAULT_BATCH_SIZE))})",
+                phase="prepare",
+            )
             added_columns: list[str] = []
             would_add_columns: list[str] = []
             if mapping.missing_target and task.auto_add_columns:
@@ -1245,6 +1338,12 @@ def run_sync(
                         message=f"Пробный прогон: будут созданы колонки приемника: "
                         f"{', '.join(would_add_columns)}",
                     )
+                    ctx.log(
+                        "Пробный прогон: будут созданы колонки приемника: "
+                        + ", ".join(would_add_columns),
+                        level="warning",
+                        phase="schema",
+                    )
                     ctx.flush_details()
                 else:
                     added_columns = auto_add_missing_columns(dst, mapping)
@@ -1253,6 +1352,11 @@ def run_sync(
                         row_key=None,
                         action="add_columns",
                         message=f"Созданы колонки приемника: {', '.join(added_columns)}",
+                    )
+                    ctx.log(
+                        "Созданы колонки приемника: " + ", ".join(added_columns),
+                        level="warning",
+                        phase="schema",
                     )
                     ctx.flush_details()
 
@@ -1265,6 +1369,12 @@ def run_sync(
         # строки, не поддающиеся записи/преобразованию, - это ошибка прогона:
         # иначе в журнале «успех», хотя данные перенесены не полностью
         run_status = "dry_run" if dry_run else ("error" if stats.failed else "ok")
+        ctx.log(
+            f"Прогон #{run_id} завершен за {duration_ms} мс: {_result_message(task.mode, stats, dry_run)}",
+            level="info" if run_status != "error" else "error",
+            phase="finish",
+            status=run_status,
+        )
         result_stats: dict[str, Any] = {
             "kind": "sync",
             "status": run_status,
@@ -1323,6 +1433,13 @@ def run_sync(
         return result_stats
     except Exception as exc:
         duration_ms = int((monotonic() - started) * 1000)
+        ctx.log(
+            f"Прогон #{run_id} аварийно завершен за {duration_ms} мс:"
+            f" {type(exc).__name__}: {exc}",
+            level="error",
+            phase="error",
+            status="error",
+        )
         try:
             finish_sync_run(
                 run_id,

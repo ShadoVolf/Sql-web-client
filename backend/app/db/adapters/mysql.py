@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import re
 from collections.abc import Sequence
 from time import monotonic
 from typing import Any
@@ -23,6 +25,11 @@ from app.db.adapters.base import (
 )
 from app.db.adapters.sqlite import _split_sql_statements
 
+logger = logging.getLogger(__name__)
+
+# SELECT (опционально с ведущими пробелами) для подстановки подсказки оптимизатора
+_SELECT_HINT_RE = re.compile(r"^\s*SELECT\b", re.IGNORECASE)
+
 
 class MySQLAdapter(ConnectionAdapter):
     """Адаптер для серверов MySQL / MariaDB через PyMySQL."""
@@ -33,6 +40,8 @@ class MySQLAdapter(ConnectionAdapter):
         super().__init__(config)
         self._conn: pymysql.connections.Connection | None = None
         self._thread_id: int | None = None
+        # None = еще не проверяли; True/False после первой проверки подключения
+        self._max_exec_supported: bool | None = None
 
     @property
     def is_connected(self) -> bool:
@@ -63,6 +72,51 @@ class MySQLAdapter(ConnectionAdapter):
             self.connect()
         assert self._conn is not None
         return self._conn
+
+    def _detect_max_execution_time(self) -> bool:
+        """Проверяет, знает ли сервер системную переменную max_execution_time.
+
+        Переменная появилась только в MySQL 5.7.8; MariaDB ее не имеет вовсе
+        (там есть max_statement_time с другой семантикой). Попытка SET SESSION
+        MAX_EXECUTION_TIME на таких серверах дает ошибку 1193
+        "Unknown system variable 'MAX_EXECUTION_TIME'", ломая каждый SELECT.
+        Результат кешируется на время жизни подключения.
+        """
+        if self._max_exec_supported is not None:
+            return self._max_exec_supported
+        conn = self._require_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("SELECT @@session.max_execution_time")
+                cur.fetchone()
+            self._max_exec_supported = True
+        except pymysql.MySQLError:
+            self._max_exec_supported = False
+            logger.debug(
+                "MySQL: сервер не поддерживает max_execution_time "
+                "(MariaDB или MySQL < 5.7.8) - лимит времени запроса не устанавливается"
+            )
+        return self._max_exec_supported
+
+    def _prepare_select_sql(self, sql: str, timeout_ms: int | None) -> str:
+        """Возвращает SQL SELECT с по-запросным лимитом времени без ошибок 1193.
+
+        Если сервер поддерживает max_execution_time, к SELECT добавляется
+        подсказка оптимизатора /*+ MAX_EXECUTION_TIME(ms) */: она действует
+        только на этот запрос и не изменяет сессию (пул подключений).
+        Если не поддерживает (MariaDB, старые MySQL) или запрос не начинается
+        с SELECT (WITH/SHOW и т.п.), SQL возвращается без изменений: сервер
+        ограничит время по собственным настройкам, клиент не падает.
+        """
+        if not timeout_ms or timeout_ms <= 0:
+            return sql
+        if not self._detect_max_execution_time():
+            return sql
+        match = _SELECT_HINT_RE.match(sql)
+        if not match:
+            return sql
+        pos = match.end()
+        return f"{sql[:pos]} /*+ MAX_EXECUTION_TIME({int(timeout_ms)}) */{sql[pos:]}"
 
     def connect(self) -> None:
         if self.is_connected:
@@ -255,9 +309,8 @@ class MySQLAdapter(ConnectionAdapter):
         started = monotonic()
         try:
             with conn.cursor() as cur:
-                if timeout_ms and timeout_ms > 0:
-                    cur.execute(f"SET SESSION MAX_EXECUTION_TIME = {int(timeout_ms)}")
-                cur.execute(sql, params)
+                exec_sql = self._prepare_select_sql(sql, timeout_ms)
+                cur.execute(exec_sql, params)
                 columns = [desc[0] for desc in (cur.description or ())]
                 truncated = False
                 if limit is not None and limit >= 0:
@@ -290,8 +343,11 @@ class MySQLAdapter(ConnectionAdapter):
         started = monotonic()
         try:
             with conn.cursor() as cur:
-                if timeout_ms and timeout_ms > 0:
-                    cur.execute(f"SET SESSION MAX_EXECUTION_TIME = {int(timeout_ms)}")
+                # Лимит max_execution_time в MySQL действует только на SELECT,
+                # поэтому для DML он не устанавливается: SET SESSION на серверах
+                # без переменной (MariaDB, MySQL < 5.7.8) давал ошибку 1193,
+                # а на поддерживающих серверах неограниченно "залипал" бы в
+                # соединении пула.
                 affected = cur.execute(sql, params)
             duration_ms = int((monotonic() - started) * 1000)
             return ExecuteResult(row_count=max(0, int(affected or 0)), duration_ms=duration_ms)

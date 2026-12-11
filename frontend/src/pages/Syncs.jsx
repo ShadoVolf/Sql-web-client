@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 
 import { createJob, fetchJobs } from '../api/jobs.js';
 import { fetchConnections, fetchConnectionTree } from '../api/queries.js';
@@ -1565,6 +1566,7 @@ function wizardFromTask(task) {
 
 // Страница синхронизаций: список задач, мастер, журнал прогонов, прогресс (Этап 6).
 export default function Syncs() {
+  const navigate = useNavigate();
   const [tasks, setTasks] = useState([]);
   const [connections, setConnections] = useState([]);
   const [runs, setRuns] = useState([]);
@@ -1884,6 +1886,14 @@ export default function Syncs() {
                           onClick={() => openEdit(task)}
                         >
                           Изменить
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-outline-info me-1"
+                          title="Открыть живой лог процессов этой задачи"
+                          onClick={() => navigate('/sync-logs?task=' + task.id)}
+                        >
+                          Живой лог
                         </button>
                         <button
                           type="button"
