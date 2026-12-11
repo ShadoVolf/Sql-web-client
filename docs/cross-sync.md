@@ -1,8 +1,9 @@
-# Перекрестная синхронизация MSSQL ↔ MySQL (Этап 12)
+# Перекрестная синхронизация MSSQL ↔ MySQL (Этапы 12-13)
 
 Отдельная вкладка «MSSQL ↔ MySQL» (`/cross-sync`) переносит на Python
 логику синхронизации Java-проекта Main (src/java/Admin/DB/Sync:
-DB_Sync.java, DB_SYNC_SERVER.java, SyncLots.java, MSSQL/SyncLots.java).
+DB_Sync.java, DB_SYNC_SERVER.java, SyncLots.java, MSSQL/SyncLots.java,
+MSSQL/LotsRKSyncRun.java).
 
 ## Возможности
 
@@ -20,7 +21,9 @@ DB_Sync.java, DB_SYNC_SERVER.java, SyncLots.java, MSSQL/SyncLots.java).
    - `full` (FULL) - приемник очищается (`DELETE FROM`), данные переносятся
      пакетами; при отсутствии таблицы в приемнике она создается по
      структуре источника (аналог `CreateTableIfNotExist`);
-   - `upsert` - обновление существующих и вставка отсутствующих строк по ключу.
+   - `upsert` - обновление существующих и вставка отсутствующих строк по ключу;
+   - `lot_rk` (LotsRKSyncRun, Этап 13) - двустороннее слияние mySQL LotRK ↔
+     MSSQL ИзвещенияЗаказыНомераИзделий по ключу ID ↔ Код (подробно ниже).
 3. **Карта колонок**: по именам без учета регистра либо явная карта
    `{колонка источника: колонка приемника}` (аналог TableFields из Java).
 4. **Живой лог** - строки процесса в реальном времени: WebSocket-события
@@ -38,13 +41,54 @@ DB_Sync.java, DB_SYNC_SERVER.java, SyncLots.java, MSSQL/SyncLots.java).
 | Метод | Путь | Назначение |
 | --- | --- | --- |
 | POST | `/api/cross-sync/status` | статусы таблиц; `{"source": {...}, "target": {...}, "tables": []}` (пусто - все таблицы источника) |
-| POST | `/api/cross-sync/run` | запуск; `{source, target, tables, mode, stop_on_error, batch_size, column_map}` |
+| POST | `/api/cross-sync/run` | запуск; `{source, target, tables, mode, stop_on_error, batch_size, column_map, lot_rk_options}`; элемент `tables` - строка либо пара `{"source", "target"}` (lot_rk) |
 | POST | `/api/cross-sync/runs/{run_id}/stop` | остановка активного прогона |
 | GET | `/api/cross-sync/runs` | журнал прогонов |
 | DELETE | `/api/cross-sync/runs` | очистка журнала (выполняющиеся прогоны сохраняются) |
 | GET | `/api/cross-sync/live-logs` | сводки живого буфера |
 | GET | `/api/cross-sync/live-logs/{run_id}` | строки живого лога (after_seq) |
 | DELETE | `/api/cross-sync/live-logs/{run_id}` | очистка живого лога прогона |
+
+## Режим lot_rk - LotsRKSyncRun.java (Этап 13)
+
+Перенос `MSSQL/LotsRKSyncRun.java` + `SyncLots.JoinData()` из Java-проекта
+Main. Двустороннее слияние таблицы mySQL (по умолчанию `LotRK`) и таблицы
+MSSQL (по умолчанию `ИзвещенияЗаказыНомераИзделий`) по ключу `ID` ↔ `Код`:
+
+1. читаются все строки обеих таблиц (постранично, `getDataSQL`/`getDataRQ`);
+2. строки mySQL, которых нет в MSSQL (ID вне набора Код), добавляются в
+   MSSQL: `Код=ID, КодПартииЗаказаRQ=LotCode, НомераИзделий=Numbers,
+   Количество=Count`;
+3. строки MSSQL, которых нет в mySQL, добавляются в mySQL с обогащением из
+   таблицы `Извещение` (по `LotCode → Code`: `Name→Lot, Customer→Customer,
+   Spc→Nomeklature`; записи нет - пустые строки) и значениями по умолчанию
+   (`_Date` = текущая, `Use='0'`, `Notice=''`, `Извещение='0'`,
+   `Protokol_ID='0'`);
+4. строки, совпавшие по ключу, сравниваются по `Извещение` ↔
+   `КодПартииИзвещенияRQ`: расхождение обновляется в mySQL вместе с
+   `Use ← Включить` (как `UpdateSql` в Java);
+5. при наличии на mySQL-сервере контрольной таблицы `synctablesrq` в строку
+   синхронизируемой таблицы пишутся `Sync_Status=100, Duration, LastSync,
+   Work=false` (как `SaveIntoBase.UpdatePR` в Java); таблицы нет - шаг
+   пропускается с записью в лог.
+
+Особенности:
+
+- стороны определяются по типу подключений (mySQL/MSSQL); для остальных пар
+  (например, sqlite в unit-тестах) источник считается mySQL-стороной,
+  приемник - MSSQL-стороной;
+- имена таблиц и полей переопределяются через `lot_rk_options`:
+  `mysql_table`, `mssql_table`, `key_mysql`, `key_mssql`, `compare_mysql`,
+  `compare_mssql`, `use_mysql`, `use_mssql`, `lookup` (вкл/выкл обогащения),
+  `lookup_table`, `lookup_key`, `lookup_source_field` (по умолчанию
+  `LotCode`), `lookup_fields`, `control_table`;
+- элемент `tables` запроса `/run` может быть парой
+  `{"source": "LotRK", "target": "ИзвещенияЗаказыНомераИзделий"}` -
+  имена таблиц на сторонах различаются;
+- на вкладке режиму соответствуют поля «Таблица на стороне MySQL», «Таблица
+  на стороне MSSQL» и галочка обогащения; живой лог и журнал общие;
+- остановка в процессе и «остановка при ошибке» работают как в остальных
+  режимах (проверка сигнала между строками и блоками записи).
 
 ## Поведение и ограничения
 
