@@ -2,6 +2,7 @@ import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import Layout from './components/Layout.jsx';
 import CrossSync from './pages/CrossSync.jsx';
 import Dashboard from './pages/Dashboard.jsx';
+import FileBridge from './pages/FileBridge.jsx';
 import Files from './pages/Files.jsx';
 import Jobs from './pages/Jobs.jsx';
 import Login from './pages/Login.jsx';
@@ -47,6 +48,7 @@ export default function App() {
             <Route path="/tables" element={<Tables />} />
             <Route path="/queries" element={<Queries />} />
             <Route path="/files" element={<Files />} />
+            <Route path="/file-bridge" element={<FileBridge />} />
             <Route path="/jobs" element={<Jobs />} />
             <Route path="/sync" element={<Syncs />} />
             <Route path="/sync-logs" element={<SyncLogs />} />

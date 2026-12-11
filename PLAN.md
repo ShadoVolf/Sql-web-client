@@ -370,6 +370,18 @@ Frontend (JavaScript):
 - [x] P17.4 Исправление журналирования удаления подключения: событие connection_delete писалось после удаления записи и молча терялось из-за внешнего ключа operation_log.connection_id; теперь connection_id передается в details, факт удаления попадает в журнал с итогом по файлу
 - [x] P17.5 Тесты: регрессия read_table с database="mdb" и qualify_table mdb (псевдобаза и режим папки) в test_sql_dialect.py и test_mdb_python_backend.py; автоимя, числовой индекс и удаление файла при ручном delete в test_mdb_upload.py; ответ DELETE в test_connections_api.py; полный unit-набор PASS (452), dist пересобран
 
+## 7.7. Этап 18. Мост «файл ↔ БД»: запись открытого файла в MySQL и таблицы MySQL в файл, живой лог и журнал с очисткой
+
+Дата: 2026-12-11. Выполнено по запросу владельца; паттерны - Main/src/java/servlets/SyncFiles (MdtWrite, WriteRunsFiles, Files.dbWrite, CSVWrite, DBFWrite).
+
+- [x] P18.1 Сервис services/file_bridge.py: прогон file_to_db (таблица открытого файла .dbf/.mdt или staging SQLite -> таблица MySQL, пакеты по 500 строк, одна транзакция, откат при сбое, режимы replace/append, автосоздание таблицы приемника по колонкам источника через map_type_for_create) и db_to_file (таблица MySQL -> новый .dbf в bridge_dir, поля DBF по семействам типов, пакетная выгрузка, автоматическое dbf-подключение к результату)
+- [x] P18.2 Живой лог моста: строки прогона в LIVE_LOG_STORE (под-вкладка = прогон) + трансляция ws_events событиями bridge_log; фазы start/prepare/schema/writing/finish, уровни info/warning/error, статистика в строках прогона
+- [x] P18.3 Журнал прогонов bridge_runs (docs/schema.sql): направление, режим, подключения, таблицы, пользователь, статистика, итоговый статус, путь файла; очистка журнала с сохранением выполняющихся прогонов; удаление одного завершенного прогона
+- [x] P18.4 REST API api/file_bridge.py: POST /api/file-bridge/file-to-db и /db-to-file (202, фоновый поток, страховка статуса running), POST /runs/{id}/stop + GET /runs/running (остановка между пакетами), GET/DELETE /runs и /runs/{id} (журнал), GET/DELETE /live-logs и /live-logs/{id} (живой лог с очисткой); проверки подключений до регистрации прогона (внешний ключ bridge_runs)
+- [x] P18.5 Фронтенд: вкладка «Файл ↔ БД» (Layout, App, api/fileBridge.js, pages/FileBridge.jsx) с под-вкладками «Запуск» (две формы: файл->БД и БД->файл), «Живой лог» (фильтры уровней, поиск, автопрокрутка, Live-переключатель, кнопки «Очистить»/«Очистить все логи»/«Скачать .log»/«Остановить», WS-события bridge_log) и «Журнал» (таблица прогонов, «Очистить журнал», «Удалить» по прогону)
+- [x] P18.6 Конфигурация: bridge_dir (data/bridge) в Settings, config.ini.example [files], .env.example; CHANGELOG, user-guide
+- [x] P18.7 Тесты tests/unit/test_file_bridge.py: жизненный цикл журнала, очистка с сохранением running, REST (журнал, живой лог, догрузка after_seq, 404), полный прогон движка (dbf->sqlite-приемник: создание таблицы, replace/append, статистика, журнал), отклонение неверного вида приемника, фоновый REST-запуск с ожиданием статуса; полный unit-набор PASS (454), dist пересобран, UI проверен headless-браузером (вкладка, под-вкладки, кнопки очистки)
+
 ## 8. Порядок работы и отметки выполнения
 
 1. Этапы выполняются по порядку от 0 до 10. Внутри этапа порядок свободный, кроме зависимостей: адаптеры (Этап 1) раньше режимов (Этапы 2-6).

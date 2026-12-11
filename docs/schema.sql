@@ -161,6 +161,31 @@ CREATE TABLE IF NOT EXISTS cross_sync_runs (
     stats                TEXT
 );
 
+-- Прогоны моста «файл <-> БД» (Этап 18): запись открытого файла в MySQL и
+-- обратное преобразование таблицы БД в файл. Живой лог хранится в буфере
+-- воркера + ws_events; история прогонов - здесь (журнал, с очисткой).
+CREATE TABLE IF NOT EXISTS bridge_runs (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    direction        TEXT    NOT NULL CHECK (direction IN ('file_to_db', 'db_to_file')),
+    mode             TEXT    NOT NULL CHECK (mode IN ('replace', 'append')),
+    file_connection_id INTEGER REFERENCES connections (id) ON DELETE SET NULL,
+    db_connection_id   INTEGER REFERENCES connections (id) ON DELETE SET NULL,
+    file_table        TEXT,
+    db_table          TEXT,
+    file_path         TEXT,
+    output_path       TEXT,
+    user              TEXT,
+    started_at        TEXT    NOT NULL DEFAULT (datetime('now')),
+    finished_at       TEXT,
+    status            TEXT    NOT NULL DEFAULT 'running'
+                       CHECK (status IN ('running', 'ok', 'error', 'stopped')),
+    message           TEXT,
+    stats             TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_bridge_runs_status  ON bridge_runs (status);
+CREATE INDEX IF NOT EXISTS idx_bridge_runs_started ON bridge_runs (started_at);
+
 -- Настройки приложения, изменяемые из веб-интерфейса (Этап 12):
 -- интеграция с Rocket.Chat и другие ключи alerts.*
 CREATE TABLE IF NOT EXISTS app_settings (

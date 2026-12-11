@@ -40,6 +40,7 @@ query_max_timeout_ms = 120000
 [files]
 staging_dir = data/staging
 upload_dir = data/uploads
+bridge_dir = data/bridge
 staging_ttl_hours = 24
 staging_cleanup_interval_seconds = 3600
 mdb_max_upload_mb = 200

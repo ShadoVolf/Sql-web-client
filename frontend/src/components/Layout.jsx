@@ -10,6 +10,7 @@ const sections = [
   { to: '/tables', label: 'Таблицы' },
   { to: '/queries', label: 'SQL-запросы' },
   { to: '/files', label: 'Файлы (.dbf / .mdb)' },
+  { to: '/file-bridge', label: 'Файл ↔ БД' },
   { to: '/jobs', label: 'Задания' },
   { to: '/sync', label: 'Синхронизации' },
   { to: '/sync-logs', label: 'Лог синхронизации' },

@@ -21,7 +21,9 @@ FROZEN = bool(getattr(sys, "frozen", False))  # True внутри exe, собр�
 CONFIG_FILENAME = "config.ini"
 
 # Ключи, значения которых трактуются как пути относительно файла config.ini
-_PATH_KEYS = frozenset({"database_path", "schema_path", "static_dir", "staging_dir", "upload_dir"})
+_PATH_KEYS = frozenset(
+    {"database_path", "schema_path", "static_dir", "staging_dir", "upload_dir", "bridge_dir"}
+)
 
 
 def _base_dir() -> Path:
@@ -259,6 +261,9 @@ class Settings(BaseSettings):
     upload_dir: Path = BASE_DIR / "data" / "uploads"
     mdb_max_upload_mb: int = 200
     mdb_min_free_space_mb: int = 100
+
+    # Мост «файл <-> БД» (Этап 18): каталог файлов, выгруженных из MySQL
+    bridge_dir: Path = BASE_DIR / "data" / "bridge"
 
     # Фоновый мониторинг статусов подключений (P1.8)
     monitor_enabled: bool = True
