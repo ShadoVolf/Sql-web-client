@@ -363,7 +363,6 @@ async def api_list_runs_for_task(
     return [SyncRunResponse(**run) for run in runs]
 
 
-
 # ---------- Синхронизация баз целиком (P6.15) ----------
 
 
@@ -431,4 +430,3 @@ async def api_apply_database_sync(
         return report
 
     return await asyncio.to_thread(_run)
-

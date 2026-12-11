@@ -128,8 +128,7 @@ def _plan_tables(
 ) -> list[dict[str, Any]]:
     """Сравнивает таблицы источника и приемника и готовит план (P6.15)."""
     dst_index = {
-        item.name.casefold(): item.name
-        for item in _list_base_tables(dst_adapter, target_database)
+        item.name.casefold(): item.name for item in _list_base_tables(dst_adapter, target_database)
     }
     entries: list[dict[str, Any]] = []
     for src_table in sorted(_list_base_tables(src_adapter, source_database), key=lambda t: t.name):

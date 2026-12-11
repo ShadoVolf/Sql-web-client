@@ -183,7 +183,6 @@ class SyncCompareRequest(BaseModel):
     auto_add_columns: bool = True
 
 
-
 class DatabaseSyncEndpoint(BaseModel):
     """Сторона синхронизации баз: подключение и база данных (P6.15)."""
 
@@ -206,4 +205,3 @@ class DatabaseSyncApplyRequest(DatabaseSyncPlanRequest):
     create_tasks: bool = True
     run: bool = False
     dry_run: bool = False
-
