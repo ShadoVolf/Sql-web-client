@@ -183,6 +183,38 @@ class SyncCompareRequest(BaseModel):
     auto_add_columns: bool = True
 
 
+class SyncBatchEndpoint(BaseModel):
+    """Точка пакетной синхронизации: таблицу приемника можно не указывать -
+    тогда она подбирается автоматически по совпадению имени базы и таблицы."""
+
+    connection_id: int = Field(ge=1)
+    database: str | None = Field(default=None, max_length=200)
+    table: str | None = Field(default=None, max_length=300)
+
+
+class SyncBatchPair(BaseModel):
+    """Пара источник -> приемник для пакетного создания задач."""
+
+    source: SyncEndpoint
+    target: SyncBatchEndpoint
+
+
+class SyncTaskBatchCreate(BaseModel):
+    """Пакетное создание задач синхронизации по нескольким таблицам.
+
+    Для каждой пары создается отдельная задача: ключи берутся из первичного
+    ключа источника, карта колонок строится автоматически по именам.
+    """
+
+    name_prefix: str = Field(min_length=1, max_length=150)
+    pairs: list[SyncBatchPair] = Field(min_length=1, max_length=100)
+    mode: SyncMode = "upsert"
+    auto_add_columns: bool = True
+    options: SyncTaskOptions = Field(default_factory=SyncTaskOptions)
+    enabled: bool = True
+    run: bool = False
+
+
 class DatabaseSyncEndpoint(BaseModel):
     """Сторона синхронизации баз: подключение и база данных (P6.15)."""
 

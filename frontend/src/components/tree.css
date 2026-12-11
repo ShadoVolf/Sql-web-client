@@ -36,3 +36,34 @@
   flex-shrink: 0;
   opacity: 0.8;
 }
+
+/* Быстрый фильтр таблиц в редакторе: поле поиска по части имени */
+.db-tree .tree-filter {
+  background: transparent;
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.25);
+}
+
+.db-tree .tree-filter::placeholder {
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.db-tree .tree-filter:focus {
+  background: transparent;
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.5);
+  box-shadow: none;
+}
+
+.db-tree .filter-db-name {
+  font-size: 0.7rem;
+  text-transform: none;
+  opacity: 0.6;
+  padding: 2px 6px;
+  word-break: break-all;
+}
+
+.db-tree .filter-match {
+  color: #ffd54f;
+  opacity: 1;
+}

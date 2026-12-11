@@ -35,6 +35,7 @@ from app.services.sync_tasks import (
     create_sync_task,
     get_sync_task,
     list_sync_tasks,
+    resolve_sync_mode,
 )
 
 logger = logging.getLogger(__name__)
@@ -84,31 +85,8 @@ def _resolve_sync_mode(
     primary_key: list[str],
     keys_in_target: bool = True,
 ) -> tuple[str, list[str], str | None, bool]:
-    """Итоговый режим, ключи и замечание по таблице источника (P6.15).
-
-    Ключевым режимам (upsert, insert_missing, track_changes) нужны ключевые
-    колонки: если у таблицы источника нет первичного ключа, задача создается
-    в режиме replace (замечание, не блокирует). Если ключевые колонки не
-    переносятся в существующую таблицу приемника, задача помечается проблемой
-    и не создается (блокирует).
-    """
-    if requested_mode not in KEYED_SYNC_MODES:
-        return requested_mode, [], None, False
-    if not primary_key:
-        return (
-            "replace",
-            [],
-            f"в источнике нет первичного ключа - режим {requested_mode} заменен на replace",
-            False,
-        )
-    if not keys_in_target:
-        return (
-            requested_mode,
-            list(primary_key),
-            "ключевые колонки источника отсутствуют в таблице приемника - задача не создана",
-            True,
-        )
-    return requested_mode, list(primary_key), None, False
+    """Итоговый режим и ключи таблицы источника - общая логика (sync_tasks)."""
+    return resolve_sync_mode(requested_mode, primary_key, keys_in_target)
 
 
 def _list_base_tables(adapter: Any, database: str | None) -> list[Any]:

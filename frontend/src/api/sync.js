@@ -14,6 +14,14 @@ export async function createSyncTask(payload) {
   return response.data;
 }
 
+// Пакетное создание задач по нескольким таблицам (мультивыбор).
+// Пустая таблица приемника подбирается автоматически по совпадению имени базы
+// и таблицы; при run=true созданные задачи сразу прогоняются.
+export async function createSyncTasksBatch(payload) {
+  const response = await api.post('/sync/tasks/batch', payload, { timeout: 600000 });
+  return response.data;
+}
+
 // Частичное обновление задачи.
 export async function updateSyncTask(taskId, payload) {
   const response = await api.patch('/sync/tasks/' + taskId, payload);

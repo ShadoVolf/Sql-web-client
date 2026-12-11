@@ -5,6 +5,7 @@ import { fetchConnections, fetchConnectionTree } from '../api/queries.js';
 import {
   compareStructures,
   createSyncTask,
+  createSyncTasksBatch,
   deleteSyncTask,
   dryRunSyncTask,
   fetchSyncRun,
@@ -66,8 +67,11 @@ const LEVEL_BADGES = { info: 'secondary', warning: 'warning', error: 'danger' };
 const EMPTY_WIZARD = {
   id: null,
   name: '',
-  source: { connectionId: '', database: '', table: '' },
+  source: { connectionId: '', database: '', tables: [] },
   target: { connectionId: '', database: '', table: '' },
+  // Мультирежим (несколько таблиц): ручной выбор таблиц приемника,
+  // перекрывающий автовыбор по совпадению имени базы и таблицы.
+  overrides: {},
   mode: 'upsert',
   keyColumns: [],
   autoMap: true,
@@ -81,6 +85,8 @@ const EMPTY_WIZARD = {
   cronValue: '0 3 * * *',
   intervalSeconds: 3600,
   enabled: true,
+  // Мультирежим: сразу запустить созданные задачи после сохранения.
+  runAfter: false,
 };
 
 function formatDateTime(iso) {
@@ -102,9 +108,189 @@ function endpointText(task, side) {
   return `${name || 'подключение #' + (endpoint.connection_id || '?')} : ${database}${endpoint.table || '?'}`;
 }
 
-function tableValue(node) {
+// Значение таблицы для API синхронизации. Префикс схемы нужен только когда
+// схема - не имя базы (как dbo.users в MSSQL); для папок SQLite имя базы
+// ("main.db.users") префиксом быть не должно - API такое имя не находит.
+function tableValue(node, database) {
   if (!node) return '';
-  return node.schema && node.schema !== node.name ? node.schema + '.' + node.name : node.name;
+  if (node.schema && node.schema !== node.name && node.schema !== database) {
+    return node.schema + '.' + node.name;
+  }
+  return node.name;
+}
+
+// Имя таблицы без схемы: "dbo.users" -> "users" (для автовыбора приемника).
+function plainTableName(name) {
+  return String(name || '').split('.').pop();
+}
+
+// Быстрый фильтр списка таблиц мастера по части имени (без учета регистра).
+function valueMatchesFilter(value, needle) {
+  if (!needle) return true;
+  return value.toLowerCase().includes(needle.toLowerCase());
+}
+
+// Шаг мастера: выбор подключения, базы и нескольких таблиц источника.
+// Таблицы отмечаются чекбоксами сразу несколько; список можно быстро
+// фильтровать по части имени (например, "log" покажет request_logs).
+function SourcePicker({
+  label,
+  value,
+  onChange,
+  onConnectionChange,
+  connections,
+  tree,
+  treeLoading,
+  treeError,
+  locked,
+}) {
+  const [filter, setFilter] = useState('');
+  const databases = tree.databases || [];
+  const selectedDb = databases.find((db) => db.database === value.database);
+  const tables = selectedDb ? selectedDb.tables : [];
+  const selected = value.tables || [];
+  const needle = filter.trim();
+  // Значение каждой таблицы: без префикса имени базы (см. tableValue)
+  const valueOf = (table) => tableValue(table, value.database);
+  const visibleTables = needle
+    ? tables.filter((table) => valueMatchesFilter(valueOf(table), needle))
+    : tables;
+
+  // После загрузки дерева автоматически выбирается первая база подключения.
+  useEffect(() => {
+    if (!value.connectionId || treeLoading) return;
+    if (databases.length > 0 && !databases.some((db) => db.database === value.database)) {
+      onChange({ ...value, database: databases[0].database, tables: [] });
+    }
+    if (databases.length === 0 && value.database) {
+      onChange({ ...value, database: '', tables: [] });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [databases, value.connectionId, treeLoading]);
+
+  function toggleTable(name) {
+    onChange({
+      ...value,
+      tables: selected.includes(name)
+        ? selected.filter((item) => item !== name)
+        : [...selected, name],
+    });
+  }
+
+  function selectAllVisible() {
+    onChange({ ...value, tables: visibleTables.map((table) => valueOf(table)) });
+  }
+
+  function clearSelection() {
+    onChange({ ...value, tables: [] });
+  }
+
+  return (
+    <div className="vstack gap-2">
+      <div className="fw-semibold">{label}</div>
+      <select
+        className="form-select form-select-sm"
+        value={value.connectionId}
+        onChange={(e) => onConnectionChange(e.target.value)}
+      >
+        <option value="">-- выберите подключение --</option>
+        {connections.map((conn) => (
+          <option key={conn.id} value={conn.id}>
+            {conn.name} ({conn.kind})
+          </option>
+        ))}
+      </select>
+      {treeLoading && <div className="form-text">Загрузка таблиц...</div>}
+      {treeError && <div className="text-danger small">{treeError}</div>}
+      {value.connectionId && !treeLoading && !treeError && (
+        <div className="vstack gap-2">
+          <div className="row g-2">
+            <div className="col-md-5">
+              <label className="form-label small mb-0">База / схема</label>
+              <select
+                className="form-select form-select-sm"
+                value={value.database}
+                onChange={(e) => onChange({ ...value, database: e.target.value, tables: [] })}
+              >
+                {databases.map((db) => (
+                  <option key={db.database} value={db.database}>
+                    {db.database}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="col-md-7">
+              <label className="form-label small mb-0">
+                Фильтр таблиц{' '}
+                <span className="text-muted">
+                  (выбрано: {selected.length} из {tables.length})
+                </span>
+              </label>
+              <input
+                className="form-control form-control-sm"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                placeholder="Часть имени таблицы"
+              />
+            </div>
+          </div>
+          <div className="d-flex gap-2">
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-secondary py-0"
+              onClick={selectAllVisible}
+              disabled={locked || visibleTables.length === 0}
+            >
+              Выбрать все
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-secondary py-0"
+              onClick={clearSelection}
+              disabled={selected.length === 0}
+            >
+              Снять выбор
+            </button>
+          </div>
+          <div className="border rounded p-2" style={{ maxHeight: 230, overflowY: 'auto' }}>
+            {visibleTables.map((table) => {
+              const name = valueOf(table);
+              const checked = selected.includes(name);
+              return (
+                <div key={name} className="form-check">
+                  <input
+                    className="form-check-input"
+                    type="checkbox"
+                    id={'src-' + name}
+                    checked={checked}
+                    disabled={locked}
+                    onChange={() => toggleTable(name)}
+                  />
+                  <label className="form-check-label small" htmlFor={'src-' + name}>
+                    <span className="font-monospace">{name}</span>
+                    {table.table_type === 'view' ? (
+                      <span className="text-muted"> (представление)</span>
+                    ) : null}
+                  </label>
+                </div>
+              );
+            })}
+            {visibleTables.length === 0 && (
+              <div className="text-muted small">
+                {tables.length === 0 ? 'В базе нет таблиц.' : 'По фильтру ничего не найдено.'}
+              </div>
+            )}
+          </div>
+          {locked && (
+            <div className="form-text">
+              Изменение существующей задачи работает с одной таблицей. Нужно синхронизировать
+              несколько таблиц - создайте новую синхронизацию.
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 // Шаг мастера: выбор подключения, базы и таблицы (источник или приемник).
@@ -112,6 +298,8 @@ function EndpointPicker({ label, value, onChange, connections, tree, treeLoading
   const databases = tree.databases || [];
   const selectedDb = databases.find((db) => db.database === value.database);
   const tables = selectedDb ? selectedDb.tables : [];
+  // Значение таблицы: без префикса имени базы (см. tableValue)
+  const valueOf = (table) => tableValue(table, value.database);
 
   // После загрузки дерева автоматически выбирается первая база подключения.
   useEffect(() => {
@@ -167,8 +355,8 @@ function EndpointPicker({ label, value, onChange, connections, tree, treeLoading
             >
               <option value="">-- выберите таблицу --</option>
               {tables.map((table) => (
-                <option key={tableValue(table)} value={tableValue(table)}>
-                  {tableValue(table)}
+                <option key={valueOf(table)} value={valueOf(table)}>
+                  {valueOf(table)}
                   {table.table_type === 'view' ? ' (представление)' : ''}
                 </option>
               ))}
@@ -243,6 +431,9 @@ function CompareReport({ report }) {
 }
 
 // Мастер синхронизации: источник -> приемник -> режим -> ключи -> колонки -> расписание (P6.11).
+// Поддержан мультивыбор таблиц источника: для каждой выбранной таблицы создается
+// отдельная задача (шаги ключей и колонок пропускаются - ключи берутся из
+// первичного ключа источника, карта колонок строится автоматически).
 function SyncWizard({ initial, connections, onClose, onSaved }) {
   const [step, setStep] = useState(initial.id ? 4 : 0);
   const [form, setForm] = useState(initial);
@@ -254,6 +445,12 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
   const [comparing, setComparing] = useState(false);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
+
+  const sourceTables = form.source.tables || [];
+  // Несколько таблиц источника -> пакетное создание задач для каждой.
+  const multi = sourceTables.length > 1;
+  // Единственная таблица источника (обычный режим мастера).
+  const singleTable = sourceTables.length === 1 ? sourceTables[0] : '';
 
   const patch = (changes) => setForm((prev) => ({ ...prev, ...changes }));
   const patchEndpoint = (side, changes) =>
@@ -283,14 +480,81 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
     else setDstTree({ databases: [] });
   }, [form.target.connectionId, loadTree]);
 
+  // Автовыбор приемника (P6.16): если в подключении приемника есть база с тем
+  // же именем, что и база источника, она выбирается автоматически.
+  useEffect(() => {
+    if (!form.target.connectionId || treeLoading) return;
+    if (form.target.database) return;
+    const databases = dstTree.databases || [];
+    if (!databases.length) return;
+    const wanted = String(form.source.database || '').trim().toLowerCase();
+    if (!wanted) return;
+    const same = databases.find((db) => String(db.database || '').toLowerCase() === wanted);
+    if (same) patchEndpoint('target', { database: same.database, table: '' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dstTree, form.target.connectionId, treeLoading]);
+
+  // Автовыбор таблицы приемника: совпадает с именем таблицы источника
+  // (без учета регистра). Пользовательский выбор не перетирается.
+  useEffect(() => {
+    if (multi || !form.target.connectionId || !singleTable || treeLoading) return;
+    if (form.target.table) return;
+    const databases = dstTree.databases || [];
+    const db = databases.find((item) => item.database === form.target.database);
+    if (!db) return;
+    const wanted = plainTableName(singleTable).toLowerCase();
+    const found = (db.tables || []).find(
+      (item) =>
+        (item.table_type || 'table') === 'table' &&
+        String(item.name || '').toLowerCase() === wanted
+    );
+    if (found) patchEndpoint('target', { table: tableValue(found, form.target.database) });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dstTree, form.target.connectionId, form.target.database, singleTable, treeLoading]);
+
+  // Автосоответствие таблиц приемника в мультирежиме: имя базы уже выбрано,
+  // таблицы подбираются по совпадению имени (без учета регистра).
+  const targetMatches = useMemo(() => {
+    const result = {};
+    if (!multi) return result;
+    const databases = dstTree.databases || [];
+    const db = databases.find((item) => item.database === form.target.database);
+    const byFold = new Map();
+    for (const item of (db ? db.tables : []) || []) {
+      if ((item.table_type || 'table') === 'table') {
+        byFold.set(String(item.name || '').toLowerCase(), tableValue(item, form.target.database));
+      }
+    }
+    for (const src of sourceTables) {
+      const hit = byFold.get(plainTableName(src).toLowerCase());
+      if (hit) result[src] = hit;
+    }
+    return result;
+  }, [multi, dstTree, form.target.database, sourceTables]);
+
+  // Итоговая таблица приемника для таблицы источника: ручной выбор важнее авто.
+  function resolvedTarget(src) {
+    if (Object.prototype.hasOwnProperty.call(form.overrides, src)) {
+      return form.overrides[src];
+    }
+    return targetMatches[src] || '';
+  }
+
+  const dstDatabaseNode = useMemo(
+    () =>
+      (dstTree.databases || []).find((item) => item.database === form.target.database) || null,
+    [dstTree, form.target.database]
+  );
+
   // Сравнение структур при входе в шаг ключей и колонок (P6.2).
   useEffect(() => {
     if (step !== 3 && step !== 4) return;
+    if (multi || !singleTable) return;
     let cancelled = false;
     const source = {
       connection_id: Number(form.source.connectionId),
       database: form.source.database || null,
-      table: form.source.table,
+      table: singleTable,
     };
     const target = {
       connection_id: Number(form.target.connectionId),
@@ -334,23 +598,30 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
     if (current === 0) {
       if (!form.name.trim()) return 'Укажите название задачи';
       if (!form.source.connectionId) return 'Выберите подключение источника';
-      if (!form.source.table) return 'Выберите таблицу источника';
+      if (sourceTables.length === 0) return 'Выберите хотя бы одну таблицу источника';
     }
     if (current === 1) {
       if (!form.target.connectionId) return 'Выберите подключение приемника';
-      if (!form.target.table) return 'Выберите таблицу приемника';
-      if (
-        form.source.connectionId === form.target.connectionId &&
-        form.source.table === form.target.table &&
-        form.source.database === form.target.database
-      ) {
-        return 'Источник и приемник совпадают';
+      if (multi) {
+        const mapped = sourceTables.filter((src) => resolvedTarget(src));
+        if (mapped.length === 0) {
+          return 'Ни у одной выбранной таблицы нет совпадения в приемнике: выберите таблицы приемника вручную';
+        }
+      } else {
+        if (!form.target.table) return 'Выберите таблицу приемника';
+        if (
+          form.source.connectionId === form.target.connectionId &&
+          singleTable === form.target.table &&
+          form.source.database === form.target.database
+        ) {
+          return 'Источник и приемник совпадают';
+        }
       }
     }
-    if (current === 3 && form.mode !== 'replace' && form.keyColumns.length === 0) {
+    if (current === 3 && !multi && form.mode !== 'replace' && form.keyColumns.length === 0) {
       return 'Выберите хотя бы одну ключевую колонку';
     }
-    if (current === 4 && !form.autoMap && Object.keys(form.columnMap).length === 0) {
+    if (current === 4 && !multi && !form.autoMap && Object.keys(form.columnMap).length === 0) {
       return 'Карта колонок пуста: включите автоматическую карту или задайте колонки вручную';
     }
     if (current === 5) {
@@ -373,12 +644,24 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
       return;
     }
     setError(null);
-    setStep((prev) => Math.min(prev + 1, 5));
+    setStep((prev) => {
+      let next = prev + 1;
+      if (multi) {
+        while (next === 3 || next === 4) next += 1;
+      }
+      return Math.min(next, 5);
+    });
   }
 
   function goBack() {
     setError(null);
-    setStep((prev) => Math.max(prev - 1, 0));
+    setStep((prev) => {
+      let prevStep = prev - 1;
+      if (multi) {
+        while (prevStep === 3 || prevStep === 4) prevStep -= 1;
+      }
+      return Math.max(prevStep, 0);
+    });
   }
 
   function toggleKey(columnName) {
@@ -400,7 +683,8 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
   }
 
   async function handleSubmit() {
-    for (let index = 0; index <= 4; index += 1) {
+    const stepsToCheck = [0, 1, 2, ...(multi ? [] : [3, 4])];
+    for (const index of stepsToCheck) {
       const problem = validateStep(index);
       if (problem) {
         setError(problem);
@@ -415,30 +699,97 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
     }
     setBusy(true);
     setError(null);
-    const body = {
-      name: form.name.trim(),
-      source: {
-        connection_id: Number(form.source.connectionId),
-        database: form.source.database || null,
-        table: form.source.table,
-      },
-      target: {
-        connection_id: Number(form.target.connectionId),
-        database: form.target.database || null,
-        table: form.target.table,
-      },
-      mode: form.mode,
-      key_columns: form.mode === 'replace' ? form.keyColumns : form.keyColumns,
-      column_map: form.autoMap ? {} : form.columnMap,
-      auto_add_columns: form.autoAddColumns,
-      options: {
-        batch_size: Number(form.batchSize) || 500,
-        change_detection: form.changeDetection,
-        mod_column: form.changeDetection === 'mod_column' ? form.modColumn.trim() : null,
-      },
-      enabled: form.enabled,
+    const options = {
+      batch_size: Number(form.batchSize) || 500,
+      change_detection: form.changeDetection,
+      mod_column: form.changeDetection === 'mod_column' ? form.modColumn.trim() : null,
     };
     try {
+      if (multi) {
+        // Пакетное создание: для каждой выбранной таблицы - отдельная задача.
+        const pairs = sourceTables
+          .map((src) => ({
+            src,
+            dst: resolvedTarget(src),
+          }))
+          .filter(({ dst }) => Boolean(dst))
+          .map(({ src, dst }) => ({
+            source: {
+              connection_id: Number(form.source.connectionId),
+              database: form.source.database || null,
+              table: src,
+            },
+            target: {
+              connection_id: Number(form.target.connectionId),
+              database: form.target.database || null,
+              table: dst,
+            },
+          }));
+        const result = await createSyncTasksBatch({
+          name_prefix: form.name.trim(),
+          pairs,
+          mode: form.mode,
+          auto_add_columns: form.autoAddColumns,
+          options,
+          enabled: form.enabled,
+          run: form.runAfter,
+        });
+        // Расписание (если задано) создается для каждой задачи пакета.
+        if (form.scheduleType !== 'none') {
+          const scheduleValue =
+            form.scheduleType === 'once'
+              ? new Date(form.onceValue).toISOString()
+              : form.scheduleType === 'cron'
+                ? form.cronValue.trim()
+                : String(Math.max(1, Math.floor(Number(form.intervalSeconds) || 0)));
+          for (const item of result.created) {
+            await createJob({
+              name: 'Синхронизация: ' + item.task_name,
+              type: 'sync',
+              connection_id: null,
+              payload: { sync_task_id: item.task_id },
+              schedule_type: form.scheduleType,
+              schedule_value: scheduleValue,
+            });
+          }
+        }
+        const createdCount = result.created.length;
+        const skippedCount = result.skipped.length;
+        const parts = [
+          `Создано задач: ${createdCount}`,
+          skippedCount ? `пропущено таблиц: ${skippedCount}` : null,
+          form.runAfter ? `запущено прогонов: ${result.runs.length}` : null,
+        ].filter(Boolean);
+        const failedRuns = (result.runs || []).filter((run) => run.status !== 'ok');
+        if (failedRuns.length > 0) {
+          parts.push(`ошибок прогонов: ${failedRuns.length}`);
+        }
+        const skippedNote = skippedCount
+          ? ' Пропущенные: ' +
+            result.skipped.map((item) => `${item.table} (${item.reason})`).join('; ')
+          : '';
+        onSaved(null, parts.join(', ') + '.' + skippedNote);
+        return;
+      }
+      const body = {
+        name: form.name.trim(),
+        source: {
+          connection_id: Number(form.source.connectionId),
+          database: form.source.database || null,
+          table: singleTable,
+        },
+        target: {
+          connection_id: Number(form.target.connectionId),
+          database: form.target.database || null,
+          table: form.target.table,
+        },
+        mode: form.mode,
+        key_columns: form.keyColumns,
+        column_map: form.autoMap ? {} : form.columnMap,
+        auto_add_columns: form.autoAddColumns,
+        options,
+        enabled: form.enabled,
+      };
       let task;
       if (form.id) {
         task = await updateSyncTask(form.id, body);
@@ -470,6 +821,9 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
   }
 
   const steps = ['Источник', 'Приемник', 'Режим', 'Ключи', 'Колонки', 'Расписание'];
+  // В мультирежиме шаги ключей и колонок пропускаются: ключи и карта
+  // определяются автоматически для каждой таблицы.
+  const visibleSteps = multi ? [0, 1, 2, 5] : [0, 1, 2, 3, 4, 5];
 
   return (
     <div className="modal d-block" style={{ backgroundColor: 'rgba(0,0,0,0.5)' }} tabIndex={-1}>
@@ -483,14 +837,19 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
           </div>
           <div className="modal-body d-flex flex-column gap-3">
             <ul className="nav nav-pills nav-fill small">
-              {steps.map((title, index) => (
-                <li key={title} className="nav-item">
+              {visibleSteps.map((stepIndex, position) => (
+                <li key={steps[stepIndex]} className="nav-item">
                   <span
                     className={
-                      'nav-link py-1' + (index === step ? ' active' : index < step ? ' text-success' : ' text-muted')
+                      'nav-link py-1' +
+                      (stepIndex === step
+                        ? ' active'
+                        : stepIndex < step
+                          ? ' text-success'
+                          : ' text-muted')
                     }
                   >
-                    {index + 1}. {title}
+                    {position + 1}. {steps[stepIndex]}
                   </span>
                 </li>
               ))}
@@ -501,42 +860,170 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
             {step === 0 && (
               <>
                 <div>
-                  <label className="form-label">Название задачи</label>
+                  <label className="form-label">
+                    {multi ? 'Префикс названий задач' : 'Название задачи'}
+                  </label>
                   <input
                     className="form-control form-control-sm"
                     value={form.name}
                     onChange={(e) => patch({ name: e.target.value })}
                     placeholder="Например: клики из MySQL в SQLite"
                   />
+                  {multi ? (
+                    <div className="form-text">
+                      Для каждой выбранной таблицы создается отдельная задача:
+                      {' «' + (form.name.trim() || 'префикс') + ': имя таблицы»'}.
+                    </div>
+                  ) : null}
                 </div>
-                <EndpointPicker
-                  label="Источник: подключение, база, таблица"
+                <SourcePicker
+                  label="Источник: подключение, база, таблицы"
                   value={form.source}
                   onChange={(changes) => patchEndpoint('source', changes)}
                   onConnectionChange={(connectionId) =>
-                    patchEndpoint('source', { connectionId, database: '', table: '' })
+                    patchEndpoint('source', { connectionId, database: '', tables: [] })
                   }
                   connections={connections}
                   tree={srcTree}
                   treeLoading={treeLoading}
                   treeError={treeError}
+                  locked={Boolean(form.id)}
                 />
               </>
             )}
 
-            {step === 1 && (
-              <EndpointPicker
-                label="Приемник: подключение, база, таблица"
-                value={form.target}
-                onChange={(changes) => patchEndpoint('target', changes)}
-                onConnectionChange={(connectionId) =>
-                  patchEndpoint('target', { connectionId, database: '', table: '' })
-                }
-                connections={connections}
-                tree={dstTree}
-                treeLoading={treeLoading}
-                treeError={treeError}
-              />
+            {step === 1 && !multi && (
+              <>
+                <EndpointPicker
+                  label="Приемник: подключение, база, таблица"
+                  value={form.target}
+                  onChange={(changes) => patchEndpoint('target', changes)}
+                  onConnectionChange={(connectionId) =>
+                    patchEndpoint('target', { connectionId, database: '', table: '' })
+                  }
+                  connections={connections}
+                  tree={dstTree}
+                  treeLoading={treeLoading}
+                  treeError={treeError}
+                />
+                <div className="form-text">
+                  Если в приемнике есть база и таблица с теми же именами, что и у источника,
+                  они подставляются автоматически.
+                </div>
+              </>
+            )}
+
+            {step === 1 && multi && (
+              <div className="vstack gap-2">
+                <div className="fw-semibold">Приемник: подключение и база</div>
+                <select
+                  className="form-select form-select-sm"
+                  value={form.target.connectionId}
+                  onChange={(e) =>
+                    patchEndpoint('target', {
+                      connectionId: e.target.value,
+                      database: '',
+                      table: '',
+                    })
+                  }
+                >
+                  <option value="">-- выберите подключение --</option>
+                  {connections.map((conn) => (
+                    <option key={conn.id} value={conn.id}>
+                      {conn.name} ({conn.kind})
+                    </option>
+                  ))}
+                </select>
+                {treeLoading && <div className="form-text">Загрузка таблиц...</div>}
+                {treeError && <div className="text-danger small">{treeError}</div>}
+                {form.target.connectionId && !treeLoading && !treeError && (
+                  <div className="vstack gap-2">
+                    <div className="row g-2">
+                      <div className="col-md-6">
+                        <label className="form-label small mb-0">База / схема</label>
+                        <select
+                          className="form-select form-select-sm"
+                          value={form.target.database}
+                          onChange={(e) =>
+                            patchEndpoint('target', { database: e.target.value, table: '' })
+                          }
+                        >
+                          {(dstTree.databases || []).map((db) => (
+                            <option key={db.database} value={db.database}>
+                              {db.database}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                    <div className="form-text">
+                      Таблицы приемника подставляются автоматически по совпадению имени
+                      (без учета регистра). При необходимости выберите другую таблицу —
+                      строки без таблицы приемника в пакет не попадут.
+                    </div>
+                    <div className="table-responsive" style={{ maxHeight: 300 }}>
+                      <table className="table table-sm align-middle mb-0">
+                        <thead>
+                          <tr>
+                            <th>Таблица источника</th>
+                            <th>Таблица приемника</th>
+                            <th>Выбор</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {sourceTables.map((src) => {
+                            const resolved = resolvedTarget(src);
+                            const manual = Object.prototype.hasOwnProperty.call(
+                              form.overrides,
+                              src
+                            );
+                            return (
+                              <tr key={src}>
+                                <td className="font-monospace small">{src}</td>
+                                <td>
+                                  <select
+                                    className="form-select form-select-sm"
+                                    value={resolved}
+                                    onChange={(e) =>
+                                      patch({
+                                        overrides: { ...form.overrides, [src]: e.target.value },
+                                      })
+                                    }
+                                  >
+                                    <option value="">-- пропустить --</option>
+                                    {((dstDatabaseNode && dstDatabaseNode.tables) || []).map(
+                                      (table) => (
+                                        <option
+                                          key={tableValue(table, form.target.database)}
+                                          value={tableValue(table, form.target.database)}
+                                        >
+                                          {tableValue(table, form.target.database)}
+                                          {table.table_type === 'view'
+                                            ? ' (представление)'
+                                            : ''}
+                                        </option>
+                                      )
+                                    )}
+                                  </select>
+                                </td>
+                                <td>
+                                  {!resolved ? (
+                                    <span className="badge text-bg-warning">нет совпадения</span>
+                                  ) : manual ? (
+                                    <span className="badge text-bg-secondary">вручную</span>
+                                  ) : (
+                                    <span className="badge text-bg-success">авто</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
 
             {step === 2 && (
@@ -612,6 +1099,15 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
                   </label>
                 </div>
               </>
+            )}
+
+            {step === 2 && multi && (
+              <div className="alert alert-light border py-2 mb-0 small">
+                В пакетном режиме ключевые колонки берутся из первичного ключа каждой таблицы
+                источника, карта колонок строится автоматически по именам; таблицам без
+                первичного ключа назначается режим полной замены. Задачи с ручными ключами
+                и картами можно донастроить позже через «Изменить».
+              </div>
             )}
 
             {step === 3 && (
@@ -773,9 +1269,26 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
                     onChange={(e) => patch({ enabled: e.target.checked })}
                   />
                   <label className="form-check-label" htmlFor="task-enabled-wizard">
-                    Задача включена
+                    {multi ? 'Создаваемые задачи включены' : 'Задача включена'}
                   </label>
                 </div>
+                {multi && (
+                  <div className="form-check">
+                    <input
+                      className="form-check-input"
+                      type="checkbox"
+                      id="run-after-wizard"
+                      checked={form.runAfter}
+                      onChange={(e) => patch({ runAfter: e.target.checked })}
+                    />
+                    <label className="form-check-label" htmlFor="run-after-wizard">
+                      Сразу запустить созданные задачи
+                    </label>
+                    <div className="form-text">
+                      Прогоны выполняются последовательно; ход и статистика — в журнале прогонов.
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1025,13 +1538,14 @@ function wizardFromTask(task) {
     source: {
       connectionId: String(task.source.connection_id),
       database: task.source.database || '',
-      table: task.source.table,
+      tables: [task.source.table],
     },
     target: {
       connectionId: String(task.target.connection_id),
       database: task.target.database || '',
       table: task.target.table,
     },
+    overrides: {},
     mode: task.mode,
     keyColumns: task.key_columns || [],
     autoMap: Object.keys(task.column_map || {}).length === 0,
@@ -1045,6 +1559,7 @@ function wizardFromTask(task) {
     cronValue: '0 3 * * *',
     intervalSeconds: 3600,
     enabled: task.enabled,
+    runAfter: false,
   };
 }
 
@@ -1474,9 +1989,9 @@ export default function Syncs() {
           initial={wizard}
           connections={connections}
           onClose={() => setWizard(null)}
-          onSaved={async () => {
+          onSaved={async (_result, message) => {
             setWizard(null);
-            setStatusMsg('Задача синхронизации сохранена');
+            setStatusMsg(message || 'Задача синхронизации сохранена');
             await Promise.all([loadTasks(), loadRuns(runsFilter || undefined), loadJobs()]);
           }}
         />

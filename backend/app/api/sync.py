@@ -18,12 +18,14 @@ from app.models.sync import (
     SyncDetailsPage,
     SyncRunResponse,
     SyncRunStartResponse,
+    SyncTaskBatchCreate,
     SyncTaskCreate,
     SyncTaskResponse,
     SyncTaskUpdate,
 )
 from app.services.audit import log_error, log_operation, resolve_request_user
 from app.services.pool import ConnectionPoolManager
+from app.services.sync_batch import create_sync_tasks_batch
 from app.services.sync_database import apply_database_sync, plan_database_sync
 from app.services.sync_engine import compare_sync_task, run_sync
 from app.services.sync_runs import (
@@ -203,6 +205,54 @@ async def api_create_sync_task(payload: SyncTaskCreate, request: Request) -> Syn
             },
         )
         return _to_response(task)
+
+    return await asyncio.to_thread(_run)
+
+
+@router.post(
+    "/tasks/batch",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_editor)],
+)
+async def api_create_sync_tasks_batch(
+    payload: SyncTaskBatchCreate, request: Request
+) -> dict[str, Any]:
+    """Пакетное создание задач по нескольким таблицам (мультивыбор).
+
+    Для каждой пары источник -> приемник создается отдельная задача; пустая
+    таблица приемника подбирается автоматически по совпадению имени базы и
+    таблицы. При run=True созданные задачи сразу прогоняются.
+    """
+    actor = resolve_request_user(request)
+    pool_manager = _get_pool_manager(request)
+
+    def _run() -> dict[str, Any]:
+        try:
+            report = create_sync_tasks_batch(payload, pool_manager, user=actor)
+        except AppError:
+            raise
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=payload.pairs[0].target.connection_id,
+                source="sync.batch_create",
+                message=str(exc),
+                exc=exc,
+            )
+            raise
+        log_operation(
+            user=actor,
+            connection_id=payload.pairs[0].target.connection_id,
+            action="sync_task_batch_create",
+            object_name=payload.name_prefix,
+            details={
+                "pairs": len(payload.pairs),
+                "tasks_created": len(report["created"]),
+                "tasks_skipped": len(report["skipped"]),
+                "runs": len(report["runs"]),
+            },
+        )
+        return report
 
     return await asyncio.to_thread(_run)
 

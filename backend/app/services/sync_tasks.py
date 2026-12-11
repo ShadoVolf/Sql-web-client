@@ -157,6 +157,41 @@ def _validate_task_fields(
         )
 
 
+def resolve_sync_mode(
+    requested_mode: str,
+    primary_key: list[str],
+    keys_in_target: bool = True,
+) -> tuple[str, list[str], str | None, bool]:
+    """Итоговый режим, ключи и замечание по таблице источника.
+
+    Ключевым режимам (upsert, insert_missing, track_changes) нужны ключевые
+    колонки: если у таблицы источника нет первичного ключа, задача создается
+    в режиме replace (замечание, не блокирует). Если ключевые колонки не
+    переносятся в существующую таблицу приемника, таблица помечается проблемой
+    и задача не создается (блокирует).
+
+    Возвращает (mode, key_columns, note, blocked). Используется пакетным
+    созданием задач и синхронизацией баз целиком.
+    """
+    if requested_mode not in KEYED_SYNC_MODES:
+        return requested_mode, [], None, False
+    if not primary_key:
+        return (
+            "replace",
+            [],
+            f"в источнике нет первичного ключа - режим {requested_mode} заменен на replace",
+            False,
+        )
+    if not keys_in_target:
+        return (
+            requested_mode,
+            list(primary_key),
+            "ключевые колонки источника отсутствуют в таблице приемника - задача не создана",
+            True,
+        )
+    return requested_mode, list(primary_key), None, False
+
+
 def _validate_endpoint_connections(
     source: dict[str, Any],
     target: dict[str, Any],
