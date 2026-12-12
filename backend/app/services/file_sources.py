@@ -334,6 +334,40 @@ def _detect_file_type(adapter: ConnectionAdapter, params: dict[str, Any]) -> str
     return None
 
 
+def detect_file_type_by_columns(columns: list[str]) -> str | None:
+    """Определяет тип файла измерений по сигнатуре колонок таблицы.
+
+    Надежнее расширения: DBF-источник может быть подключен папкой со
+    смешанными файлами (`.mdt` TTS100 + `.dbf` KH7700), и у самой таблицы
+    расширения нет. Сигнатуры как в table_config Make_Measure:
+    RINGPOS/F0_MHZ - TTS100, XTALROW/FS - KH7700, strCrystalID - W2200.
+    """
+    folded = {str(name).casefold() for name in columns}
+    if "ringpos" in folded or "f0_mhz" in folded:
+        return "tts100"
+    if "xtalrow" in folded:
+        return "kh7700"
+    if "strcrystalid" in folded:
+        return "w2200"
+    return None
+
+
+def detect_file_type(
+    adapter: ConnectionAdapter, params: dict[str, Any], table: str | None = None
+) -> str | None:
+    """Тип файла измерений: расширение источника, иначе сигнатура колонок таблицы."""
+    by_ext = _detect_file_type(adapter, params)
+    if by_ext:
+        return by_ext
+    if table is None:
+        return None
+    try:
+        columns = [c.name for c in adapter.list_columns(table)]
+    except Exception:
+        return None
+    return detect_file_type_by_columns(columns)
+
+
 def list_source_tables(
     adapter: ConnectionAdapter,
     *,
@@ -377,7 +411,7 @@ def get_source_data(
         )
     # Таблица данных по умолчанию - главная таблица типа файла
     default_table = _default_table_for_file_type(file_type, tables)
-    target = table or default_table
+    target = table or default_table or tables[0]
     if target not in tables and target.casefold() not in {t.casefold() for t in tables}:
         raise AppError(
             code="file_sources_table_missing",
@@ -389,6 +423,11 @@ def get_source_data(
 
     result = adapter.select(f'SELECT * FROM "{canonical.replace(chr(34), chr(34)*2)}"')
     columns = [str(name) for name in result.columns]
+
+    # Тип файла по расширению источника, иначе по сигнатуре колонок таблицы:
+    # DBF-папка может содержать файлы разных систем (.mdt + .dbf)
+    if not file_type:
+        file_type = detect_file_type_by_columns(columns)
     rows = _rows_as_dicts(result.rows, columns)
     total = len(rows)
     shown = rows[:limit]

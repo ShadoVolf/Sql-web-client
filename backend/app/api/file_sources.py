@@ -25,6 +25,7 @@ from app.services.file_sources import (
     get_source_data,
     list_source_tables,
     _detect_file_type,
+    detect_file_type,
     file_type_label,
 )
 from app.services.metrics import measure_access
@@ -34,6 +35,13 @@ router = APIRouter(
     tags=["file-sources"],
     dependencies=[Depends(visible_connection)],
 )
+
+
+def _detect_file_type_ext(config: Any) -> str | None:
+    """Тип файла измерений по расширению пути источника (файл или папка)."""
+    return _detect_file_type(config.kind, config.params) or _detect_file_type(
+        config.kind, {"file_path": config.file_path}
+    )
 
 
 @router.get("/{connection_id}/tables", response_model=FileSourceTablesResponse)
@@ -47,12 +55,19 @@ async def api_file_source_tables(
     def _run() -> dict[str, Any]:
         config = get_connection_config(connection_id)
         ensure_file_source_kind(config.kind)
-        file_type = _detect_file_type(config.kind, config.params) or _detect_file_type(
-            config.kind, {"file_path": config.file_path}
-        )
         with measure_access(connection_id, "file_sources"):
             with pool_manager.checkout(connection_id, config) as db:
-                tables = list_source_tables(db, file_type=file_type)
+                tables = list_source_tables(db, file_type=None)
+                # Тип файла: по расширению источника, иначе по сигнатуре
+                # колонок первой таблицы (папка DBF с файлами разных систем)
+                fallback_table = tables[0]["name"] if tables else None
+                file_type = detect_file_type(
+                    db, config.params, fallback_table
+                ) or _detect_file_type_ext(config)
+                for entry in tables:
+                    entry["file_type"] = detect_file_type(
+                        db, config.params, entry["name"]
+                    ) or file_type
         return {
             "connection_id": connection_id,
             "file_type": file_type,
@@ -78,9 +93,9 @@ async def api_file_source_data(
         try:
             config = get_connection_config(connection_id)
             ensure_file_source_kind(config.kind)
-            file_type = _detect_file_type(config.kind, config.params) or _detect_file_type(
-                config.kind, {"file_path": config.file_path}
-            )
+            # Тип файла: по расширению источника, иначе он определяется
+            # внутри get_source_data по сигнатуре колонок таблицы
+            file_type = _detect_file_type_ext(config)
             with measure_access(connection_id, "file_sources"):
                 with pool_manager.checkout(connection_id, config) as db:
                     return get_source_data(db, table=table, file_type=file_type, limit=limit)

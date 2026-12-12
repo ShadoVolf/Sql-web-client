@@ -8,11 +8,12 @@ from pydantic import BaseModel, Field
 
 
 class FileSourceTableItem(BaseModel):
-    """Таблица файла-источника: имя, тип, число строк."""
+    """Таблица файла-источника: имя, тип, число строк, тип файла измерений."""
 
     name: str
     table_type: str = "table"
     rows: int | None = None
+    file_type: str | None = None
 
 
 class FileSourceTablesResponse(BaseModel):

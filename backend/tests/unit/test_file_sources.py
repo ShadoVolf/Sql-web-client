@@ -123,6 +123,16 @@ def tts100_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.fixture()
+def mixed_folder_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """API-подключение к папке DBF с файлами разных систем (.mdt + .dbf)."""
+    folder = tmp_path / "measurements"
+    folder.mkdir()
+    _make_kh7700_dbf(folder / "021224.DBF")
+    _make_tts100_mdt(folder / "010211-1a4.MDT")
+    yield from _make_env(tmp_path, monkeypatch, "mixed", "dbf", folder)
+
+
+@pytest.fixture()
 def w2200_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """API-подключение к MDB-файлу Saunders W2200.
 
@@ -362,6 +372,68 @@ def test_api_table_missing(tts100_env: dict) -> None:
     resp = client.get(f"/api/file-sources/{conn_id}/data", params={"table": "No Such Table"})
     assert resp.status_code == 404, resp.text
     assert resp.json()["error"]["code"] == "file_sources_table_missing"
+
+
+def test_detect_file_type_by_columns() -> None:
+    """Тип файла определяется по сигнатуре колонок (не по расширению)."""
+    from app.services.file_sources import detect_file_type_by_columns
+
+    assert detect_file_type_by_columns(["RINGPOS", "F0_MHZ", "Q_K"]) == "tts100"
+    assert detect_file_type_by_columns(["XTALROW", "TEMP", "FS", "RS"]) == "kh7700"
+    assert (
+        detect_file_type_by_columns(["strCrystalID", "fSetTemperature", "fFrequencyPPM"])
+        == "w2200"
+    )
+    assert detect_file_type_by_columns(["ID", "NAME", "VALUE"]) is None
+
+
+def test_mixed_folder_tables_and_data(mixed_folder_env: dict) -> None:
+    """Папка DBF с файлами разных систем: тип по каждой таблице, а не по папке.
+
+    Сценарий: подключение папкой (в пути нет .mdt/.dbf расширения) - раньше
+    file_type определялся None и parsed был пуст («нет строк данных
+    измерений»). Теперь тип берется по сигнатуре колонок каждой таблицы.
+    """
+    client, conn_id = mixed_folder_env["client"], mixed_folder_env["conn_id"]
+    resp = client.get(f"/api/file-sources/{conn_id}/tables")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    types = {t["name"]: t["file_type"] for t in body["tables"]}
+    assert types == {"010211-1a4": "tts100", "021224": "kh7700"}
+
+    # Данные MDT-таблицы из папки: parsed не пуст
+    resp = client.get(
+        f"/api/file-sources/{conn_id}/data", params={"table": "010211-1a4"}
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["file_type"] == "tts100"
+    assert data["total"] == 3
+    assert len(data["parsed"]) == 3
+    first = data["parsed"][0]
+    assert first["position"] == "3"
+    assert first["temp"] == 50.0
+    assert first["freq"] == pytest.approx(9.99998509)
+
+    # Данные DBF-таблицы из той же папки тоже разбираются
+    resp = client.get(
+        f"/api/file-sources/{conn_id}/data", params={"table": "021224"}
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["file_type"] == "kh7700"
+    assert len(data["parsed"]) == 3
+    assert data["parsed"][0]["position"] == "A1"
+
+
+def test_data_without_table_picks_detectable_one(mixed_folder_env: dict) -> None:
+    """/data без table: первая таблица определяется по колонкам и разбирается."""
+    client, conn_id = mixed_folder_env["client"], mixed_folder_env["conn_id"]
+    resp = client.get(f"/api/file-sources/{conn_id}/data")
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["file_type"] in ("tts100", "kh7700")
+    assert len(data["parsed"]) > 0
 
 
 def test_api_kind_unsupported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

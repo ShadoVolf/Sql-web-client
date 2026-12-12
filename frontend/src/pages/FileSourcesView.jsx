@@ -152,7 +152,9 @@ export default function FileSourcesView() {
   const selectedConnection = fileConnections.find(
     (item) => String(item.id) === connectionId
   );
-  const badge = fileType ? FILE_TYPE_BADGES[fileType] : null;
+  // Тип файла из ответа /data (по сигнатуре колонок выбранной таблицы)
+  const activeFileType = data?.file_type || fileType;
+  const badge = activeFileType ? FILE_TYPE_BADGES[activeFileType] : null;
   const parsedRows = data?.parsed || [];
   const total = data?.total || 0;
 
@@ -228,7 +230,12 @@ export default function FileSourcesView() {
             </div>
           </div>
           {fileTypeLabel && (
-            <div className="mt-2 text-muted small">Тип файла: {fileTypeLabel}</div>
+            <div className="mt-2 text-muted small">
+              Тип файла: {fileTypeLabel}
+              {activeFileType && fileType !== activeFileType && (
+                <span className="text-warning"> (таблица: {activeFileType})</span>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -263,8 +270,9 @@ export default function FileSourcesView() {
           <div className="card-body">
             {parsedRows.length === 0 && (
               <div className="text-muted small mb-2">
-                В таблице нет строк данных измерений (файл не содержит результатов
-                измерений).
+                В таблице нет строк данных измерений. Выберите другую таблицу
+                файла (например, с данными TTS100/KH7700/W2200) или включите
+                «Все колонки файла», чтобы увидеть исходные строки.
               </div>
             )}
             {parsedRows.length > 0 && !showRaw && (
@@ -295,24 +303,35 @@ export default function FileSourcesView() {
                   <th>Таблица</th>
                   <th>Тип</th>
                   <th>Строк</th>
+                  <th>Тип файла</th>
                 </tr>
               </thead>
               <tbody>
-                {tables.map((item) => (
-                  <tr
-                    key={item.name}
-                    style={{ cursor: 'pointer' }}
-                    className={table === item.name ? 'table-active' : ''}
-                    onClick={() => setTable(item.name)}
-                  >
-                    <td className="fw-semibold">{item.name}</td>
-                    <td>{item.table_type || 'table'}</td>
-                    <td>{item.rows ?? '—'}</td>
-                  </tr>
-                ))}
+                {tables.map((item) => {
+                  const tblBadge = item.file_type ? FILE_TYPE_BADGES[item.file_type] : null;
+                  return (
+                    <tr
+                      key={item.name}
+                      style={{ cursor: 'pointer' }}
+                      className={table === item.name ? 'table-active' : ''}
+                      onClick={() => setTable(item.name)}
+                    >
+                      <td className="fw-semibold">{item.name}</td>
+                      <td>{item.table_type || 'table'}</td>
+                      <td>{item.rows ?? '—'}</td>
+                      <td>
+                        {tblBadge && (
+                          <span className={`badge ${tblBadge.cls}`} title={tblBadge.title}>
+                            {tblBadge.label}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
                 {tables.length === 0 && (
                   <tr>
-                    <td colSpan={3} className="text-muted text-center py-3">
+                    <td colSpan={4} className="text-muted text-center py-3">
                       {selectedConnection
                         ? 'Таблицы не найдены'
                         : 'Выберите файловое подключение (MDB / DBF / MDT)'}
