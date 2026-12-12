@@ -76,7 +76,8 @@ def test_dbf_folder_to_sqlite_sync(service_db: Path, tmp_path: Path) -> None:
     # Структура приёмника должна существовать до запуска синхронизации
     target_conn = sqlite3.connect(target_file)
     try:
-        target_conn.execute("""
+        target_conn.execute(
+            """
             CREATE TABLE parts (
                 ID INT NOT NULL,
                 NAME VARCHAR(30),
@@ -85,7 +86,8 @@ def test_dbf_folder_to_sqlite_sync(service_db: Path, tmp_path: Path) -> None:
                 DT DATE,
                 PRIMARY KEY (ID)
             )
-            """)
+            """
+        )
         target_conn.commit()
     finally:
         target_conn.close()

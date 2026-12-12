@@ -45,7 +45,8 @@ def record_server_status(
 def get_latest_statuses(db_path: Path | None = None) -> dict[int, dict[str, Any]]:
     """Возвращает последний зафиксированный статус для каждого подключения."""
     with service_db_session(db_path) as conn:
-        rows = conn.execute("""
+        rows = conn.execute(
+            """
             SELECT s.id, s.connection_id, s.checked_at, s.status, s.latency_ms, s.error
             FROM server_status s
             INNER JOIN (
@@ -53,7 +54,8 @@ def get_latest_statuses(db_path: Path | None = None) -> dict[int, dict[str, Any]
                 FROM server_status
                 GROUP BY connection_id
             ) latest ON latest.max_id = s.id
-            """).fetchall()
+            """
+        ).fetchall()
     return {int(row["connection_id"]): dict(row) for row in rows}
 
 
