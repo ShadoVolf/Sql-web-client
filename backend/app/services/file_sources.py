@@ -138,7 +138,7 @@ class SourceRow:
     q: float | None
     c0: float | None
     c1: float | None
-    l: float | None
+    l: float | None  # noqa: E741 - поле API (индуктивность L)
     rsp1: float | None = None
     frsp1: float | None = None
     extra: dict[str, float | None] | None = None
@@ -446,8 +446,9 @@ def list_source_tables(
     for table in tables:
         entry: dict[str, Any] = {"name": table.name, "table_type": table.table_type or "table"}
         try:
-            rows = adapter.select(f'SELECT * FROM "{table.name}" LIMIT 1')
-            # COUNT(*) через зеркало адаптера
+            # пробный SELECT проверяет, что таблица читается; COUNT(*) через
+            # зеркало адаптера отдает число строк
+            adapter.select(f'SELECT * FROM "{table.name}" LIMIT 1')
             count = adapter.select(f'SELECT COUNT(*) AS n FROM "{table.name}"')
             entry["rows"] = int(count.rows[0][0]) if count.rows else 0
         except Exception:

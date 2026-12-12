@@ -21,12 +21,12 @@ from app.models.file_sources import (
 from app.services.audit import log_error, resolve_request_user
 from app.services.connections import get_connection_config
 from app.services.file_sources import (
-    ensure_file_source_kind,
-    get_source_data,
-    list_source_tables,
     _detect_file_type,
     detect_file_type,
+    ensure_file_source_kind,
     file_type_label,
+    get_source_data,
+    list_source_tables,
 )
 from app.services.metrics import measure_access
 
@@ -65,9 +65,9 @@ async def api_file_source_tables(
                     db, config.params, fallback_table
                 ) or _detect_file_type_ext(config)
                 for entry in tables:
-                    entry["file_type"] = detect_file_type(
-                        db, config.params, entry["name"]
-                    ) or file_type
+                    entry["file_type"] = (
+                        detect_file_type(db, config.params, entry["name"]) or file_type
+                    )
         return {
             "connection_id": connection_id,
             "file_type": file_type,

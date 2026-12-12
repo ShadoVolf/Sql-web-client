@@ -81,7 +81,22 @@ def _make_kh7700_dbf(path: Path) -> None:
             )
         )
         table.append(
-            ("A1", 25.0, "Stable", 60000000.0, 0.0, 55.0, 3.5, 0.24, 200.0, 29.7, 110.0, 60300000.0, 0.0, 0.0)
+            (
+                "A1",
+                25.0,
+                "Stable",
+                60000000.0,
+                0.0,
+                55.0,
+                3.5,
+                0.24,
+                200.0,
+                29.7,
+                110.0,
+                60300000.0,
+                0.0,
+                0.0,
+            )
         )
     finally:
         table.close()
@@ -101,13 +116,55 @@ def _make_tts100_mdt(path: Path) -> None:
         # F0L_MHZ/FL_MHZ нулевые (как в реальных 010211-1a4/2209253) -
         # условные колонки не выводятся
         table.append(
-            (1, 0, 3, 49.98, 50.0, 9.99998509, 0.0, 0.0, 246.016, 6.35, 1.93832, 10.183019, 24.87511)
+            (
+                1,
+                0,
+                3,
+                49.98,
+                50.0,
+                9.99998509,
+                0.0,
+                0.0,
+                246.016,
+                6.35,
+                1.93832,
+                10.183019,
+                24.87511,
+            )
         )
         table.append(
-            (1, 0, 4, 49.98, 50.0, 9.99998388, 0.0, 0.0, 251.692, 6.25, 1.920858, 10.1207, 25.028285)
+            (
+                1,
+                0,
+                4,
+                49.98,
+                50.0,
+                9.99998388,
+                0.0,
+                0.0,
+                251.692,
+                6.25,
+                1.920858,
+                10.1207,
+                25.028285,
+            )
         )
         table.append(
-            (1, 0, 5, 49.97, 50.0, 9.99997748, 0.0, 0.0, 298.509, 5.31, 1.939761, 10.045198, 25.216438)
+            (
+                1,
+                0,
+                5,
+                49.97,
+                50.0,
+                9.99997748,
+                0.0,
+                0.0,
+                298.509,
+                5.31,
+                1.939761,
+                10.045198,
+                25.216438,
+            )
         )
     finally:
         table.close()
@@ -388,8 +445,7 @@ def test_detect_file_type_by_columns() -> None:
     assert detect_file_type_by_columns(["RINGPOS", "F0_MHZ", "Q_K"]) == "tts100"
     assert detect_file_type_by_columns(["XTALROW", "TEMP", "FS", "RS"]) == "kh7700"
     assert (
-        detect_file_type_by_columns(["strCrystalID", "fSetTemperature", "fFrequencyPPM"])
-        == "w2200"
+        detect_file_type_by_columns(["strCrystalID", "fSetTemperature", "fFrequencyPPM"]) == "w2200"
     )
     assert detect_file_type_by_columns(["ID", "NAME", "VALUE"]) is None
 
@@ -409,9 +465,7 @@ def test_mixed_folder_tables_and_data(mixed_folder_env: dict) -> None:
     assert types == {"010211-1a4": "tts100", "021224": "kh7700"}
 
     # Данные MDT-таблицы из папки: parsed не пуст
-    resp = client.get(
-        f"/api/file-sources/{conn_id}/data", params={"table": "010211-1a4"}
-    )
+    resp = client.get(f"/api/file-sources/{conn_id}/data", params={"table": "010211-1a4"})
     assert resp.status_code == 200, resp.text
     data = resp.json()
     assert data["file_type"] == "tts100"
@@ -423,9 +477,7 @@ def test_mixed_folder_tables_and_data(mixed_folder_env: dict) -> None:
     assert first["freq"] == pytest.approx(9.99998509)
 
     # Данные DBF-таблицы из той же папки тоже разбираются
-    resp = client.get(
-        f"/api/file-sources/{conn_id}/data", params={"table": "021224"}
-    )
+    resp = client.get(f"/api/file-sources/{conn_id}/data", params={"table": "021224"})
     assert resp.status_code == 200, resp.text
     data = resp.json()
     assert data["file_type"] == "kh7700"
@@ -461,8 +513,20 @@ def test_tts100_extra_columns_shown_when_nonzero(tts100_env: dict) -> None:
     columns = ["RINGPOS", "SETPOINT", "F0_MHZ", "FL_MHZ", "F0L_MHZ", "R_OHMS", "Q_K"]
     rows = [
         {"RINGPOS": 3, "SETPOINT": 50.0, "F0_MHZ": 9.99998509, "FL_MHZ": 0.0, "F0L_MHZ": 0.0},
-        {"RINGPOS": 4, "SETPOINT": 50.0, "F0_MHZ": 9.99998388, "FL_MHZ": 9.99991007, "F0L_MHZ": 0.0},
-        {"RINGPOS": 5, "SETPOINT": 50.0, "F0_MHZ": 9.99997748, "FL_MHZ": 0.0, "F0L_MHZ": 9.99997001},
+        {
+            "RINGPOS": 4,
+            "SETPOINT": 50.0,
+            "F0_MHZ": 9.99998388,
+            "FL_MHZ": 9.99991007,
+            "F0L_MHZ": 0.0,
+        },
+        {
+            "RINGPOS": 5,
+            "SETPOINT": 50.0,
+            "F0_MHZ": 9.99997748,
+            "FL_MHZ": 0.0,
+            "F0L_MHZ": 9.99997001,
+        },
     ]
     extra = tts100_extra_columns(rows, columns)
     assert set(extra) == {"FL_MHZ", "F0L_MHZ"}

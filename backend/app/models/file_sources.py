@@ -39,7 +39,7 @@ class FileSourceParsedRow(BaseModel):
     q: float | None = None
     c0: float | None = None
     c1: float | None = None
-    l: float | None = None
+    l: float | None = None  # noqa: E741 - поле API (индуктивность L)
     rsp1: float | None = None
     frsp1: float | None = None
     extra: dict[str, float | None] = Field(default_factory=dict)
