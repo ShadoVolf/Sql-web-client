@@ -96,6 +96,7 @@ def _batch(
     prefix: str = "Пакет",
     source_database: str | None = "main.db",
     target_database: str | None = "main.db",
+    options: dict | None = None,
 ) -> dict:
     pairs = []
     for table in tables:
@@ -114,13 +115,16 @@ def _batch(
                 },
             }
         )
+    payload_options = {"batch_size": 100}
+    if options:
+        payload_options.update(options)
     payload = BATCH_MODEL.validate_python(
         {
             "name_prefix": prefix,
             "pairs": pairs,
             "mode": mode,
             "auto_add_columns": True,
-            "options": {"batch_size": 100},
+            "options": payload_options,
             "run": run,
         }
     )
@@ -303,6 +307,30 @@ def test_batch_run_transfers_data_multiple_tables(env: dict) -> None:
     assert rows == [(1, "Анна"), (2, "Борис")]
     # orders отсутствовала в приемнике и была пропущена - прогона для нее нет
     assert "orders" not in runs
+
+
+# ---------- Этап 24: создание отсутствующих таблиц приемника ----------
+
+
+def test_batch_creates_missing_target_tables(env: dict) -> None:
+    """Этап 24: при create_target_table=True таблицы без совпадения не
+    пропускаются - для них создаются задачи, а таблица появляется в приемнике
+    при первом прогоне."""
+    report = _batch(env, ["users", "orders"], run=True, options={"create_target_table": True})
+    assert report["skipped"] == []
+    created = {item["table"]: item for item in report["created"]}
+    # users совпала по имени (без учета регистра) - обычная задача
+    assert created["users"]["target_table"] == "USERS"
+    assert created["users"]["auto_matched"] is True
+    # orders в приемнике нет: задача с именем источника и опцией создания
+    assert created["orders"]["target_table"] == "orders"
+    assert any("будет создана" in note for note in created["orders"]["notes"])
+    # прогон создал таблицу orders в приемнике и перенес данные
+    runs = {item["table"]: item for item in report["runs"]}
+    assert runs["orders"]["status"] == "ok"
+    assert runs["orders"]["inserted"] == 1
+    rows = _folder_rows(env["dst_folder"], "main.db", "SELECT id, total FROM orders ORDER BY id")
+    assert rows == [(1, 100.0)]
 
 
 # ---------- Межтиповая синхронизация: SQLite -> DBF ----------

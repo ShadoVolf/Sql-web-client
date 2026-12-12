@@ -357,7 +357,8 @@ async def api_compare_structures(payload: SyncCompareRequest, request: Request) 
         key_columns=list(payload.key_columns),
         column_map=dict(payload.column_map),
         auto_add_columns=payload.auto_add_columns,
-        options={},
+        # Этап 24: сравнение с еще не существующей таблицей приемника
+        options={"create_target_table": payload.create_target_table},
         enabled=True,
         created_at=None,
     )

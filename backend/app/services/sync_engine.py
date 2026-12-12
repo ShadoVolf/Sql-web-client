@@ -46,6 +46,8 @@ from app.services.sync_control import (
     SyncStopOnError,
 )
 from app.services.sync_convert import (
+    NO_DDL_KINDS,
+    build_create_table_sql,
     convert_value,
     family_of,
     map_type_for_create,
@@ -84,6 +86,10 @@ class ResolvedEndpoint:
     columns: list[ColumnInfo]
     adapter: ConnectionAdapter
     read_only: bool
+    # Таблицы приемника еще нет: в пробном прогоне/сравнении структур вместо
+    # реальных колонок используются предложенные (как будут созданы), а при
+    # боевом прогоне таблица создается до начала переноса (Этап 24)
+    would_create: bool = False
 
     def column(self, name: str) -> ColumnInfo | None:
         folded = name.casefold()
@@ -128,6 +134,121 @@ def _resolve_endpoint(
         adapter=adapter,
         read_only=read_only,
     )
+
+
+def _resolve_target_endpoint(
+    task: SyncTaskRecord,
+    src: ResolvedEndpoint,
+    adapter: ConnectionAdapter,
+    kind: str,
+    connection_name: str,
+    read_only: bool,
+    *,
+    dry_run: bool = False,
+) -> ResolvedEndpoint:
+    """Разрешает таблицу приемника; при опции create_target_table создает ее.
+
+    Этап 24: если таблицы приемника нет и включена опция
+    options.create_target_table, таблица создается по структуре источника
+    (те же колонки с отображением типов и первичный ключ) до начала переноса.
+    Пустое имя таблицы приемника означает «как у источника». В пробном прогоне
+    и сравнении структур таблица не создается: вместо реальных колонок
+    возвращаются предложенные, endpoint помечается would_create=True.
+
+    Возвращает (endpoint, created) - created=True, если таблица была создана
+    этим вызовом в боевом режиме.
+    """
+    spec = dict(task.target)
+    database = spec.get("database") or None
+    requested = str(spec.get("table") or "").strip()
+    table_name = requested or src.table
+    columns: list[ColumnInfo] = []
+    canonical = table_name
+    schema: str | None = None
+    try:
+        canonical, schema = resolve_table(adapter, table_name, database)
+        columns = adapter.list_columns(canonical, database=database)
+    except AppError as exc:
+        if exc.code != "table_not_found":
+            raise
+        # Таблицы нет: разделяем префикс схемы вручную ("dbo.new" -> схема dbo,
+        # имя new), иначе qualify_table экранирует имя с точкой целиком
+        if "." in table_name:
+            schema_hint, bare = table_name.split(".", 1)
+            if schema_hint.strip() and bare.strip():
+                canonical = bare.strip()
+                schema = schema_hint.strip()
+
+    if columns:
+        endpoint = _resolve_endpoint(spec | {"table": canonical}, adapter, kind, connection_name, read_only)
+        return endpoint, False
+
+    if not task.options.get("create_target_table"):
+        raise AppError(
+            code="table_not_found",
+            message=(
+                f"Таблица '{table_name}' не найдена в приемнике или не содержит колонок. "
+                "Включите опцию «Создавать таблицу приемника», чтобы таблица была "
+                "создана автоматически по структуре источника"
+            ),
+            http_status=404,
+        )
+    if kind in NO_DDL_KINDS:
+        raise AppError(
+            code="sync_structure_unsupported",
+            message=f"Формат {kind} не поддерживает создание таблиц",
+            http_status=400,
+        )
+    if read_only:
+        raise ReadOnlyViolationError(
+            "Подключение приемника открыто в режиме только для чтения"
+        )
+
+    qualified = qualify_table(kind, canonical, database=database, schema=schema)
+    if dry_run:
+        # Пробный прогон и сравнение структур: предлагаем колонки, которые
+        # появятся в приемнике (типы - по правилам отображения для этой СУБД)
+        proposed = [
+            ColumnInfo(
+                name=column.name,
+                data_type=map_type_for_create(column, kind),
+                nullable=column.nullable,
+                primary_key=column.primary_key,
+            )
+            for column in src.columns
+        ]
+        endpoint = ResolvedEndpoint(
+            connection_id=int(spec["connection_id"]),
+            connection_name=connection_name,
+            kind=kind,
+            database=database,
+            table=canonical,
+            schema=schema,
+            qualified=qualified,
+            columns=proposed,
+            adapter=adapter,
+            read_only=read_only,
+            would_create=True,
+        )
+        return endpoint, False
+
+    ddl = build_create_table_sql(kind, qualified, src.columns, src.primary_key)
+    adapter.execute(ddl)
+    try:
+        # После создания перечитываем метаданные штатным резолвером:
+        # resolve_table сам учтет префикс схемы и вернет каноническое имя
+        endpoint = _resolve_endpoint(
+            spec | {"table": table_name}, adapter, kind, connection_name, read_only
+        )
+    except AppError as exc:
+        raise AppError(
+            code="sync_create_table_failed",
+            message=(
+                f"Таблица приемника '{table_name}' создана, но не читается: {exc.message}"
+            ),
+            http_status=400,
+        ) from exc
+    return endpoint, True
 
 
 @dataclass(slots=True)
@@ -297,6 +418,8 @@ def _endpoint_view(endpoint: ResolvedEndpoint) -> dict[str, Any]:
         "table": endpoint.table,
         "columns": [_column_view(column) for column in endpoint.columns],
         "primary_key": endpoint.primary_key,
+        # Этап 24: таблицы приемника нет, она будет создана при синхронизации
+        "would_create": endpoint.would_create,
     }
 
 
@@ -350,6 +473,9 @@ def compare_endpoint_structures(
     can_sync = (
         not key_issues and bool(mapping.pairs) and (not missing_in_target or task.auto_add_columns)
     )
+    if dst.would_create and not key_issues and mapping.pairs:
+        # Таблицы приемника нет, но будет создана целиком - синхронизация возможна
+        can_sync = True
 
     return {
         "source": _endpoint_view(src),
@@ -365,6 +491,7 @@ def compare_endpoint_structures(
         "can_sync": can_sync,
         "auto_add_columns": task.auto_add_columns,
         "columns_to_add": missing_in_target if task.auto_add_columns else [],
+        "create_target_table": bool(task.options.get("create_target_table")),
     }
 
 
@@ -798,7 +925,7 @@ def _run_replace(
     batch_size = int(task.options.get("batch_size", DEFAULT_BATCH_SIZE))
 
     if ctx.dry_run:
-        stats.to_delete = _count_rows(dst)
+        stats.to_delete = 0 if dst.would_create else _count_rows(dst)
         stats.to_insert = _count_rows(src)
         ctx.detail(
             level="info",
@@ -903,6 +1030,11 @@ def _scan_target_keys(
     ключи и контрольные суммы, и строки не находят себя в приемнике.
     """
     index: dict[tuple[Any, ...], Any] = {}
+    if dst.would_create:
+        # Пробный прогон с созданием таблицы (Этап 24): строк в приемнике нет,
+        # читать из несуществующей таблицы не нужно - все строки источника
+        # будут вставлены
+        return index
     key_columns = mapping.target_key_names
     key_folded = {name.casefold() for name in key_columns}
     scan_columns = key_columns + [
@@ -1368,9 +1500,50 @@ def run_sync(
             src = _resolve_endpoint(
                 task.source, src_adapter, src_stored.kind, src_stored.name, src_stored.read_only
             )
-            dst = _resolve_endpoint(
-                task.target, dst_adapter, dst_stored.kind, dst_stored.name, dst_stored.read_only
+            dst, created_table = _resolve_target_endpoint(
+                task,
+                src,
+                dst_adapter,
+                dst_stored.kind,
+                dst_stored.name,
+                dst_stored.read_only,
+                dry_run=dry_run,
             )
+            if created_table:
+                # Этап 24: таблицы приемника не было - создали по структуре источника
+                ctx.detail(
+                    level="info",
+                    row_key=None,
+                    action="create_table",
+                    message=(
+                        f"Таблицы приемника не было: создана '{dst.table}' "
+                        f"по структуре источника ({len(dst.columns)} колонок)"
+                    ),
+                )
+                ctx.log(
+                    f"Таблицы приемника не было: создана '{dst.table}' по структуре "
+                    f"источника ({len(dst.columns)} колонок)",
+                    level="warning",
+                    phase="schema",
+                )
+                ctx.flush_details()
+            elif dst.would_create:
+                ctx.detail(
+                    level="info",
+                    row_key=None,
+                    action="would_create_table",
+                    message=(
+                        f"Пробный прогон: таблицы приемника '{dst.table}' нет - "
+                        f"она будет создана ({len(dst.columns)} колонок)"
+                    ),
+                )
+                ctx.log(
+                    f"Пробный прогон: таблицы приемника '{dst.table}' нет - "
+                    f"она будет создана ({len(dst.columns)} колонок)",
+                    level="warning",
+                    phase="schema",
+                )
+                ctx.flush_details()
             ctx.log(
                 f"Источник: {src.connection_name}.{src.table} ({src.kind});"
                 f" приемник: {dst.connection_name}.{dst.table} ({dst.kind})",
@@ -1458,6 +1631,8 @@ def run_sync(
             "batch_size": int(task.options.get("batch_size", DEFAULT_BATCH_SIZE)),
             "added_columns": added_columns,
             "would_add_columns": would_add_columns,
+            "created_table": dst.table if created_table else None,
+            "would_create_table": bool(dst.would_create),
             "total_rows": ctx.total_rows,
             "duration_ms": duration_ms,
             **stats.as_dict(),
@@ -1699,7 +1874,15 @@ def compare_sync_task(
         src = _resolve_endpoint(
             task.source, src_adapter, src_stored.kind, src_stored.name, src_stored.read_only
         )
-        dst = _resolve_endpoint(
-            task.target, dst_adapter, dst_stored.kind, dst_stored.name, dst_stored.read_only
+        # Сравнение структур никогда не создает таблицу: при включенной опции
+        # сравнение идет с предложенными колонками и пометкой would_create
+        dst, _ = _resolve_target_endpoint(
+            task,
+            src,
+            dst_adapter,
+            dst_stored.kind,
+            dst_stored.name,
+            dst_stored.read_only,
+            dry_run=True,
         )
         return compare_endpoint_structures(task, src, dst)

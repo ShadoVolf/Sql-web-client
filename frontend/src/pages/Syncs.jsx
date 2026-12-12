@@ -89,6 +89,10 @@ const EMPTY_WIZARD = {
   modColumn: '',
   // Остановка при ошибке (Этап 12): первая ошибка строки прерывает прогон
   stopOnError: false,
+  // Этап 24: создавать отсутствующие таблицы приемника по структуре источника
+  createTargetTable: false,
+  // Этап 24: имя новой таблицы приемника в одиночном режиме (пусто - как у источника)
+  newTargetName: '',
   scheduleType: 'none',
   onceValue: '',
   cronValue: '0 3 * * *',
@@ -303,7 +307,19 @@ function SourcePicker({
 }
 
 // Шаг мастера: выбор подключения, базы и таблицы (источник или приемник).
-function EndpointPicker({ label, value, onChange, connections, tree, treeLoading, treeError, onConnectionChange }) {
+// allowCreate (Этап 24): приемнику разрешено оставить таблицу пустой -
+// «-- создать новую таблицу --» (будет создана по структуре источника).
+function EndpointPicker({
+  label,
+  value,
+  onChange,
+  connections,
+  tree,
+  treeLoading,
+  treeError,
+  onConnectionChange,
+  allowCreate = false,
+}) {
   const databases = tree.databases || [];
   const selectedDb = databases.find((db) => db.database === value.database);
   const tables = selectedDb ? selectedDb.tables : [];
@@ -362,7 +378,9 @@ function EndpointPicker({ label, value, onChange, connections, tree, treeLoading
               value={value.table}
               onChange={(e) => onChange({ ...value, table: e.target.value })}
             >
-              <option value="">-- выберите таблицу --</option>
+              <option value="">
+                {allowCreate ? '-- создать новую таблицу --' : '-- выберите таблицу --'}
+              </option>
               {tables.map((table) => (
                 <option key={valueOf(table)} value={valueOf(table)}>
                   {valueOf(table)}
@@ -429,6 +447,16 @@ function CompareReport({ report }) {
           </ul>
         </div>
       )}
+      {report.target && report.target.would_create && (
+        <div className="alert alert-info py-2 mb-0 small">
+          Таблицы «{report.target.table}» еще нет в приемнике - она будет создана при
+          синхронизации по структуре источника
+          {Array.isArray(report.target.columns) && report.target.columns.length
+            ? ` (${report.target.columns.length} колонок)`
+            : ''}
+          .
+        </div>
+      )}
       {missingInSource.length > 0 && (
         <div className="small text-muted">
           Колонки приемника вне карты ({missingInSource.length}):{' '}
@@ -460,6 +488,26 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
   const multi = sourceTables.length > 1;
   // Единственная таблица источника (обычный режим мастера).
   const singleTable = sourceTables.length === 1 ? sourceTables[0] : '';
+
+  // Этап 24: создание отсутствующей таблицы приемника. В одиночном режиме
+  // признак - выбрана опция «создать новую таблицу» (table === ''); в
+  // мультирежиме - общий флажок createTargetTable для строк без совпадения.
+  const createTarget = multi ? Boolean(form.createTargetTable) : !form.target.table;
+
+  // Итоговое имя таблицы приемника в одиночном режиме: выбранная таблица,
+  // ручное имя новой таблицы или имя таблицы источника (как fallback).
+  function effectiveTargetTable() {
+    if (form.target.table) return form.target.table;
+    return form.newTargetName.trim() || plainTableName(singleTable || '');
+  }
+
+  // Таблица приемника для таблицы источника в мультирежиме: ручной выбор,
+  // автовыбор или (при включенном создании) имя таблицы источника.
+  function dstFor(src) {
+    const resolved = resolvedTarget(src);
+    if (resolved) return resolved;
+    return form.createTargetTable ? plainTableName(src) : '';
+  }
 
   const patch = (changes) => setForm((prev) => ({ ...prev, ...changes }));
   const patchEndpoint = (side, changes) =>
@@ -568,7 +616,7 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
     const target = {
       connection_id: Number(form.target.connectionId),
       database: form.target.database || null,
-      table: form.target.table,
+      table: effectiveTargetTable(),
     };
     setComparing(true);
     compareStructures({
@@ -578,6 +626,7 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
       key_columns: form.keyColumns,
       column_map: form.autoMap ? {} : form.columnMap,
       auto_add_columns: form.autoAddColumns,
+      create_target_table: createTarget,
     })
       .then((data) => {
         if (!cancelled) {
@@ -612,15 +661,23 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
     if (current === 1) {
       if (!form.target.connectionId) return 'Выберите подключение приемника';
       if (multi) {
-        const mapped = sourceTables.filter((src) => resolvedTarget(src));
+        const mapped = sourceTables.filter((src) => dstFor(src));
         if (mapped.length === 0) {
-          return 'Ни у одной выбранной таблицы нет совпадения в приемнике: выберите таблицы приемника вручную';
+          return (
+            'Ни у одной выбранной таблицы нет совпадения в приемнике: выберите ' +
+            'таблицы приемника вручную, включите создание отсутствующих таблиц ' +
+            'или уберите лишние таблицы источника'
+          );
         }
       } else {
-        if (!form.target.table) return 'Выберите таблицу приемника';
+        // Пустая таблица приемника допустима: будет создана по структуре
+        // источника (Этап 24); имя берем из поля «новая таблица» или источника
+        if (!form.target.table && !effectiveTargetTable()) {
+          return 'Выберите таблицу приемника или имя новой таблицы';
+        }
         if (
           form.source.connectionId === form.target.connectionId &&
-          singleTable === form.target.table &&
+          singleTable === effectiveTargetTable() &&
           form.source.database === form.target.database
         ) {
           return 'Источник и приемник совпадают';
@@ -713,14 +770,17 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
       change_detection: form.changeDetection,
       mod_column: form.changeDetection === 'mod_column' ? form.modColumn.trim() : null,
       stop_on_error: Boolean(form.stopOnError),
+      // Этап 24: создавать отсутствующую таблицу приемника
+      create_target_table: createTarget,
     };
     try {
       if (multi) {
         // Пакетное создание: для каждой выбранной таблицы - отдельная задача.
+        // Пустой приемник при включенном создании означает «как у источника».
         const pairs = sourceTables
           .map((src) => ({
             src,
-            dst: resolvedTarget(src),
+            dst: dstFor(src),
           }))
           .filter(({ dst }) => Boolean(dst))
           .map(({ src, dst }) => ({
@@ -791,7 +851,9 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
         target: {
           connection_id: Number(form.target.connectionId),
           database: form.target.database || null,
-          table: form.target.table,
+          // Пустая таблица приемника превращается в имя новой таблицы
+          // (из поля или от источника) - Этап 24
+          table: effectiveTargetTable(),
         },
         mode: form.mode,
         key_columns: form.keyColumns,
@@ -915,10 +977,33 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
                   tree={dstTree}
                   treeLoading={treeLoading}
                   treeError={treeError}
+                  allowCreate
                 />
+                {!form.target.table && (
+                  <div className="row g-2">
+                    <div className="col-md-7">
+                      <label className="form-label small mb-0">Имя новой таблицы</label>
+                      <input
+                        type="text"
+                        className="form-control form-control-sm"
+                        value={form.newTargetName}
+                        onChange={(e) => patch({ newTargetName: e.target.value })}
+                        placeholder={
+                          'пусто - как у источника: ' + (plainTableName(singleTable) || 'имя таблицы')
+                        }
+                      />
+                      <div className="form-text">
+                        Таблицы с таким именем нет в приемнике - она будет создана при
+                        первом прогоне по структуре источника (колонки, типы и первичный
+                        ключ переносятся автоматически).
+                      </div>
+                    </div>
+                  </div>
+                )}
                 <div className="form-text">
                   Если в приемнике есть база и таблица с теми же именами, что и у источника,
-                  они подставляются автоматически.
+                  они подставляются автоматически. Таблицы нет - оставьте
+                  «создать новую таблицу», и она появится при синхронизации.
                 </div>
               </>
             )}
@@ -969,7 +1054,24 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
                     <div className="form-text">
                       Таблицы приемника подставляются автоматически по совпадению имени
                       (без учета регистра). При необходимости выберите другую таблицу —
-                      строки без таблицы приемника в пакет не попадут.
+                      строки «-- пропустить --» в пакет не попадут.
+                    </div>
+                    <div className="form-check">
+                      <input
+                        className="form-check-input"
+                        type="checkbox"
+                        id="sync-create-target-table"
+                        checked={Boolean(form.createTargetTable)}
+                        onChange={(e) => patch({ createTargetTable: e.target.checked })}
+                      />
+                      <label className="form-check-label small" htmlFor="sync-create-target-table">
+                        Создавать отсутствующие таблицы приемника (по структуре источника)
+                      </label>
+                      <div className="form-text">
+                        Таблицы без совпадения будут созданы в приемнике при первом
+                        прогоне: колонки, типы и первичный ключ переносятся автоматически
+                        (Этап 24).
+                      </div>
                     </div>
                     <div className="table-responsive" style={{ maxHeight: 300 }}>
                       <table className="table table-sm align-middle mb-0">
@@ -983,6 +1085,7 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
                         <tbody>
                           {sourceTables.map((src) => {
                             const resolved = resolvedTarget(src);
+                            const willCreate = !resolved && form.createTargetTable;
                             const manual = Object.prototype.hasOwnProperty.call(
                               form.overrides,
                               src
@@ -1000,7 +1103,11 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
                                       })
                                     }
                                   >
-                                    <option value="">-- пропустить --</option>
+                                    <option value="">
+                                      {form.createTargetTable
+                                        ? '-- создать как в источнике --'
+                                        : '-- пропустить --'}
+                                    </option>
                                     {((dstDatabaseNode && dstDatabaseNode.tables) || []).map(
                                       (table) => (
                                         <option
@@ -1017,7 +1124,9 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
                                   </select>
                                 </td>
                                 <td>
-                                  {!resolved ? (
+                                  {willCreate ? (
+                                    <span className="badge text-bg-info">будет создана</span>
+                                  ) : !resolved ? (
                                     <span className="badge text-bg-warning">нет совпадения</span>
                                   ) : manual ? (
                                     <span className="badge text-bg-secondary">вручную</span>
@@ -1577,6 +1686,9 @@ function wizardFromTask(task) {
     changeDetection: (task.options && task.options.change_detection) || 'checksum',
     modColumn: (task.options && task.options.mod_column) || '',
     stopOnError: Boolean(task.options && task.options.stop_on_error),
+    // Этап 24: создание отсутствующей таблицы приемника
+    createTargetTable: Boolean(task.options && task.options.create_target_table),
+    newTargetName: '',
     scheduleType: 'none',
     onceValue: '',
     cronValue: '0 3 * * *',

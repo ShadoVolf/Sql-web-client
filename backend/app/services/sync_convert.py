@@ -331,3 +331,46 @@ def map_type_for_create(src_column: ColumnInfo, dst_kind: str) -> str:
         "mssql": "NVARCHAR(MAX)",
         "db2": "CLOB",
     }.get(dst_kind, "TEXT")
+
+
+# Форматы, не поддерживающие CREATE TABLE: структурная синхронизация и
+# создание отсутствующих таблиц приемника для них невозможны (P6.15, Этап 24)
+NO_DDL_KINDS: frozenset[str] = frozenset({"dbf"})
+
+
+def build_create_table_sql(
+    kind: str,
+    qualified: str,
+    columns: list[ColumnInfo],
+    primary_key: list[str],
+) -> str:
+    """CREATE TABLE приемника по метаданным источника (P6.15, Этап 24).
+
+    Типы колонок отображаются через map_type_for_create, первичный ключ
+    переносится табличным ограничением PRIMARY KEY. Живет в sync_convert, а не
+    в sync_database/sync_engine, чтобы и движок синхронизации (создание
+    отсутствующей таблицы приемника, Этап 24), и синхронизация баз целиком
+    (P6.15), и межбазовая синхронизация (cross_sync) пользовались одной
+    реализацией без циклических импортов.
+    """
+    from app.core.errors import AppError
+    from app.services.sql_dialect import quote_ident
+
+    if kind in NO_DDL_KINDS:
+        raise AppError(
+            code="sync_structure_unsupported",
+            message=f"Формат {kind} не поддерживает создание таблиц: "
+            "структурная синхронизация невозможна",
+            http_status=400,
+        )
+    pk_folds = {name.casefold() for name in primary_key}
+    lines: list[str] = []
+    for column in columns:
+        ddl_type = map_type_for_create(column, kind)
+        forced_not_null = column.name.casefold() in pk_folds or not column.nullable
+        null_sql = "NOT NULL" if forced_not_null else "NULL"
+        lines.append(f"    {quote_ident(kind, column.name)} {ddl_type} {null_sql}")
+    if primary_key:
+        pk_sql = ", ".join(quote_ident(kind, name) for name in primary_key)
+        lines.append(f"    PRIMARY KEY ({pk_sql})")
+    return f"CREATE TABLE {qualified} (\n" + ",\n".join(lines) + "\n)"

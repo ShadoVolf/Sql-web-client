@@ -42,6 +42,13 @@ class SyncTaskOptions(BaseModel):
         default=False,
         description="Остановить прогон на первой ошибке строки (Этап 12)",
     )
+    create_target_table: bool = Field(
+        default=False,
+        description=(
+            "Создать таблицу приемника по структуре источника, если ее нет "
+            "(Этап 24): пустое имя таблицы приемника означает «как у источника»"
+        ),
+    )
 
     @model_validator(mode="after")
     def _check_mod_column(self) -> SyncTaskOptions:
@@ -216,6 +223,10 @@ class SyncCompareRequest(BaseModel):
     key_columns: list[str] = Field(default_factory=list, max_length=20)
     column_map: dict[str, str] = Field(default_factory=dict)
     auto_add_columns: bool = True
+    create_target_table: bool = Field(
+        default=False,
+        description="Таблицы приемника нет: она будет создана при синхронизации",
+    )
 
 
 class SyncBatchEndpoint(BaseModel):

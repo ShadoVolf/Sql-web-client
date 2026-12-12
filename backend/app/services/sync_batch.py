@@ -103,8 +103,14 @@ def _plan_pair(
     src_adapter: Any,
     dst_adapter: Any,
     mode: str,
+    create_target_table: bool = False,
 ) -> _PairPlan:
-    """Разбирает одну пару: источник, приемник (в том числе автовыбор), режим."""
+    """Разбирает одну пару: источник, приемник (в том числе автовыбор), режим.
+
+    Этап 24: при create_target_table=True отсутствующая таблица приемника не
+    ошибка - задача создается с именем таблицы источника, а сама таблица
+    будет создана движком при первом прогоне.
+    """
     source = {
         "connection_id": int(pair.source.connection_id),
         "database": pair.source.database or None,
@@ -130,26 +136,80 @@ def _plan_pair(
 
     # Приемник: явная таблица или автовыбор по совпадению имени базы и таблицы
     auto_matched = False
+    create_note = "таблица приемника не существует - будет создана при первом прогоне"
     if target["table"] is None:
         if target["database"] is None:
             target["database"] = match_target_database(dst_adapter, source["database"])
         found = match_target_table(dst_adapter, target["database"], canonical)
         if found is None:
-            raise AppError(
-                code="sync_target_not_matched",
-                message=(
-                    f"Для таблицы '{canonical}' в приемнике не найдена таблица с тем же "
-                    "именем: укажите таблицу приемника вручную"
-                ),
-                http_status=400,
+            if not create_target_table:
+                raise AppError(
+                    code="sync_target_not_matched",
+                    message=(
+                        f"Для таблицы '{canonical}' в приемнике не найдена таблица с тем же "
+                        "именем: укажите таблицу приемника вручную или включите создание "
+                        "отсутствующих таблиц"
+                    ),
+                    http_status=400,
+                )
+            # Этап 24: таблицы приемника нет - задача создается с именем
+            # источника, таблица появится при первом прогоне
+            target["table"] = canonical
+            notes = [create_note]
+            resolved_mode, key_columns, note, blocked = resolve_sync_mode(
+                mode, primary_key, keys_in_target=True
+            )
+            if note:
+                notes.append(note)
+            return _PairPlan(
+                source=source,
+                target=target,
+                auto_matched=auto_matched,
+                mode=resolved_mode,
+                key_columns=key_columns,
+                notes=notes,
             )
         target["table"] = found
         auto_matched = True
 
-    target_canonical, _ = resolve_table(dst_adapter, target["table"], target["database"])
+    try:
+        target_canonical, _ = resolve_table(dst_adapter, target["table"], target["database"])
+        target_columns = dst_adapter.list_columns(target_canonical, database=target["database"])
+    except AppError as exc:
+        if exc.code != "table_not_found" or not create_target_table:
+            raise
+        # Этап 24: явно указанной таблицы приемника нет - создадим при прогоне
+        resolved_mode, key_columns, note, blocked = resolve_sync_mode(
+            mode, primary_key, keys_in_target=True
+        )
+        notes = [create_note]
+        if note:
+            notes.append(note)
+        return _PairPlan(
+            source=source,
+            target=target,
+            auto_matched=auto_matched,
+            mode=resolved_mode,
+            key_columns=key_columns,
+            notes=notes,
+        )
     target["table"] = target_canonical
-    target_columns = dst_adapter.list_columns(target_canonical, database=target["database"])
     if not target_columns:
+        if create_target_table:
+            resolved_mode, key_columns, note, blocked = resolve_sync_mode(
+                mode, primary_key, keys_in_target=True
+            )
+            notes = [create_note]
+            if note:
+                notes.append(note)
+            return _PairPlan(
+                source=source,
+                target=target,
+                auto_matched=auto_matched,
+                mode=resolved_mode,
+                key_columns=key_columns,
+                notes=notes,
+            )
         raise AppError(
             code="table_not_found",
             message=f"Таблица приемника '{target_canonical}' не содержит колонок",
@@ -238,7 +298,13 @@ def create_sync_tasks_batch(
                 pool_manager.checkout(dst_id, dst_config) as dst_adapter,
             ):
                 plans.append(
-                    _plan_pair(pair, src_adapter=src_adapter, dst_adapter=dst_adapter, mode=mode)
+                    _plan_pair(
+                        pair,
+                        src_adapter=src_adapter,
+                        dst_adapter=dst_adapter,
+                        mode=mode,
+                        create_target_table=bool(payload.options.create_target_table),
+                    )
                 )
         except AppError as exc:
             skipped.append({"table": pair.source.table, "reason": exc.message})

@@ -23,12 +23,16 @@ from time import monotonic
 from typing import Any
 
 from app.core.errors import AppError
-from app.db.adapters.base import ColumnInfo, ReadOnlyViolationError
+from app.db.adapters.base import ReadOnlyViolationError
 from app.services.audit import log_error, log_operation
 from app.services.connections import get_connection, get_connection_config
 from app.services.events import publish_event
-from app.services.sql_dialect import qualify_table, quote_ident
-from app.services.sync_convert import map_type_for_create
+from app.services.sql_dialect import qualify_table
+from app.services.sync_convert import (
+    NO_DDL_KINDS,
+    build_create_table_sql,
+    map_type_for_create,
+)
 from app.services.sync_engine import run_sync
 from app.services.sync_tasks import (
     KEYED_SYNC_MODES,
@@ -40,44 +44,19 @@ from app.services.sync_tasks import (
 
 logger = logging.getLogger(__name__)
 
-# Форматы, не поддерживающие CREATE TABLE: структурная синхронизация невозможна
-NO_DDL_KINDS: frozenset[str] = frozenset({"dbf"})
-
 # Префикс имен автосоздаваемых задач синхронизации
 TASK_NAME_PREFIX = "БД"
 
 MAX_TASK_NAME_LENGTH = 200
 
-
-def build_create_table_sql(
-    kind: str,
-    qualified: str,
-    columns: list[ColumnInfo],
-    primary_key: list[str],
-) -> str:
-    """CREATE TABLE приемника по метаданным источника (P6.15).
-
-    Типы колонок отображаются через map_type_for_create, первичный ключ
-    переносится табличным ограничением PRIMARY KEY.
-    """
-    if kind in NO_DDL_KINDS:
-        raise AppError(
-            code="sync_structure_unsupported",
-            message=f"Формат {kind} не поддерживает создание таблиц: "
-            "структурная синхронизация невозможна",
-            http_status=400,
-        )
-    pk_folds = {name.casefold() for name in primary_key}
-    lines: list[str] = []
-    for column in columns:
-        ddl_type = map_type_for_create(column, kind)
-        forced_not_null = column.name.casefold() in pk_folds or not column.nullable
-        null_sql = "NOT NULL" if forced_not_null else "NULL"
-        lines.append(f"    {quote_ident(kind, column.name)} {ddl_type} {null_sql}")
-    if primary_key:
-        pk_sql = ", ".join(quote_ident(kind, name) for name in primary_key)
-        lines.append(f"    PRIMARY KEY ({pk_sql})")
-    return f"CREATE TABLE {qualified} (\n" + ",\n".join(lines) + "\n)"
+# build_create_table_sql и NO_DDL_KINDS переехали в sync_convert (Этап 24):
+# теперь тем же DDL-генератором пользуется и движок синхронизации при
+# создании отсутствующей таблицы приемника.
+__all__ = [
+    "build_create_table_sql",
+    "plan_database_sync",
+    "apply_database_sync",
+]
 
 
 def _resolve_sync_mode(

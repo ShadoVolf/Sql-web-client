@@ -447,6 +447,97 @@ def test_dry_run_reports_would_add_columns(env: dict) -> None:
     assert "created_at" not in [row[0] for row in cols]
 
 
+# ---------- Этап 24: создание отсутствующей таблицы приемника ----------
+
+
+def _make_create_task(env: dict, **overrides) -> object:
+    """Задача с таблицей приемника, которой нет в базе (users)."""
+    params = {
+        "name": "sync-create-target",
+        "source": {"connection_id": env["src"].id, "database": None, "table": "users"},
+        "target": {"connection_id": env["dst"].id, "database": None, "table": "users"},
+        "mode": "upsert",
+        "key_columns": ["id"],
+        "column_map": {},
+        "options": {"create_target_table": True},
+        "db_path": env["db"],
+    }
+    params.update(overrides)
+    return create_sync_task(**params)
+
+
+def test_create_target_table_creates_missing_table(env: dict) -> None:
+    task = _make_create_task(env)
+    stats = _run(env, task)
+    assert stats["status"] == "ok"
+    assert stats["created_table"] == "users"
+    assert stats["inserted"] == 3
+    assert stats["updated"] == 0
+
+    # таблица создана по структуре источника: те же колонки и первичный ключ
+    rows = _dst_rows(env, "SELECT name, pk FROM pragma_table_info('users')")
+    columns = {name: bool(pk) for name, pk in rows}
+    assert columns["id"] is True
+    assert set(columns) == {"id", "name", "active", "score", "created_at"}
+
+    # данные перенесены
+    names = [row[0] for row in _dst_rows(env, "SELECT name FROM users ORDER BY id")]
+    assert names == ["Анна", "Борис", "Вера"]
+
+    # повторный прогон - уже обычный upsert по созданной таблице
+    rerun = _run(env, task)
+    assert rerun["created_table"] is None
+    assert rerun["inserted"] == 0 and rerun["updated"] == 3
+
+
+def test_create_target_table_dry_run_does_not_create(env: dict) -> None:
+    task = _make_create_task(env)
+    stats = _run(env, task, dry_run=True)
+    assert stats["dry_run"] is True
+    assert stats["would_create_table"] is True
+    assert stats["created_table"] is None
+    assert stats["to_insert"] == 3
+    assert stats["to_delete"] == 0
+    # таблица реально не создана
+    tables = _dst_rows(env, "SELECT name FROM sqlite_master WHERE type = 'table'")
+    assert "users" not in [row[0] for row in tables]
+
+
+def test_missing_target_table_without_option_is_404(env: dict) -> None:
+    task = _make_create_task(env, options={})
+    with pytest.raises(AppError) as err:
+        _run(env, task)
+    assert err.value.code == "table_not_found"
+    # подсказка про опцию создания таблицы
+    assert "Создавать таблицу приемника" in err.value.message
+
+
+def test_compare_with_create_target_table(env: dict) -> None:
+    task = _make_create_task(env)
+    report = compare_sync_task(
+        get_sync_task(task.id, db_path=env["db"]), env["pool"], db_path=env["db"]
+    )
+    assert report["can_sync"] is True
+    assert report["target"]["would_create"] is True
+    assert report["create_target_table"] is True
+    assert report["key_issues"] == []
+    # предложенные колонки - по числу колонок источника
+    assert len(report["target"]["columns"]) == 5
+    # без опции сравнение падает понятной ошибкой
+    off = _make_create_task(env, name="compare-off", options={})
+    with pytest.raises(AppError) as err:
+        compare_sync_task(
+            get_sync_task(off.id, db_path=env["db"]), env["pool"], db_path=env["db"]
+        )
+    assert err.value.code == "table_not_found"
+
+
+def test_create_target_table_option_validation(env: dict) -> None:
+    with pytest.raises(AppError) as err:
+        _make_create_task(env, name="bad-option", options={"create_target_table": "yes"})
+    assert err.value.code == "invalid_sync_options"
+
+
 # ---------- P6.9 пакеты и изоляция сбоев ----------
 
 

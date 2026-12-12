@@ -16,6 +16,8 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "batch_size": 500,
     "change_detection": "checksum",
     "mod_column": None,
+    # Создавать отсутствующую таблицу приемника по структуре источника (Этап 24)
+    "create_target_table": False,
 }
 
 
@@ -137,6 +139,13 @@ def _clean_options(raw: Any) -> dict[str, Any]:
             "invalid_sync_options",
             "options.mod_column: колонка модификации обязательна для change_detection=mod_column",
         )
+    create_target_table = options.get("create_target_table", False)
+    if not isinstance(create_target_table, bool):
+        raise _task_error(
+            "invalid_sync_options",
+            "options.create_target_table: ожидается логическое значение (true/false)",
+        )
+    options["create_target_table"] = create_target_table
     return options
 
 
