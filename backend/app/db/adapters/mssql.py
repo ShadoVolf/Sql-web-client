@@ -91,6 +91,104 @@ def _split_schema_table(table: str) -> tuple[str | None, str]:
     return None, table.strip("[] ")
 
 
+# ------------------------- Диагностика ошибок подключения -------------------------
+
+_HINT_LOGIN_WITH_DB = (
+    "Проверьте, что у логина есть доступ к этой базе (например, членство в "
+    "db_datareader), или оставьте поле «База данных» пустым и выберите "
+    "доступную базу в дереве подключений."
+)
+_HINT_LOGIN_NO_DB = (
+    "Проверьте имя пользователя и пароль; убедитесь, что логин не отключен "
+    "(ALTER LOGIN ... ENABLE) и его база данных по умолчанию доступна."
+)
+_HINT_TDS_UNREACHABLE = (
+    "Проверьте хост и порт (по умолчанию 1433; для именованного экземпляра "
+    "укажите его статический порт) и доступность сервера сетью; для старых "
+    "серверов без TLS задайте params.encryption=off и params.tds_version "
+    "(например, 7.0)."
+)
+_HINT_TDS_HANDSHAKE = (
+    "Часто это несовместимость шифрования или версии TDS: попробуйте "
+    "params.encryption=request/off и params.tds_version для старых серверов."
+)
+
+
+def _explain_mssql_connect_error(
+    exc: Exception,
+    *,
+    server: str,
+    database: str,
+) -> str:
+    """Расшифровывает ошибку подключения pymssql/FreeTDS в понятное сообщение.
+
+    pymssql не показывает текст ошибки сервера: при неудачном логине клиент
+    получает 20018 (severity 11 + 14 - пара SQL 4060 «cannot open database»
+    и 18456 «login failed») и следом 20002 «TDS server connection failed».
+    Из такого технического текста не видно, что именно отклонено - пароль,
+    база или сам сервер. Здесь по номеру ошибки (``args[0]``) и тексту DB-Lib
+    выбирается причина и подсказка; исходный текст сохраняется в конце.
+    """
+    raw_args = getattr(exc, "args", None)
+    msg_no = (
+        raw_args[0]
+        if isinstance(raw_args, tuple) and raw_args and isinstance(raw_args[0], int)
+        else None
+    )
+    if isinstance(raw_args, tuple):
+        detail = " ".join(
+            part.decode("utf-8", "replace") if isinstance(part, bytes) else str(part)
+            for part in raw_args[1:]
+        ).strip()
+    else:
+        detail = ""
+    if not detail:
+        detail = str(exc)
+    lowered = detail.lower()
+    target = f"сервер {server}" + (f", база данных «{database}»" if database else "")
+
+    if msg_no == 18456 or "login failed" in lowered:
+        if database:
+            reason = (
+                "вход отклонен сервером (ошибка 18456; вместе с severity 11 это, "
+                "как правило, SQL 4060 - логин не может открыть указанную базу)"
+            )
+            hint = _HINT_LOGIN_WITH_DB
+        else:
+            reason = (
+                "вход отклонен сервером (ошибка 18456: неверное имя пользователя "
+                "или пароль, логин отключен либо недоступна его база по умолчанию)"
+            )
+            hint = _HINT_LOGIN_NO_DB
+    elif msg_no == 4060 or "cannot open database" in lowered:
+        reason = "логин не может открыть указанную базу данных (SQL 4060)"
+        hint = _HINT_LOGIN_WITH_DB
+    elif (
+        msg_no == 20002
+        or "20002" in detail
+        or "tds server connection failed" in lowered
+        or "adaptive server connection failed" in lowered
+    ):
+        reason = "сервер не отвечает по протоколу TDS (ошибка 20002)"
+        hint = _HINT_TDS_UNREACHABLE
+    elif msg_no == 20017 or "20017" in detail or "unexpected eof" in lowered:
+        reason = "соединение оборвано при согласовании TDS (ошибка 20017)"
+        hint = _HINT_TDS_HANDSHAKE
+    elif msg_no == 20009 or "20009" in detail:
+        reason = "не удалось подключиться к серверу (ошибка 20009)"
+        hint = _HINT_TDS_UNREACHABLE
+    else:
+        reason = str(exc)
+        hint = ""
+
+    message = f"Ошибка подключения к MSSQL ({target}): {reason}"
+    if hint:
+        message += " " + hint
+    if detail and detail != str(exc):
+        message += f" Подробности: {detail}"
+    return message
+
+
 def _split_mssql_batches(script: str) -> list[str]:
     """Разбивает T-SQL сценарий по разделителю пакетов GO и точкам с запятой."""
     batches = re.split(r"^\s*GO\s*$", script, flags=re.IGNORECASE | re.MULTILINE)
@@ -292,7 +390,13 @@ class MSSQLAdapter(ConnectionAdapter):
             conn = pymssql.connect(**self._pymssql_connect_args())
             self._conn = conn
         except Exception as exc:
-            raise ConnectionFailedError(f"Ошибка подключения к MSSQL: {exc}") from exc
+            raise ConnectionFailedError(
+                _explain_mssql_connect_error(
+                    exc,
+                    server=self.config.host or "127.0.0.1",
+                    database=self.config.database,
+                )
+            ) from exc
 
     def _connect_pyodbc(self) -> None:
         pyodbc = _import_pyodbc()
@@ -305,7 +409,13 @@ class MSSQLAdapter(ConnectionAdapter):
             conn.timeout = int(max(0, self.config.query_timeout))
             self._conn = conn
         except Exception as exc:
-            raise ConnectionFailedError(f"Ошибка подключения к MSSQL: {exc}") from exc
+            raise ConnectionFailedError(
+                _explain_mssql_connect_error(
+                    exc,
+                    server=self.config.host or "127.0.0.1",
+                    database=self.config.database,
+                )
+            ) from exc
 
     def close(self) -> None:
         if self._conn is not None:
@@ -358,11 +468,26 @@ class MSSQLAdapter(ConnectionAdapter):
     # --------------------------- Метаданные таблиц ---------------------------
 
     def list_databases(self) -> list[str]:
+        """Список баз, доступных текущему логину (не все базы сервера).
+
+        Раньше запрос возвращал все строки sys.databases: системные (master,
+        model, msdb, tempdb), OFFLINE-базы и базы без доступа у логина. Дерево
+        метаданных автоматически выбирало первую из них для выполнения SQL
+        (эффект «тест проходит, а запросы падают с 18456»), и новое
+        соединение отклонялось ошибкой 4060/18456. Теперь возвращаются только
+        ONLINE-базы, к которым у логина есть доступ (HAS_DBACCESS <> 0); для
+        широких прав (sa) список совпадает с прежним без системных.
+        """
         conn = self._require_conn()
+        sql = (
+            "SELECT d.name FROM sys.databases AS d "
+            "WHERE d.state = 0 AND HAS_DBACCESS(d.name) = 1 "
+            "ORDER BY d.name"
+        )
         try:
             cur = conn.cursor()
             try:
-                cur.execute("SELECT name FROM sys.databases ORDER BY name")
+                cur.execute(sql)
                 return [row[0] for row in cur.fetchall()]
             finally:
                 cur.close()

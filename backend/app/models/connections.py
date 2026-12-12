@@ -112,6 +112,8 @@ class TableTreeNode(BaseModel):
 class DatabaseTreeNode(BaseModel):
     database: str
     tables: list[TableTreeNode] = Field(default_factory=list)
+    # текст ошибки, если база недоступна логину (дерево строится по остальным)
+    error: str | None = None
 
 
 class ConnectionTreeResponse(BaseModel):

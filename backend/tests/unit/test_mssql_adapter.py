@@ -22,6 +22,7 @@ from app.db.adapters import (
 )
 from app.db.adapters.mssql import (
     MSSQLAdapter,
+    _explain_mssql_connect_error,
     _quote_mssql_value,
     _split_mssql_batches,
     _substitute_qmark_params,
@@ -209,7 +210,8 @@ def _fake_pymssql_conn() -> MagicMock:
     datasets: dict[str, Any] = {
         "SELECT @@VERSION": [("Microsoft SQL Server 2022",)],
         "SELECT 1": [(1,)],
-        "SELECT name FROM sys.databases ORDER BY name": [("master",), ("sqlweb_test",)],
+        # list_databases: только ONLINE-базы с HAS_DBACCESS = 1
+        "HAS_DBACCESS": [("sqlweb_test",)],
         "INFORMATION_SCHEMA.TABLES": [("orders", "dbo", "BASE TABLE")],
         "INFORMATION_SCHEMA.COLUMNS": [
             ("id", "int", "NO", 1, None, None),
@@ -277,7 +279,7 @@ def test_mssql_pymssql_metadata_queries_and_transactions(
 
     with adapter as db:
         assert db.ping() is True
-        assert db.list_databases() == ["master", "sqlweb_test"]
+        assert db.list_databases() == ["sqlweb_test"]
         assert db.list_tables()[0].name == "orders"
         cols = db.list_columns("dbo.orders")
         assert cols[0].name == "id"
@@ -336,9 +338,9 @@ def test_mssql_pyodbc_backend_still_works(monkeypatch: pytest.MonkeyPatch) -> No
         [
             ("Microsoft SQL Server 2022",),  # test_connection: SELECT @@VERSION
             ("Microsoft SQL Server 2022",),  # ping: SELECT 1
-            [("master",), ("sqlweb_test",)],  # list_databases
-            [("master",), ("sqlweb_test",)],  # select WHERE name = ?
-            ("master",),  # fetchmany после select
+            [("sqlweb_test",)],  # list_databases (ONLINE + HAS_DBACCESS)
+            [("sqlweb_test",)],  # select WHERE name = ?
+            ("sqlweb_test",),  # fetchmany после select
         ]
     )
 
@@ -372,7 +374,7 @@ def test_mssql_pyodbc_backend_still_works(monkeypatch: pytest.MonkeyPatch) -> No
     assert t_res.ok is True
     with adapter as db:
         assert db.ping() is True
-        assert db.list_databases() == ["master", "sqlweb_test"]
+        assert db.list_databases() == ["sqlweb_test"]
 
         # qmark-параметры передаются pyodbc как есть
         db.select("SELECT name FROM sys.databases WHERE name = ?", params=("master",))
@@ -388,3 +390,88 @@ def test_mssql_pyodbc_backend_still_works(monkeypatch: pytest.MonkeyPatch) -> No
     conn.autocommit = False
     conn.autocommit = True
     conn.commit.assert_called_once()
+
+
+# --------------------- Расшифровка ошибок подключения (Этап 22.1) ---------------------
+
+
+def test_explain_connect_error_18456_with_database() -> None:
+    # типичная ошибка из вопроса: пара 20018 (sev 11 + 14) + 20002; pymssql
+    # не показывает текст сервера, поэтому ориентируемся на номер 18456
+    exc = Exception(
+        18456,
+        b"DB-Lib error message 20018, severity 14:\nGeneral SQL Server error",
+    )
+    message = _explain_mssql_connect_error(exc, server="SQL4", database="alv_db")
+    assert "SQL4" in message
+    assert "alv_db" in message
+    assert "18456" in message
+    # подсказка: доступ к базе, а не неверный пароль
+    assert "db_datareader" in message
+    assert "Подробности" in message
+
+
+def test_explain_connect_error_18456_without_database() -> None:
+    # 18456 без указанной базы: неверный логин/пароль либо отключенный логин
+    exc = Exception(18456, b"Login failed for user 'sa'.")
+    message = _explain_mssql_connect_error(exc, server="SQL4", database="")
+    assert "18456" in message
+    assert "имя пользователя и пароль" in message
+    # подсказка про доступ к выбранной базе не показывается (база не задана)
+    assert "db_datareader" not in message
+    # зато упомянута база по умолчанию логина
+    assert "база данных по умолчанию" in message
+
+
+def test_explain_connect_error_4060_cannot_open_database() -> None:
+    exc = Exception(4060, b"Cannot open database \"alv_db\" requested by the login")
+    message = _explain_mssql_connect_error(exc, server="SQL4", database="alv_db")
+    assert "4060" in message
+    assert "не может открыть" in message
+    assert "db_datareader" in message
+
+
+def test_explain_connect_error_tds_unreachable() -> None:
+    # 20002: сервер не отвечает по TDS - сеть/порт/именованный экземпляр
+    exc = Exception(20002, b"DB-Lib error message 20002, severity 9:\nTDS server connection failed")
+    message = _explain_mssql_connect_error(exc, server="SQL4", database="")
+    assert "20002" in message
+    assert "1433" in message
+    assert "tds_version" in message
+
+
+def test_explain_connect_error_text_only_without_number() -> None:
+    # ошибка без номера: исходный текст сохраняется
+    exc = Exception("connection refused")
+    message = _explain_mssql_connect_error(exc, server="SQL4", database="alv_db")
+    assert "SQL4" in message
+    assert "alv_db" in message
+    assert "connection refused" in message
+
+
+def test_mssql_list_databases_filters_inaccessible(monkeypatch: pytest.MonkeyPatch) -> None:
+    """list_databases возвращает только ONLINE-базы с HAS_DBACCESS = 1.
+
+    Раньше список брался из sys.databases целиком: дерево автоматически
+    выбирало первую попавшуюся базу (например, недоступную логину), и запросы
+    падали с 18456 - тест проходит, а выполнение не работает.
+    """
+    executed: dict[str, Any] = {}
+
+    cur = MagicMock()
+    cur.description = [("name",)]
+    cur.execute.side_effect = lambda sql, params=None: executed.update(sql=sql) or None
+    cur.fetchall.side_effect = lambda: [("sqlweb_test",)]
+
+    conn = MagicMock()
+    conn.cursor.return_value = cur
+    fake_pymssql = SimpleNamespace(connect=MagicMock(return_value=conn))
+    monkeypatch.setattr("app.db.adapters.mssql._import_pymssql", lambda: fake_pymssql)
+
+    adapter = create_adapter(ConnectionConfig(kind="mssql", host="localhost"))
+    with adapter as db:
+        assert db.list_databases() == ["sqlweb_test"]
+        sql = executed["sql"]
+        assert "HAS_DBACCESS" in sql
+        assert "state = 0" in sql
+        assert "ORDER BY d.name" in sql

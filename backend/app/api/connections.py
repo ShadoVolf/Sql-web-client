@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, Query, Request, status
 from app.api.deps import current_role, require_admin
 from app.api.ws import ws_manager
 from app.db.adapters import create_adapter
+from app.db.adapters.base import AdapterError
 from app.models.connections import (
     ColumnItemResponse,
     ConnectionCreate,
@@ -442,7 +443,21 @@ async def api_connection_tree(
                 databases = db.list_databases()
                 db_nodes: list[DatabaseTreeNode] = []
                 for db_name in databases:
-                    tables = db.list_tables(database=db_name)
+                    try:
+                        tables = db.list_tables(database=db_name)
+                    except AdapterError as exc:
+                        # База может быть недоступна текущему логину (например,
+                        # HAS_DBACCESS = 0 либо OFFLINE): дерево показывает
+                        # остальные базы, а недоступную помечает как ошибку,
+                        # вместо падения всего дерева с HTTP 500.
+                        db_nodes.append(
+                            DatabaseTreeNode(
+                                database=db_name,
+                                tables=[],
+                                error=exc.message,
+                            )
+                        )
+                        continue
                     table_nodes: list[TableTreeNode] = []
                     for tbl in tables:
                         cols: list[ColumnItemResponse] = []
@@ -465,7 +480,10 @@ async def api_connection_tree(
                             )
                         )
                     db_nodes.append(DatabaseTreeNode(database=db_name, tables=table_nodes))
-                return ConnectionTreeResponse(connection_id=connection_id, databases=db_nodes)
+                return ConnectionTreeResponse(
+                    connection_id=connection_id,
+                    databases=db_nodes,
+                )
 
     return await asyncio.to_thread(_run)
 

@@ -96,13 +96,21 @@ export default function Queries() {
     fetchConnectionTree(connectionId)
       .then((data) => {
         setTree(data);
-        const firstDb = data.databases?.[0]?.database || '';
+        // Автовыбор: сначала БД, сохранённая в параметрах подключения,
+        // затем - первая доступная база дерева. Раньше всегда выбиралась
+        // первая база из списка сервера: для MSSQL это могла быть
+        // недоступная логину база, и выполнение запроса падало
+        // с «login failed» (18456).
+        const names = (data.databases || []).map((dbNode) => dbNode.database);
+        const savedDb =
+          selectedConn?.params?.database || selectedConn?.database || '';
+        const firstDb = savedDb && names.includes(savedDb) ? savedDb : names[0] || '';
         setDatabase(firstDb);
       })
       .catch(() => {
         setTree(null);
       });
-  }, [connectionId]);
+  }, [connectionId, selectedConn]);
 
   const { editorSchema, firstTableName } = useMemo(() => {
     const schemaMap = {};
@@ -292,8 +300,13 @@ export default function Queries() {
               aria-label="База данных"
             >
               {tree.databases.map((dbNode) => (
-                <option key={dbNode.database} value={dbNode.database}>
+                <option
+                  key={dbNode.database}
+                  value={dbNode.database}
+                  disabled={Boolean(dbNode.error)}
+                >
                   {dbNode.database}
+                  {dbNode.error ? ` — ${dbNode.error}` : ''}
                 </option>
               ))}
             </select>
