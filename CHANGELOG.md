@@ -6,6 +6,26 @@
 
 ### Добавлено
 
+- Вкладка «Файлы просмотр» (Этап 21): просмотр содержимого файлов,
+  подключенных как источники (kind=dbf/mdb), в удобном для оператора виде
+  по типу файла - MDB - файлы данных W2200 (Saunders), MDT - файлы данных
+  TTS100 (Transat), DBF - файлы данных KH7700. Основные параметры
+  выводятся таблицей по образцу рабочей обработки
+  DashBoard_New/Temperature_Measure (ветка Main_current_work): Позиции |
+  Temp | Freq (F) | R | Q | C0 | C1 | L | Rsp1 | Frsp1. KH7700: позиция
+  XTALROW, частота FS/FL (FL - в нагрузке), R RS, спуры DLD_RS1/DLD_FS1 -
+  ослабление нежелательных резонансов Rsp1 = -20·log10(R/SPUR_1), дБ
+  (Make_Measure.add_spur). TTS100: позиция RINGPOS, температура SETPOINT,
+  частота F0_MHZ/FL_MHZ, R R_OHMS, Q Q_K, C0 C0_PF, C1 C1_FF, L L1_MH
+  (Analyze_Data.get_file_inf_TTS100). W2200: позиции strCrystalID,
+  частота восстанавливается из fFrequencyPPM к опорной частоте
+  fReferenceFrequency (Post Process Data), R fRr, C0/C1/L - fC0/fC1/fL.
+  Saunders-пустые значения 1e+30 отбрасываются. Переключатель «Все
+  колонки файла» показывает исходные колонки таблицы; справочник таблиц
+  файла с количеством строк и выбором любой таблицы. REST:
+  GET /api/file-sources/{id}/tables, GET /api/file-sources/{id}/data.
+  Тесты: unit/test_file_sources.py (разбор параметров, спуры, ppm-частота,
+  DEF-значения, API, границы).
 - Вкладка «Файлы измерений» (Этап 20, 2026-12-12): просмотр файлов с
   установок по паттерну Temperature_Measure (DashBoard_New, ветка
   Main_current_work). Список установок (machines, Function=Measure),

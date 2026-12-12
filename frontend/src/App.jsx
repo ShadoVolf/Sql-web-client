@@ -5,6 +5,7 @@ import Dashboard from './pages/Dashboard.jsx';
 import DriverWrite from './pages/DriverWrite.jsx';
 import FileBridge from './pages/FileBridge.jsx';
 import Files from './pages/Files.jsx';
+import FileSourcesView from './pages/FileSourcesView.jsx';
 import Jobs from './pages/Jobs.jsx';
 import Login from './pages/Login.jsx';
 import Logs from './pages/Logs.jsx';
@@ -51,6 +52,7 @@ export default function App() {
             <Route path="/queries" element={<Queries />} />
             <Route path="/files" element={<Files />} />
             <Route path="/measure-files" element={<MeasurementFiles />} />
+            <Route path="/file-sources" element={<FileSourcesView />} />
             <Route path="/file-bridge" element={<FileBridge />} />
             <Route path="/driver-write" element={<DriverWrite />} />
             <Route path="/jobs" element={<Jobs />} />
