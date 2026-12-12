@@ -24,7 +24,7 @@ from app.db.adapters.base import (
     QueryExecutionError,
     ReadOnlyViolationError,
 )
-from app.services.sql_dialect import placeholder, qualify_table, quote_ident
+from app.services.sql_dialect import qualify_table, quote_ident
 from app.services.values import coerce_value, humanize_query_error
 
 # Типы, которые редактор предлагает в списке; отображение на диалект СУБД.
@@ -39,9 +39,30 @@ COMMON_TYPES: dict[str, dict[str, str]] = {
         "mdb": "BIT",
     },
     # целые
-    "int": {"sqlite": "INTEGER", "mysql": "INT", "mssql": "INT", "db2": "INTEGER", "dbf": "INTEGER", "mdb": "LONG"},
-    "bigint": {"sqlite": "INTEGER", "mysql": "BIGINT", "mssql": "BIGINT", "db2": "BIGINT", "dbf": "INTEGER", "mdb": "LONG"},
-    "smallint": {"sqlite": "INTEGER", "mysql": "SMALLINT", "mssql": "SMALLINT", "db2": "SMALLINT", "dbf": "INTEGER", "mdb": "INTEGER"},
+    "int": {
+        "sqlite": "INTEGER",
+        "mysql": "INT",
+        "mssql": "INT",
+        "db2": "INTEGER",
+        "dbf": "INTEGER",
+        "mdb": "LONG",
+    },
+    "bigint": {
+        "sqlite": "INTEGER",
+        "mysql": "BIGINT",
+        "mssql": "BIGINT",
+        "db2": "BIGINT",
+        "dbf": "INTEGER",
+        "mdb": "LONG",
+    },
+    "smallint": {
+        "sqlite": "INTEGER",
+        "mysql": "SMALLINT",
+        "mssql": "SMALLINT",
+        "db2": "SMALLINT",
+        "dbf": "INTEGER",
+        "mdb": "INTEGER",
+    },
     # точные числа
     "decimal": {
         "sqlite": "DECIMAL({p},{s})",
@@ -52,7 +73,14 @@ COMMON_TYPES: dict[str, dict[str, str]] = {
         "mdb": "DECIMAL({p},{s})",
     },
     # приближенные числа
-    "float": {"sqlite": "REAL", "mysql": "DOUBLE", "mssql": "FLOAT", "db2": "DOUBLE", "dbf": "FLOAT", "mdb": "DOUBLE"},
+    "float": {
+        "sqlite": "REAL",
+        "mysql": "DOUBLE",
+        "mssql": "FLOAT",
+        "db2": "DOUBLE",
+        "dbf": "FLOAT",
+        "mdb": "DOUBLE",
+    },
     # строки
     "varchar": {
         "sqlite": "TEXT",
@@ -62,10 +90,31 @@ COMMON_TYPES: dict[str, dict[str, str]] = {
         "dbf": "CHARACTER({p})",
         "mdb": "VARCHAR({p})",
     },
-    "text": {"sqlite": "TEXT", "mysql": "TEXT", "mssql": "NVARCHAR(MAX)", "db2": "CLOB", "dbf": "MEMO", "mdb": "LONGTEXT"},
+    "text": {
+        "sqlite": "TEXT",
+        "mysql": "TEXT",
+        "mssql": "NVARCHAR(MAX)",
+        "db2": "CLOB",
+        "dbf": "MEMO",
+        "mdb": "LONGTEXT",
+    },
     # дата и время
-    "date": {"sqlite": "TEXT", "mysql": "DATE", "mssql": "DATE", "db2": "DATE", "dbf": "DATE", "mdb": "DATE"},
-    "time": {"sqlite": "TEXT", "mysql": "TIME", "mssql": "TIME", "db2": "TIME", "dbf": "CHARACTER(8)", "mdb": "TEXT"},
+    "date": {
+        "sqlite": "TEXT",
+        "mysql": "DATE",
+        "mssql": "DATE",
+        "db2": "DATE",
+        "dbf": "DATE",
+        "mdb": "DATE",
+    },
+    "time": {
+        "sqlite": "TEXT",
+        "mysql": "TIME",
+        "mssql": "TIME",
+        "db2": "TIME",
+        "dbf": "CHARACTER(8)",
+        "mdb": "TEXT",
+    },
     "datetime": {
         "sqlite": "TEXT",
         "mysql": "DATETIME",
@@ -75,7 +124,14 @@ COMMON_TYPES: dict[str, dict[str, str]] = {
         "mdb": "DATETIME",
     },
     # двоичные данные
-    "blob": {"sqlite": "BLOB", "mysql": "BLOB", "mssql": "VARBINARY(MAX)", "db2": "BLOB", "dbf": "MEMO", "mdb": "LONGBINARY"},
+    "blob": {
+        "sqlite": "BLOB",
+        "mysql": "BLOB",
+        "mssql": "VARBINARY(MAX)",
+        "db2": "BLOB",
+        "dbf": "MEMO",
+        "mdb": "LONGBINARY",
+    },
 }
 
 # СУБД, где доступен автоинкремент, и его диалектная запись.
@@ -235,7 +291,9 @@ def _default_literal(kind: str, column: dict[str, Any]) -> str | None:
         return None
     semantic = ColumnInfo(
         name=column["name"],
-        data_type=column["sql_type_unmapped"] if "sql_type_unmapped" in column else _semantic_type(column),
+        data_type=(
+            column["sql_type_unmapped"] if "sql_type_unmapped" in column else _semantic_type(column)
+        ),
         nullable=True,
     )
     try:
@@ -245,7 +303,7 @@ def _default_literal(kind: str, column: dict[str, Any]) -> str | None:
             code="value_validation",
             message=f"DEFAULT колонки '{column['name']}': {exc.message}",
             http_status=400,
-        )
+        ) from exc
     if coerced is None:
         return None
     if isinstance(coerced, bool):
@@ -290,7 +348,9 @@ def build_column_sql(
 ) -> str:
     """Собирает описание одной колонки в DDL текущей СУБД."""
     name = quote_ident(kind, column["name"])
-    sql_type = map_type(kind, column["base_type"], column["length"], column["precision"], column["scale"])
+    sql_type = map_type(
+        kind, column["base_type"], column["length"], column["precision"], column["scale"]
+    )
     parts: list[str] = [name, sql_type]
     if column["autoincrement"]:
         marker = _AUTOINCREMENT.get(kind)

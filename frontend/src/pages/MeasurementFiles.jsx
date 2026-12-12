@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import DataGrid from '../components/DataGrid.jsx';
 import { fetchConnections } from '../api/connections.js';
 import {
+  deleteFileData,
+  exportFileNative,
   exportMeasureData,
   fetchFileDetail,
   fetchFileRows,
@@ -13,9 +15,26 @@ import {
 // паттерну Temperature_Measure (DashBoard_New) - выбор файла, карточка
 // установки, строки данных файла и формирование файла по данным БД с
 // выборкой по filename / file_id / machine_name / machine_type.
+// Этап 25: экспорт выбранного файла в формат его установки (.dbf/.mdt/.mdb)
+// и удаление всех данных файла из БД строго по File_ID.
 
 const PAGE_SIZE = 50;
 const ROWS_PAGE_SIZE = 200;
+
+// Нативные форматы файлов установок (как в native_export.py бэкенда)
+const NATIVE_FORMATS = {
+  kh7700: { ext: '.dbf', label: 'KH7700' },
+  'tts-100': { ext: '.mdt', label: 'TTS-100' },
+  tts100: { ext: '.mdt', label: 'TTS-100' },
+  'cna-300': { ext: '.mdt', label: 'CNA-300' },
+  w2200: { ext: '.mdb', label: 'W2200' },
+  saunders: { ext: '.mdb', label: 'Saunders' },
+};
+
+function nativeFormat(machineType) {
+  const key = String(machineType || '').trim().toLowerCase();
+  return NATIVE_FORMATS[key] || null;
+}
 
 function errorMessage(err, fallback) {
   return (
@@ -37,16 +56,42 @@ function fileSizeText(value) {
 function downloadBlob(response, fallbackName) {
   const type = response.headers?.['content-type'] || 'application/octet-stream';
   const disposition = response.headers?.['content-disposition'] || '';
-  const match = /filename="?([^";]+)"?/.exec(disposition);
+  // имя из Content-Disposition: сначала RFC 5987 (filename*=UTF-8''), затем filename="..."
+  const star = /filename\*=UTF-8''([^;]+)/i.exec(disposition);
+  let name = null;
+  if (star) {
+    try {
+      name = decodeURIComponent(star[1]);
+    } catch {
+      name = null;
+    }
+  }
+  if (!name) {
+    const match = /filename="?([^";]+)"?/.exec(disposition);
+    name = match ? match[1] : null;
+  }
   const blob = new Blob([response.data], { type });
   const url = window.URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = match ? match[1] : fallbackName;
+  link.download = name || fallbackName;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
   window.URL.revokeObjectURL(url);
+}
+
+// Ошибка из blob-ответа: сервер при ошибке отвечает JSON, axios вернет Blob
+async function blobErrorMessage(err, fallback) {
+  if (err?.response?.data instanceof Blob) {
+    try {
+      const parsed = JSON.parse(await err.response.data.text());
+      return parsed?.error?.message || fallback;
+    } catch {
+      return fallback;
+    }
+  }
+  return errorMessage(err, fallback);
 }
 
 export default function MeasurementFiles() {
@@ -82,6 +127,8 @@ export default function MeasurementFiles() {
   const [loading, setLoading] = useState(false);
   const [rowsLoading, setRowsLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [nativeExporting, setNativeExporting] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -261,20 +308,71 @@ export default function MeasurementFiles() {
       setNotice(`Файл сформирован (${exportFormat.toUpperCase()}, текущая выборка)`);
     } catch (err) {
       // Ошибка приходит как blob - читаем текст
-      let message = 'Не удалось сформировать файл';
-      if (err?.response?.data instanceof Blob) {
-        try {
-          const parsed = JSON.parse(await err.response.data.text());
-          message = parsed?.error?.message || message;
-        } catch {
-          /* оставляем стандартный текст */
-        }
-      } else {
-        message = errorMessage(err, message);
-      }
-      setError(message);
+      setError(await blobErrorMessage(err, 'Не удалось сформировать файл'));
     } finally {
       setExporting(false);
+    }
+  }
+
+  // Экспорт одного выбранного файла в формат его установки (Этап 25)
+  async function handleNativeExport() {
+    if (!detail) return;
+    const spec = nativeFormat(detail.machine?.type);
+    if (!spec) return;
+    setNativeExporting(true);
+    setError('');
+    setNotice('');
+    try {
+      const response = await exportFileNative(connectionId, detail.file_id, {
+        database: database || undefined,
+      });
+      downloadBlob(response, `file_${detail.file_id}${spec.ext}`);
+      setNotice(
+        `Файл ${detail.filename} собран в формате установки ${spec.label} ` +
+          `(${spec.ext}): данные только этого файла, без служебных полей БД`
+      );
+    } catch (err) {
+      setError(await blobErrorMessage(err, 'Не удалось собрать файл в формате установки'));
+    } finally {
+      setNativeExporting(false);
+    }
+  }
+
+  // Удаление всех данных выбранного файла из БД - строго по File_ID (Этап 25)
+  async function handleDeleteFileData() {
+    if (!detail) return;
+    const confirmed = window.confirm(
+      `Удалить все данные файла «${detail.filename}» (File_ID ${detail.file_id}) из БД?\n\n` +
+        `Будут удалены: строки таблиц данных типа «${detail.machine?.type || '—'}» ` +
+        '(включая архивные и все таблицы Saunders для W2200), копия в MS_Files, ' +
+        'строка метаданных files и строка журнала saunders.\n' +
+        `Привязка - строго по File_ID ${detail.file_id}: другие файлы, ` +
+        'даже с совпадающими именами, не затрагиваются.\n\nДействие необратимо.'
+    );
+    if (!confirmed) return;
+    setDeleting(true);
+    setError('');
+    setNotice('');
+    try {
+      const result = await deleteFileData(connectionId, detail.file_id, {
+        database: database || undefined,
+      });
+      setNotice(
+        `Файл «${result.filename}» (File_ID ${result.file_id}): удалено строк всего ` +
+          `${result.total_deleted} (таблицы данных: ` +
+          `${result.data_tables.map((t) => `${t.table}: ${t.deleted}`).join(', ') || '—'}; ` +
+          `MS_Files: ${result.ms_files_deleted}; files: ${result.files_deleted}; ` +
+          `saunders: ${result.saunders_deleted})`
+      );
+      setDetail(null);
+      setRows([]);
+      setRowsColumns([]);
+      setRowsTotal(0);
+      await loadFiles(connectionId, database, { page: Math.max(1, page - 1) || 1 });
+    } catch (err) {
+      setError(errorMessage(err, 'Не удалось удалить данные файла'));
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -598,6 +696,39 @@ export default function MeasurementFiles() {
               )}
               <span className="badge text-bg-light border">Строк данных: {detail.data_rows_total}</span>
             </div>
+
+            <div className="d-flex flex-wrap gap-2 mb-3">
+              {nativeFormat(detail.machine?.type) ? (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-success"
+                  onClick={handleNativeExport}
+                  disabled={nativeExporting || deleting || rowsLoading}
+                  title={
+                    'Собрать файл в формате его установки: данные только этого файла, ' +
+                    'без полей, добавленных при записи в БД'
+                  }
+                >
+                  {nativeExporting
+                    ? 'Сборка файла...'
+                    : `Экспорт в формат установки (${nativeFormat(detail.machine?.type).ext})`}
+                </button>
+              ) : (
+                <span className="badge text-bg-secondary align-self-center">
+                  Для типа «{detail.machine?.type || '—'}» нативный экспорт не поддерживается
+                </span>
+              )}
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-danger"
+                onClick={handleDeleteFileData}
+                disabled={deleting || nativeExporting}
+                title="Удаляет все данные выбранного файла из БД строго по File_ID"
+              >
+                {deleting ? 'Удаление...' : 'Удалить данные файла из БД'}
+              </button>
+            </div>
+
             {rowsLoading && <div className="text-muted small mb-2">Загрузка строк данных...</div>}
             {rowsColumns.length > 0 && (
               <div style={{ height: 420 }}>

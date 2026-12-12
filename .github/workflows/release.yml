@@ -55,7 +55,7 @@ jobs:
       - name: Сборка exe
         working-directory: backend
         run: pyinstaller sqlweb.spec --noconfirm
-      - name: Файлы рядом с exe (schema.sql, frontend-dist из репозитория, config.ini.example)
+      - name: Файлы рядом с exe (schema.sql, frontend-dist из репозитория, config.ini.example, tools/mdb-writer)
         shell: pwsh
         run: |
           $out = "backend/dist/SqlWebClient"
@@ -64,6 +64,7 @@ jobs:
           Copy-Item frontend/dist "$out/frontend-dist" -Recurse
           Copy-Item backend/config.ini.example "$out/config.ini.example"
           Copy-Item README.md "$out/README.md"
+          Copy-Item backend/tools "$out/tools" -Recurse
       - name: ZIP-архив
         shell: pwsh
         run: |

@@ -13,8 +13,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /srv/app
 
 # Утилиты mdbtools для приоритетного чтения .mdb в Linux (P4.5);
-# без них бэкенд автоматически переключается на чистый Python (access-parser, Этап 16)
-RUN apt-get update && apt-get install -y --no-install-recommends mdbtools && rm -rf /var/lib/apt/lists/*
+# без них бэкенд автоматически переключается на чистый Python (access-parser, Этап 16).
+# JRE (default-jre-headless) нужна для экспорта .mdb через Jackcess (Этап 25):
+# tools/mdb-writer собирает настоящие базы Access; при отсутствии java экспорт .mdb
+# отвечает понятной ошибкой 503, остальные форматы (.dbf/.mdt/.xlsx) работают.
+RUN apt-get update && apt-get install -y --no-install-recommends mdbtools default-jre-headless \
+    && rm -rf /var/lib/apt/lists/*
 
 # Зависимости отдельным слоем для кеша сборки
 COPY backend/requirements.txt backend/requirements-dev.txt ./
@@ -24,6 +28,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY backend/pyproject.toml ./
 COPY backend/app ./app
 COPY backend/gunicorn.conf.py ./
+# Инструмент экспорта .mdb (Jackcess): jar + класс, Этап 25
+COPY backend/tools ./tools
 
 # DDL служебной БД для автоинициализации при первом старте (P0.7)
 COPY docs/schema.sql ./docs/schema.sql

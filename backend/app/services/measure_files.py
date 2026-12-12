@@ -23,13 +23,24 @@ DashBoard_New/Temperature_Measure (ветка Main_current_work):
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+import shutil
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
 from time import monotonic
 from typing import Any
 
 from app.core.errors import AppError
-from app.db.adapters.base import ConnectionAdapter
+from app.db.adapters.base import ConnectionAdapter, ReadOnlyViolationError
 from app.services.export import export_rows_to_csv, export_rows_to_xlsx
+from app.services.native_export import (
+    DBF_SERVICE_COLUMNS,
+    NATIVE_FORMATS,
+    SAUNDERS_SERVICE_COLUMNS,
+    build_mdb_table_spec,
+    create_mdb_file,
+    export_table_to_dbf_bytes,
+)
 from app.services.sql_dialect import (
     build_count_sql,
     build_select_sql,
@@ -920,5 +931,383 @@ def export_measure_data(
         media_type=media_type,
         row_count=rows_count,
         files_count=len(file_items),
+        duration_ms=int((monotonic() - started) * 1000),
+    )
+
+
+# ----------------------------------------------------------------Этап 25
+
+# Таблицы Saunders, из которых собирается файл .mdb W2200/Saunders:
+# имя таблицы в БД -> имя таблицы в исходном файле Access (MdbWrite).
+SAUNDERS_NATIVE_TABLES: tuple[tuple[str, str], ...] = (
+    ("crystal data", "Crystal Data"),
+    ("configuration", "Configuration"),
+    ("post process data", "Post Process Data"),
+    ("setup data", "Setup Data"),
+    ("setup file headers", "Setup File Headers"),
+    ("temperature table", "Temperature Table"),
+)
+
+# Предохранитель выгрузки строк одной таблицы (как max_rows в фильтрах)
+NATIVE_EXPORT_MAX_ROWS = 200_000
+
+
+def native_format(machine_type: str | None) -> dict[str, str] | None:
+    """Нативный формат файла установки: dbf (KH7700), mdt (TTS100), mdb (W2200)."""
+    return NATIVE_FORMATS.get(_fold_type(machine_type))
+
+
+def _native_export_filename(journal_name: str, extension: str) -> str:
+    """Имя экспортируемого файла: основная часть имени журнала + расширение
+    формата установки (A100.db -> A100.dbf)."""
+    stem = Path(str(journal_name or "file")).stem or "file"
+    stem = re.sub(r"[\\/:*?\"<>|]+", "_", stem).strip(" .") or "file"
+    if stem.lower().endswith(extension.lower()):
+        return stem
+    return stem + extension
+
+
+def _native_order_column(
+    columns_map: dict[str, str],
+    order_hint: str | None,
+) -> str | None:
+    """Колонка исходного порядка строк: автоинкрементный ID, иначе порядок
+    типа установки (strCrystalID у Saunders), иначе без сортировки."""
+    id_col = _pick(columns_map, "ID")
+    if id_col:
+        return id_col
+    if order_hint:
+        return _pick(columns_map, order_hint)
+    return None
+
+
+@dataclass(slots=True)
+class _NativeTableChunk:
+    """Таблица с данными файла, подготовленная к сборке файла установки."""
+
+    table: str
+    native_name: str
+    columns: list[Any] = field(default_factory=list)
+    rows: list[list[Any]] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class NativeExportResult:
+    """Итог экспорта файла измерений в формат его установки."""
+
+    filename: str
+    content: bytes
+    media_type: str
+    fmt: str
+    machine_type: str | None
+    file_id: Any
+    tables: list[str] = field(default_factory=list)
+    row_count: int = 0
+    excluded_columns: list[str] = field(default_factory=list)
+    duration_ms: int = 0
+
+
+def export_file_native(
+    adapter: ConnectionAdapter,
+    *,
+    kind: str,
+    database: str | None = None,
+    file_id: Any,
+    tables: dict[str, str] | None = None,
+    data_table: str | None = None,
+) -> NativeExportResult:
+    """Собирает файл в формате установки по данным БД для одного файла.
+
+    Строки выбираются жестко по File_ID выбранного файла из таблиц его
+    типа установки (kh7700 -> KH7700, tts100/cna-300 -> transat, w2200 ->
+    6 таблиц Saunders); поля, добавленные при записи в БД, отбрасываются.
+    Формат файла - как у исходного файла установки: .dbf / .mdt / .mdb.
+    """
+    ensure_measure_kind(kind)
+    started = monotonic()
+    detail = get_file_detail(adapter, kind=kind, database=database, file_id=file_id, tables=tables)
+    machine_type = detail["machine_type"]
+    type_key = _fold_type(machine_type)
+    fmt = NATIVE_FORMATS.get(type_key)
+    if fmt is None:
+        supported = ", ".join(
+            f"{key} ({spec['extension']})" for key, spec in NATIVE_FORMATS.items()
+        )
+        raise AppError(
+            code="native_export_unsupported_type",
+            message=(
+                f"Тип установки '{machine_type}' не имеет нативного формата экспорта. "
+                f"Поддерживаются: {supported}"
+            ),
+            http_status=400,
+        )
+
+    service_columns = SAUNDERS_SERVICE_COLUMNS if type_key == "saunders" else DBF_SERVICE_COLUMNS
+    archive_flag = detail["archive"]
+    file_id_value = _normalize_file_id(detail["file_id"])
+
+    # Таблицы-источники: одна таблица данных (kh7700/transat) либо все
+    # таблицы Saunders (w2200) - только отвечающие за установку.
+    # Для архивного файла (Archive<>0) данные лежат в <таблица>_archive.
+    try:
+        archived = int(archive_flag or 0) != 0
+    except (TypeError, ValueError):
+        archived = bool(archive_flag)
+    if type_key == "saunders":
+        specs: list[tuple[str, str]] = []
+        for db_name, file_name in SAUNDERS_NATIVE_TABLES:
+            chosen = _resolve_table(adapter, f"{db_name}_archive", database) if archived else None
+            chosen = chosen or _resolve_table(adapter, db_name, database)
+            if chosen:
+                specs.append((chosen, file_name))
+        order_hint = None
+    else:
+        main_table, order_hint = _resolve_data_table(
+            adapter,
+            kind,
+            database,
+            machine_type,
+            archive_flag,
+            data_table_override=data_table,
+        )
+        specs = [(main_table, main_table)]
+    ph = placeholder(kind)
+
+    chunks: list[_NativeTableChunk] = []
+    excluded: list[str] = []
+    for db_table, native_name in specs:
+        resolved = _resolve_table(adapter, db_table, database)
+        if resolved is None:
+            continue
+        columns_map = _columns_map(adapter, resolved, database)
+        file_id_col = _pick(columns_map, "File_ID")
+        if not file_id_col:
+            continue
+        keep_columns = [
+            name for name in columns_map.values() if name.casefold() not in service_columns
+        ]
+        for name in columns_map.values():
+            if name.casefold() in service_columns and name not in excluded:
+                excluded.append(name)
+        if not keep_columns:
+            continue
+        qualified = qualify_table(kind, resolved, database=database)
+        order_col = _native_order_column(columns_map, order_hint)
+        sorts = [(order_col, "asc")] if order_col else []
+        select_stmt = build_select_sql(
+            kind,
+            qualified,
+            keep_columns,
+            [f"{quote_ident(kind, file_id_col)} = {ph}"],
+            [file_id_value],
+            sorts,
+            limit=NATIVE_EXPORT_MAX_ROWS,
+            offset=0,
+        )
+        result = adapter.select(select_stmt.sql, select_stmt.params)
+        rows = [list(row) for row in result.rows]
+        if not rows:
+            continue
+        column_infos = [
+            column
+            for column in adapter.list_columns(resolved, database=database)
+            if column.name in keep_columns
+        ]
+        # порядок колонок как в таблице БД, а не как в keep_columns
+        column_infos.sort(key=lambda col: keep_columns.index(col.name))
+        chunks.append(
+            _NativeTableChunk(
+                table=resolved,
+                native_name=native_name,
+                columns=column_infos,
+                rows=rows,
+            )
+        )
+
+    if not chunks:
+        raise AppError(
+            code="native_export_no_data",
+            message=(
+                f"Данные файла File_ID={file_id} не найдены в таблицах "
+                f"типа '{machine_type}' (или не осталось колонок после "
+                "отбрасывания служебных)"
+            ),
+            http_status=404,
+        )
+
+    if fmt["format"] in ("dbf", "mdt"):
+        content = export_table_to_dbf_bytes(
+            chunks[0].columns,
+            chunks[0].rows,
+            suffix=fmt["extension"],
+        )
+    else:
+        # .mdb: временный файл собирает Jackcess (Java), затем читаем байты
+        work_dir = Path(tempfile.mkdtemp(prefix="native_export_mdb_"))
+        out_path = work_dir / "export.mdb"
+        try:
+            spec = {
+                "output": str(out_path),
+                "version": "V2000",
+                "tables": [
+                    build_mdb_table_spec(
+                        chunk.native_name or chunk.table, chunk.columns, chunk.rows
+                    )
+                    for chunk in chunks
+                ],
+            }
+            create_mdb_file(spec)
+            content = out_path.read_bytes()
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+    return NativeExportResult(
+        filename=_native_export_filename(detail["filename"], fmt["extension"]),
+        content=content,
+        media_type=fmt["media_type"],
+        fmt=fmt["format"],
+        machine_type=machine_type,
+        file_id=detail["file_id"],
+        tables=[chunk.table for chunk in chunks],
+        row_count=sum(len(chunk.rows) for chunk in chunks),
+        excluded_columns=excluded,
+        duration_ms=int((monotonic() - started) * 1000),
+    )
+
+
+# -------------------------------------------------------Удаление данных файла
+
+
+def _deletion_data_tables(type_key: str) -> list[str]:
+    """Таблицы данных, где могут лежать строки файла типа установки:
+    основная и архивная таблицы (а для transat - еще и таблицы драйвера
+    TTS100, имя которых отличается от классического)."""
+    spec = TYPE_DATA_TABLES.get(type_key)
+    names: list[str] = []
+    if spec:
+        names.extend([spec["table"], spec["archive"]])
+    if type_key == "transat":
+        names.extend(["TTS100", "TTS100_archive"])
+    # у Saunders очищаем все таблицы установки, не только crystal data
+    if type_key == "saunders":
+        for db_name, _ in SAUNDERS_NATIVE_TABLES:
+            for candidate in (db_name, f"{db_name}_archive"):
+                if candidate not in names:
+                    names.append(candidate)
+    unique: list[str] = []
+    for name in names:
+        if name not in unique:
+            unique.append(name)
+    return unique
+
+
+@dataclass(slots=True)
+class MeasureFileDeleteResult:
+    """Итог удаления всех данных файла из БД (строго по File_ID)."""
+
+    file_id: Any
+    filename: str
+    machine_type: str | None
+    data_tables: list[dict[str, Any]] = field(default_factory=list)
+    ms_files_deleted: int = 0
+    files_deleted: int = 0
+    saunders_deleted: int = 0
+    total_deleted: int = 0
+    duration_ms: int = 0
+
+
+def delete_file_data(
+    adapter: ConnectionAdapter,
+    *,
+    kind: str,
+    database: str | None = None,
+    file_id: Any,
+    tables: dict[str, str] | None = None,
+) -> MeasureFileDeleteResult:
+    """Удаляет все данные выбранного файла из БД - жестко по File_ID.
+
+    Порядок как в приеме файлов: строки таблиц данных типа установки
+    (основные и архивные, включая все таблицы Saunders для W2200), копия
+    в MS_Files, строка метаданных files (ID = File_ID) и строка журнала
+    saunders (File_ID). Имя файла нигде не участвует: совпадающие имена
+    не влияют на выбор - только File_ID.
+    """
+    ensure_measure_kind(kind)
+    started = monotonic()
+    if getattr(adapter.config, "read_only", False):
+        raise ReadOnlyViolationError()
+
+    # Карточка проверяет существование файла в журнале по File_ID
+    detail = get_file_detail(adapter, kind=kind, database=database, file_id=file_id, tables=tables)
+    file_id_value = _normalize_file_id(detail["file_id"])
+    machine_type = detail["machine_type"]
+    type_key = _fold_type(machine_type)
+    ph = placeholder(kind)
+
+    def _delete_by_file_id(table_name: str, column: str = "File_ID") -> int:
+        resolved = _resolve_table(adapter, table_name, database)
+        if resolved is None:
+            return 0
+        columns_map = _columns_map(adapter, resolved, database)
+        key_col = _pick(columns_map, column)
+        if not key_col:
+            return 0
+        result = adapter.execute(
+            f"DELETE FROM {qualify_table(kind, resolved, database=database)} "
+            f"WHERE {quote_ident(kind, key_col)} = {ph}",
+            [file_id_value],
+        )
+        return max(0, result.row_count)
+
+    # 1. Строки таблиц данных типа установки (основные и архивные)
+    data_tables: list[dict[str, Any]] = []
+    for table_name in _deletion_data_tables(type_key):
+        deleted = _delete_by_file_id(table_name)
+        if deleted:
+            data_tables.append({"table": table_name, "deleted": deleted})
+
+    # ТЧХ2200 хранит данные также по msk_name/RunId из имени файла
+    if type_key == "тчх2200":
+        msk_run = _tch_filename_params(str(detail["filename"] or ""))
+        if msk_run:
+            resolved = _resolve_table(adapter, "tch2200_measurement_data", database)
+            if resolved:
+                columns_map = _columns_map(adapter, resolved, database)
+                msk_col = _pick(columns_map, "msk_name")
+                run_col = _pick(columns_map, "RunId")
+                if msk_col and run_col:
+                    result = adapter.execute(
+                        f"DELETE FROM {qualify_table(kind, resolved, database=database)} "
+                        f"WHERE {quote_ident(kind, msk_col)} = {ph} "
+                        f"AND {quote_ident(kind, run_col)} = {ph}",
+                        [msk_run[0], msk_run[1]],
+                    )
+                    deleted = max(0, result.row_count)
+                    if deleted:
+                        data_tables.append({"table": resolved, "deleted": deleted})
+
+    # 2. Копия данных файла (WriteToMSFiles драйверов KH7700/TTS100)
+    ms_files_deleted = _delete_by_file_id("MS_Files")
+
+    # 3. Метаданные файла: files.ID = File_ID
+    cfg = _table_config(tables)
+    files_deleted = 0
+    files_resolved = _resolve_table(adapter, cfg.file_meta, database)
+    if files_resolved:
+        files_deleted = _delete_by_file_id(files_resolved, column="ID")
+
+    # 4. Строка журнала (якорь файла) - последней
+    saunders_deleted = _delete_by_file_id(cfg.file_log)
+
+    data_rows = sum(item["deleted"] for item in data_tables)
+    return MeasureFileDeleteResult(
+        file_id=detail["file_id"],
+        filename=detail["filename"],
+        machine_type=machine_type,
+        data_tables=data_tables,
+        ms_files_deleted=ms_files_deleted,
+        files_deleted=files_deleted,
+        saunders_deleted=saunders_deleted,
+        total_deleted=data_rows + ms_files_deleted + files_deleted + saunders_deleted,
         duration_ms=int((monotonic() - started) * 1000),
     )

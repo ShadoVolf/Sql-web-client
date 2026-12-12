@@ -99,3 +99,30 @@ class MeasureFileExportRequest(BaseModel):
     max_rows: int = Field(default=50000, ge=1, le=200000)
     max_files: int = Field(default=500, ge=1, le=5000)
     tables: dict[str, str] = Field(default_factory=dict)
+
+
+class MeasureFileNativeExportRequest(BaseModel):
+    """Параметры экспорта одного выбранного файла в формат его установки (Этап 25).
+
+    Файл выбирается жестко по file_id из пути: KH7700 -> .dbf, TTS100 (CNA-300)
+    -> .mdt, W2200/Saunders -> .mdb; поля, добавленные при записи в БД,
+    в экспорт не попадают.
+    """
+
+    database: str | None = None
+    tables: dict[str, str] = Field(default_factory=dict)
+    data_table: str | None = None
+
+
+class MeasureFileDeleteResponse(BaseModel):
+    """Итог удаления всех данных файла из БД по File_ID (Этап 25)."""
+
+    file_id: Any = None
+    filename: str = ""
+    machine_type: str | None = None
+    data_tables: list[dict[str, Any]] = Field(default_factory=list)
+    ms_files_deleted: int = 0
+    files_deleted: int = 0
+    saunders_deleted: int = 0
+    total_deleted: int = 0
+    duration_ms: int = 0

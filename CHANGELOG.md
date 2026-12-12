@@ -6,6 +6,69 @@
 
 ### Добавлено
 
+- Этап 25 - экспорт таблиц в XLSX и обратный экспорт/удаление файлов
+  измерений (2026-12-13). Три операции по запросу владельца:
+
+  1. **Экспорт в XLSX в редакторе таблиц.** Рядом с «Экспорт в CSV»
+     появилась кнопка «Экспорт в XLSX»: та же текущая выборка (сортировка,
+     фильтры, поиск), до 200 000 строк, лист называется как таблица,
+     заголовок жирный, автоширина колонок. REST:
+     POST /api/connections/{id}/export/xlsx (тело как у /export/csv);
+     журналируется действием table_export_xlsx. Тест:
+     unit/test_table_export.py (test_export_filtered_sorted_xlsx).
+
+  2. **Экспорт выбранного файла измерений в формат его установки**
+     (вкладка «Файлы измерений», кнопка «Экспорт в формат установки» в
+     карточке файла; POST /api/measure-files/{id}/files/{file_id}/
+     export-native). Формат определяется типом установки файла: KH7700 ->
+     .dbf, TTS-100/CNA-300 -> .mdt, W2200/Saunders -> .mdb (несколько
+     таблиц Saunders с именами исходного файла Access: Crystal Data,
+     Configuration, Post Process Data, Setup Data, Setup File Headers,
+     Temperature Table). Выгружаются данные только одного выбранного
+     файла - жестко по File_ID, список файлов в экспорт не входит; имя
+     файла берется из журнала (A100.db -> A100.dbf; кириллица передается
+     в Content-Disposition по RFC 5987). Поля, добавленные драйверами при
+     записи в БД (Этап 19), отбрасываются: FileName/FileSize/File_ID/
+     File_MD5/M_Type/Machine и суррогатный ID у KH7700/TTS100;
+     Name/Size/Machine/MD5/M_Type/File_ID у Saunders; для архивных файлов
+     (Archive<>0) строки читаются из <таблица>_archive. DBF/MDT пишет
+     библиотека dbf (cp1251, размер текстовых полей - по данным);
+     .mdb собирает новый сервис native_export.py через Jackcess (Java,
+     backend/tools/mdb-writer: jar-файлы jackcess/commons-lang3/
+     commons-logging Apache License 2.0 + скомпилированный MdbWriter):
+     Long Integer/Short/BigInt/Double/Boolean/Date/Text/Memo/OLE по
+     типам колонок БД, длина Text - по данным (длиннее 255 - Memo).
+     Требуется JRE на сервере (в Docker-образ добавлен
+     default-jre-headless, в exe-сборку копируется tools/); без java
+     экспорт .mdb отвечает 503 с подсказкой, .dbf/.mdt/xlsx работают.
+     Тесты: unit/test_measure_files_native.py (содержимое .dbf/.mdt без
+     служебных полей, .mdb читается обратно access-parser'ом, одноименные
+     файлы разных установок не смешиваются, 400 для типов без нативного
+     формата).
+
+  3. **Удаление всех данных выбранного файла из БД** (кнопка «Удалить
+     данные файла из БД» с подтверждением; DELETE
+     /api/measure-files/{id}/files/{file_id}, роль editor+, не в режиме
+     «только чтение»). Привязка жесткая - по File_ID из пути, имя файла
+     нигде не участвует: удаляются строки таблиц данных типа установки
+     выбранного файла (основные и архивные; у W2200 - все 6 таблиц
+     Saunders; у ТЧХ2200 - также строки по msk_name/RunId из имени
+     файла), zip-копия в MS_Files, строка files (files.ID = File_ID) и
+     строка журнала saunders - последней. Ответ содержит число
+     удаленных строк по каждой таблице; операция пишется в журнал
+     (measure_files_delete_data). Тесты: то же файл (данные одноименного
+     файла 201 не тронуты при удалении 202, все таблицы Saunders, ТЧХ2200
+     по msk/RunId, 404 несуществующего файла, 403 read-only).
+
+- Служебное: mdb-writer (tools/mdb-writer) - MdbWriter.java и .class
+  (bytecode Java 11+, собирается javac -encoding UTF-8 -cp "lib/*" -d .
+  MdbWriter.java) плюс jar-файлы Jackcess 4.0.5, commons-lang3 3.14.0,
+  commons-logging 1.3.1 (Apache License 2.0). Dockerfile: apt-пакет
+  default-jre-headless и COPY backend/tools. release.yml копирует tools/
+  рядом с exe. Исправлены имевшиеся нарушения линтеров в
+  app/services/create_table.py (F401, B904) и форматирование black в
+  5 файлах Этапов 22-24, из-за которых ветка падала в CI.
+
 - Этап 24 - синхронизация с созданием отсутствующей таблицы приемника.
   Раньше мастер синхронизации не позволял оставить таблицу приемника
   пустой: если таблицы в приемнике еще не было (типичный случай -

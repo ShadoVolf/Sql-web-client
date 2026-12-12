@@ -180,7 +180,9 @@ def _resolve_target_endpoint(
                 schema = schema_hint.strip()
 
     if columns:
-        endpoint = _resolve_endpoint(spec | {"table": canonical}, adapter, kind, connection_name, read_only)
+        endpoint = _resolve_endpoint(
+            spec | {"table": canonical}, adapter, kind, connection_name, read_only
+        )
         return endpoint, False
 
     if not task.options.get("create_target_table"):
@@ -200,9 +202,7 @@ def _resolve_target_endpoint(
             http_status=400,
         )
     if read_only:
-        raise ReadOnlyViolationError(
-            "Подключение приемника открыто в режиме только для чтения"
-        )
+        raise ReadOnlyViolationError("Подключение приемника открыто в режиме только для чтения")
 
     qualified = qualify_table(kind, canonical, database=database, schema=schema)
     if dry_run:
@@ -243,9 +243,7 @@ def _resolve_target_endpoint(
     except AppError as exc:
         raise AppError(
             code="sync_create_table_failed",
-            message=(
-                f"Таблица приемника '{table_name}' создана, но не читается: {exc.message}"
-            ),
+            message=(f"Таблица приемника '{table_name}' создана, но не читается: {exc.message}"),
             http_status=400,
         ) from exc
     return endpoint, True

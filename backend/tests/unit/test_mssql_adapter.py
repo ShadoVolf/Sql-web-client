@@ -424,7 +424,7 @@ def test_explain_connect_error_18456_without_database() -> None:
 
 
 def test_explain_connect_error_4060_cannot_open_database() -> None:
-    exc = Exception(4060, b"Cannot open database \"alv_db\" requested by the login")
+    exc = Exception(4060, b'Cannot open database "alv_db" requested by the login')
     message = _explain_mssql_connect_error(exc, server="SQL4", database="alv_db")
     assert "4060" in message
     assert "не может открыть" in message

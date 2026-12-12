@@ -571,6 +571,17 @@ class CsvExportResult:
     content: bytes
 
 
+@dataclass(slots=True)
+class XlsxExportResult:
+    """Результат выгрузки текущей выборки таблицы в XLSX (Этап 25)."""
+
+    table: str
+    database: str | None
+    row_count: int
+    duration_ms: int
+    content: bytes
+
+
 def export_table_csv(
     adapter: ConnectionAdapter,
     *,
@@ -615,4 +626,50 @@ def export_table_csv(
         row_count=len(result.rows),
         duration_ms=max(duration_ms, result.duration_ms),
         content=buffer.getvalue().encode("utf-8-sig"),
+    )
+
+
+def export_table_xlsx(
+    adapter: ConnectionAdapter,
+    *,
+    kind: str,
+    table: str,
+    database: str | None = None,
+    sorts: list[SortSpec] | None = None,
+    filters: list[ColumnFilter] | None = None,
+    search: str = "",
+    max_rows: int = 50000,
+) -> XlsxExportResult:
+    """Формирует XLSX для текущей выборки с учетом сортировки, фильтров и
+    поиска (Этап 25: экспорт из редактора таблиц не только в CSV)."""
+    started = monotonic()
+    canonical_table, schema = resolve_table(adapter, table, database)
+    columns = _load_columns(adapter, canonical_table, database)
+    where_parts, where_params = _compile_where(kind, columns, filters or [], search)
+    order = _compile_sorts(columns, sorts or [])
+    qualified = qualify_table(kind, canonical_table, database=database, schema=schema)
+    select_stmt = build_select_sql(
+        kind,
+        qualified,
+        [column.name for column in columns],
+        where_parts,
+        where_params,
+        order,
+        limit=max_rows,
+        offset=0,
+    )
+    result = adapter.select(select_stmt.sql, select_stmt.params)
+    headers = result.columns or [column.name for column in columns]
+    rows = [[None if value is None else json_safe(value) for value in row] for row in result.rows]
+
+    from app.services.export import export_rows_to_xlsx
+
+    content = export_rows_to_xlsx(headers, rows, sheet_name=canonical_table[:31] or "Result")
+    duration_ms = int((monotonic() - started) * 1000)
+    return XlsxExportResult(
+        table=canonical_table,
+        database=database,
+        row_count=len(rows),
+        duration_ms=max(duration_ms, result.duration_ms),
+        content=content,
     )

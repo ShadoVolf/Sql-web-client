@@ -74,3 +74,27 @@ export async function exportMeasureData(
   );
   return response;
 }
+
+// Экспорт одного выбранного файла в формат его установки (Этап 25):
+// KH7700 -> .dbf, TTS-100/CNA-300 -> .mdt, W2200/Saunders -> .mdb.
+// Выбирается строго файл с указанным fileId; список файлов не выгружается.
+export async function exportFileNative(connectionId, fileId, { database } = {}) {
+  const response = await api.post(
+    `/measure-files/${connectionId}/files/${fileId}/export-native`,
+    { database: database || null },
+    { responseType: 'blob', timeout: 300000 }
+  );
+  return response;
+}
+
+// Удаление всех данных выбранного файла из БД по File_ID (Этап 25):
+// строки таблиц данных установки (включая архивные), MS_Files, files, saunders.
+export async function deleteFileData(connectionId, fileId, { database } = {}) {
+  const params = {};
+  if (database) params.database = database;
+  const response = await api.delete(`/measure-files/${connectionId}/files/${fileId}`, {
+    params,
+    timeout: 120000,
+  });
+  return response.data;
+}

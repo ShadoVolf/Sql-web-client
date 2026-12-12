@@ -27,7 +27,13 @@ from app.services.connections import get_connection_config
 from app.services.create_table import create_table
 from app.services.metrics import measure_access
 from app.services.pool import ConnectionPoolManager
-from app.services.tables import apply_changes, describe_table, export_table_csv, read_table
+from app.services.tables import (
+    apply_changes,
+    describe_table,
+    export_table_csv,
+    export_table_xlsx,
+    read_table,
+)
 
 router = APIRouter(
     prefix="/api/connections",
@@ -378,6 +384,64 @@ async def api_export_table_csv(
                 user=actor,
                 connection_id=connection_id,
                 source="tables.export_csv",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"object": object_name},
+            )
+            raise
+
+    return await asyncio.to_thread(_run)
+
+
+@router.post("/{connection_id}/export/xlsx")
+async def api_export_table_xlsx(
+    connection_id: int,
+    payload: TableExportRequest,
+    request: Request,
+) -> Response:
+    """Выгружает текущую выборку таблицы в Excel .xlsx (Этап 25)."""
+    actor = resolve_request_user(request)
+    object_name = format_object_name(payload.table, payload.database)
+
+    def _run() -> Response:
+        pool_mgr = _get_pool_manager(request)
+        try:
+            config = get_connection_config(connection_id)
+            with measure_access(connection_id, "export_xlsx"):
+                with pool_mgr.checkout(connection_id, config) as db:
+                    exported = export_table_xlsx(
+                        db,
+                        kind=config.kind,
+                        table=payload.table,
+                        database=payload.database,
+                        sorts=payload.sort,
+                        filters=payload.filters,
+                        search=payload.search,
+                        max_rows=payload.max_rows,
+                    )
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="table_export_xlsx",
+                object_name=format_object_name(exported.table, exported.database),
+                details={"filters": len(payload.filters), "search": payload.search},
+                rows_affected=exported.row_count,
+                duration_ms=exported.duration_ms,
+            )
+            safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", exported.table).strip("_") or "export"
+            return Response(
+                content=exported.content,
+                media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                headers={
+                    "Content-Disposition": f'attachment; filename="{safe_name}.xlsx"',
+                },
+            )
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="tables.export_xlsx",
                 message=str(exc),
                 error_code=getattr(exc, "code", None),
                 exc=exc,

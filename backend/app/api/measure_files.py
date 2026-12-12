@@ -4,6 +4,10 @@
 установок (machines), журнал файлов (saunders) с фильтрами по
 filename/file_id/machine_name/machine_type, карточка файла и строки его
 таблицы данных; формирование файла CSV/XLSX по тем же фильтрам.
+
+Этап 25: экспорт одного выбранного файла в формат его установки
+(.dbf KH7700 / .mdt TTS100 / .mdb W2200) и удаление всех данных файла
+из БД строго по File_ID (таблицы данных, MS_Files, files, saunders).
 """
 
 from __future__ import annotations
@@ -11,24 +15,29 @@ from __future__ import annotations
 import asyncio
 import re
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
 
-from app.api.deps import visible_connection
+from app.api.deps import require_editor, visible_connection
 from app.api.sync import _get_pool_manager
 from app.models.measure_files import (
     MachinesListResponse,
+    MeasureFileDeleteResponse,
     MeasureFileDetail,
     MeasureFileExportRequest,
     MeasureFileListResponse,
+    MeasureFileNativeExportRequest,
     MeasureFileRowsResponse,
 )
 from app.services.audit import log_error, log_operation, resolve_request_user
 from app.services.connections import get_connection_config
 from app.services.measure_files import (
     MeasureFileFilters,
+    delete_file_data,
     ensure_measure_kind,
+    export_file_native,
     export_measure_data,
     get_file_detail,
     list_file_rows,
@@ -265,6 +274,160 @@ async def api_measure_export(
                 error_code=getattr(exc, "code", None),
                 exc=exc,
                 context={"format": payload.format, "machine_name": payload.machine_name},
+            )
+            raise
+
+    return await asyncio.to_thread(_run)
+
+
+@router.post("/{connection_id}/files/{file_id}/export-native")
+async def api_measure_export_native(
+    connection_id: int,
+    file_id: str,
+    request: Request,
+    payload: MeasureFileNativeExportRequest | None = None,
+) -> Response:
+    """Собирает файл выбранного файла измерений в формате его установки.
+
+    Формат определяется типом установки файла: KH7700 -> .dbf, TTS100 /
+    CNA-300 -> .mdt, W2200 / Saunders -> .mdb (несколько таблиц файла).
+    Выгрузка - только данные одного выбранного файла (по File_ID из пути),
+    без служебных полей, добавленных при записи в БД; список файлов в
+    экспорт не входит.
+    """
+    actor = resolve_request_user(request)
+    payload = payload or MeasureFileNativeExportRequest()
+    pool_manager = _get_pool_manager(request)
+
+    def _run() -> Response:
+        try:
+            config = get_connection_config(connection_id)
+            ensure_measure_kind(config.kind)
+            with measure_access(connection_id, "measure_files_native_export"):
+                with pool_manager.checkout(connection_id, config) as db:
+                    exported = export_file_native(
+                        db,
+                        kind=config.kind,
+                        database=payload.database,
+                        file_id=file_id,
+                        tables=payload.tables or None,
+                        data_table=payload.data_table,
+                    )
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="measure_files_native_export",
+                object_name=exported.filename,
+                details={
+                    "format": exported.fmt,
+                    "machine_type": exported.machine_type,
+                    "file_id": exported.file_id,
+                    "tables": exported.tables,
+                    "rows": exported.row_count,
+                    "excluded_columns": exported.excluded_columns,
+                },
+                rows_affected=exported.row_count,
+                duration_ms=exported.duration_ms,
+            )
+            ascii_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", exported.filename).strip("_.") or "export"
+            disposition = (
+                f'attachment; filename="{ascii_name}"; '
+                f"filename*=UTF-8''{quote(exported.filename)}"
+            )
+            return Response(
+                content=exported.content,
+                media_type=exported.media_type,
+                headers={"Content-Disposition": disposition},
+            )
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="measure_files.export_native",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"file_id": file_id},
+            )
+            raise
+
+    return await asyncio.to_thread(_run)
+
+
+@router.delete(
+    "/{connection_id}/files/{file_id}",
+    response_model=MeasureFileDeleteResponse,
+    dependencies=[Depends(require_editor)],
+)
+async def api_measure_delete_file_data(
+    connection_id: int,
+    file_id: str,
+    request: Request,
+    database: str | None = Query(default=None),
+    machines_table: str | None = Query(default=None),
+    file_log_table: str | None = Query(default=None),
+    file_meta_table: str | None = Query(default=None),
+) -> MeasureFileDeleteResponse:
+    """Удаляет все данные выбранного файла из БД - жестко по File_ID.
+
+    Удаляются строки файла в таблицах данных его типа установки (включая
+    архивные и все таблицы Saunders для W2200), копия в MS_Files, строка
+    метаданных files и строка журнала saunders. Совпадение имен файлов
+    не влияет: привязка только по File_ID из пути.
+    """
+    actor = resolve_request_user(request)
+    pool_manager = _get_pool_manager(request)
+    tables = _tables(machines_table, file_log_table, file_meta_table)
+
+    def _run() -> MeasureFileDeleteResponse:
+        try:
+            config = get_connection_config(connection_id)
+            ensure_measure_kind(config.kind)
+            with measure_access(connection_id, "measure_files_delete"):
+                with pool_manager.checkout(connection_id, config) as db:
+                    result = delete_file_data(
+                        db,
+                        kind=config.kind,
+                        database=database,
+                        file_id=file_id,
+                        tables=tables,
+                    )
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="measure_files_delete_data",
+                object_name=f"{result.filename} (File_ID {result.file_id})",
+                details={
+                    "file_id": result.file_id,
+                    "machine_type": result.machine_type,
+                    "data_tables": result.data_tables,
+                    "ms_files": result.ms_files_deleted,
+                    "files": result.files_deleted,
+                    "saunders": result.saunders_deleted,
+                },
+                rows_affected=result.total_deleted,
+                duration_ms=result.duration_ms,
+            )
+            return MeasureFileDeleteResponse(
+                file_id=result.file_id,
+                filename=result.filename,
+                machine_type=result.machine_type,
+                data_tables=result.data_tables,
+                ms_files_deleted=result.ms_files_deleted,
+                files_deleted=result.files_deleted,
+                saunders_deleted=result.saunders_deleted,
+                total_deleted=result.total_deleted,
+                duration_ms=result.duration_ms,
+            )
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="measure_files.delete",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"file_id": file_id},
             )
             raise
 

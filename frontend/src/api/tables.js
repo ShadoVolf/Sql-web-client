@@ -60,3 +60,30 @@ export async function exportTableCsv(connectionId, params) {
   document.body.removeChild(link);
   window.URL.revokeObjectURL(url);
 }
+
+// Экспорт текущей выборки таблицы в Excel .xlsx (Этап 25)
+export async function exportTableXlsx(connectionId, params) {
+  const response = await api.post(
+    '/connections/' + connectionId + '/export/xlsx',
+    {
+      database: params.database || null,
+      table: params.table,
+      sort: params.sort || [],
+      filters: params.filters || [],
+      search: params.search || '',
+    },
+    { responseType: 'blob' }
+  );
+  const blob = new Blob(
+    [response.data],
+    { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }
+  );
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = (params.table || 'export') + '.xlsx';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.URL.revokeObjectURL(url);
+}

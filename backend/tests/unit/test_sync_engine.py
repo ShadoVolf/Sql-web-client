@@ -526,9 +526,7 @@ def test_compare_with_create_target_table(env: dict) -> None:
     # без опции сравнение падает понятной ошибкой
     off = _make_create_task(env, name="compare-off", options={})
     with pytest.raises(AppError) as err:
-        compare_sync_task(
-            get_sync_task(off.id, db_path=env["db"]), env["pool"], db_path=env["db"]
-        )
+        compare_sync_task(get_sync_task(off.id, db_path=env["db"]), env["pool"], db_path=env["db"])
     assert err.value.code == "table_not_found"
 
 

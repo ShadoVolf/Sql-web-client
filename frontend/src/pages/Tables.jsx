@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import DataGrid from '../components/DataGrid.jsx';
 import TableToolbar from '../components/TableToolbar.jsx';
-import { exportTableCsv, fetchRows, saveChanges } from '../api/tables.js';
+import { exportTableCsv, exportTableXlsx, fetchRows, saveChanges } from '../api/tables.js';
 import { useTableSelection } from '../state/table-selection.jsx';
 
 // Грид данных таблицы (P2.6): виртуальная прокрутка, редактирование ячеек,
@@ -120,6 +120,7 @@ export default function Tables() {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [exportingXlsx, setExportingXlsx] = useState(false);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [search, setSearch] = useState('');
@@ -382,6 +383,27 @@ export default function Tables() {
     }
   }, [selection, sort, filters, search]);
 
+  // Экспорт текущей выборки (сортировка/фильтры/поиск) в Excel (Этап 25)
+  const handleExportXlsx = useCallback(async () => {
+    if (!selection) return;
+    setExportingXlsx(true);
+    setError(null);
+    try {
+      await exportTableXlsx(selection.connectionId, {
+        database: selection.database,
+        table: selection.table,
+        sort,
+        filters,
+        search,
+      });
+      setNotice('Экспорт в XLSX выполнен');
+    } catch (err) {
+      setError(err.message || 'Не удалось экспортировать данные в XLSX');
+    } finally {
+      setExportingXlsx(false);
+    }
+  }, [selection, sort, filters, search]);
+
   const loadMore = useCallback(async () => {
     if (unsavedCount > 0) return;
     await loadPages(pagesLoaded + 1, { silent: true });
@@ -463,14 +485,24 @@ export default function Tables() {
               </button>
             </>
           )}
-          <button
-            type="button"
-            className="btn btn-sm btn-outline-success ms-auto"
-            onClick={handleExportCsv}
-            disabled={loading || exporting}
-          >
-            {exporting ? 'Экспорт...' : 'Экспорт в CSV'}
-          </button>
+          <div className="btn-group btn-group-sm ms-auto" role="group" aria-label="Экспорт данных">
+            <button
+              type="button"
+              className="btn btn-outline-success"
+              onClick={handleExportCsv}
+              disabled={loading || exporting || exportingXlsx}
+            >
+              {exporting ? 'Экспорт...' : 'Экспорт в CSV'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-outline-success"
+              onClick={handleExportXlsx}
+              disabled={loading || exporting || exportingXlsx}
+            >
+              {exportingXlsx ? 'Экспорт...' : 'Экспорт в XLSX'}
+            </button>
+          </div>
         </div>
       )}
 

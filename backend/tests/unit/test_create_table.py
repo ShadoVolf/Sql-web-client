@@ -37,9 +37,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 def _table_names(db_path: Path) -> set[str]:
     conn = sqlite3.connect(db_path)
     try:
-        rows = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table'"
-        ).fetchall()
+        rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
         return {row[0] for row in rows}
     finally:
         conn.close()
@@ -60,7 +58,13 @@ def test_create_table_basic(client: TestClient, tmp_path: Path) -> None:
                     "nullable": False,
                     "unique": True,
                 },
-                {"name": "amount", "base_type": "decimal", "precision": 12, "scale": 2, "default": "0"},
+                {
+                    "name": "amount",
+                    "base_type": "decimal",
+                    "precision": 12,
+                    "scale": 2,
+                    "default": "0",
+                },
                 {"name": "note", "base_type": "text", "default": "no note"},
             ],
         },
