@@ -15,6 +15,15 @@ export async function fetchDriverTables(driver) {
   return response.data;
 }
 
+// Справочник установок приемника: оператор выбирает по Name,
+// Machine = machines.IP, M_Type = machines.M_Type.
+export async function fetchDriverMachines(dbConnectionId, machinesTable = null) {
+  const response = await api.get('/driver-write/machines', {
+    params: { db_connection_id: dbConnectionId, machines_table: machinesTable || undefined },
+  });
+  return response.data;
+}
+
 // Запуск драйверной записи файла в БД (в фоне).
 export async function runDriverWrite(payload) {
   const response = await api.post('/driver-write/run', payload);

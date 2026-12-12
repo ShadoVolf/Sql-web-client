@@ -1,7 +1,8 @@
 """REST API драйверной записи файлов установок в БД (Этап 19):
 KH7700/TTS100/W2200/Saunders - таблицы как в Main, имена оператора,
 автосоздание, запись в files/saunders/Run_files/MS_Files, живой лог
-и журнал с очисткой."""
+и журнал с очисткой. Machine/M_Type - установка оператора из справочника
+machines (Machine = machines.IP, M_Type = machines.M_Type)."""
 
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from app.services.driver_write import (
     finish_driver_run,
     get_driver_run,
     list_driver_runs,
+    list_machines_for_write,
     run_driver_write,
     try_start_driver_run,
 )
@@ -55,6 +57,14 @@ class DriverWriteRequest(BaseModel):
     table_overrides: dict[str, str] | None = Field(
         default=None,
         description="Переопределения имен таблиц драйвера (ключи из каталога)",
+    )
+    machine_name: str | None = Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Установка из справочника machines (по Name), выбранная оператором: "
+            "Machine = machines.IP, M_Type = machines.M_Type"
+        ),
     )
 
 
@@ -93,9 +103,29 @@ async def api_list_drivers() -> dict[str, Any]:
                 "file_extensions": list(spec["file_extensions"]),
                 "tables": dict(spec["tables"]),
                 "writes": list(spec["writes"]),
+                "machine_columns": bool(spec.get("machine_columns")),
                 "description": spec["description"],
             }
         )
+    return {"items": items}
+
+
+@router.get("/machines")
+async def api_driver_machines(
+    request: Request,
+    db_connection_id: int = Query(description="Подключение-приемник (MySQL/sqlite)"),
+    machines_table: str | None = Query(
+        default=None, description="Имя таблицы установок (по умолчанию machines)"
+    ),
+) -> dict[str, Any]:
+    """Справочник установок приемника для выбора оператором.
+
+    Оператор выбирает по Name; Machine = machines.IP, M_Type = machines.M_Type.
+    """
+    pool_manager = _get_pool_manager(request)
+    items = await asyncio.to_thread(
+        list_machines_for_write, pool_manager, db_connection_id, machines_table
+    )
     return {"items": items}
 
 
@@ -131,6 +161,17 @@ async def api_run_driver_write(payload: DriverWriteRequest, request: Request) ->
     # Подключения проверяются до регистрации прогона (внешний ключ driver_runs)
     await asyncio.to_thread(get_connection, payload.file_connection_id)
     await asyncio.to_thread(get_connection, payload.db_connection_id)
+    # Драйверы, пишущие Machine/M_Type: установка оператора обязательна
+    machine_name = str(payload.machine_name or "").strip()
+    if DRIVERS[payload.driver].get("machine_columns") and not machine_name:
+        raise AppError(
+            code="machine_not_selected",
+            message=(
+                "Не выбрана установка: значения Machine (IP) и M_Type берутся "
+                "из справочника machines - выберите установку по Name"
+            ),
+            http_status=400,
+        )
     run_id = try_start_driver_run(
         driver=payload.driver,
         file_connection_id=payload.file_connection_id,
@@ -152,6 +193,7 @@ async def api_run_driver_write(payload: DriverWriteRequest, request: Request) ->
                 file_table=payload.file_table,
                 db_connection_id=payload.db_connection_id,
                 table_overrides=payload.table_overrides,
+                machine_name=machine_name or None,
                 user=actor,
                 stop_event=stop_event,
             )

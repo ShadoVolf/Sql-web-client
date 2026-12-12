@@ -9,6 +9,7 @@ import {
   deleteDriverRun,
   fetchDriverLiveLogEntries,
   fetchDriverLiveLogRuns,
+  fetchDriverMachines,
   fetchDriverRuns,
   fetchDrivers,
   runDriverWrite,
@@ -53,6 +54,7 @@ const TABLE_LABELS = {
   saunders: 'saunders (метаданные)',
   ms_files: 'MS_Files (zip копия)',
   run_files: 'Run_files (метаданные)',
+  machines: 'machines (справочник установок)',
   crystal_data: 'crystal data',
   configuration: 'configuration',
   post_process_data: 'post process data',
@@ -73,8 +75,9 @@ function errorMessage(err, fallback) {
 
 // Вкладка «Запись файлов»: драйверная запись файлов установок в MySQL по
 // логике Main (KH7700 dbf, TTS100 mdt, W2200 mdb, Saunders mdb), имена
-// таблиц по умолчанию с переопределением оператором, живой лог и журнал
-// прогонов - оба с очисткой.
+// таблиц по умолчанию с переопределением оператором, Machine/M_Type -
+// установка оператора из справочника machines (Machine = machines.IP,
+// M_Type = machines.M_Type), живой лог и журнал прогонов - оба с очисткой.
 export default function DriverWrite() {
   const [subtab, setSubtab] = useState('run');
 
@@ -92,11 +95,17 @@ export default function DriverWrite() {
   const [fileTable, setFileTable] = useState('');
   const [dbConnId, setDbConnId] = useState('');
   const [overrides, setOverrides] = useState({});
+  const [machines, setMachines] = useState([]);
+  const [machineName, setMachineName] = useState('');
+  const [machinesError, setMachinesError] = useState(null);
 
   const driverSpec = useMemo(
     () => drivers.find((item) => item.key === driver) || null,
     [drivers, driver]
   );
+
+  // Драйверы, пишущие колонки Machine/M_Type: установка выбирается оператором
+  const machineRequired = Boolean(driverSpec?.machine_columns);
 
   const dbConnections = useMemo(
     () =>
@@ -171,6 +180,39 @@ export default function DriverWrite() {
   useEffect(() => {
     setOverrides({});
   }, [driver]);
+
+  // Установки приемника (справочник machines): оператор выбирает по Name,
+  // Machine = machines.IP, M_Type = machines.M_Type
+  const machinesTableOverride = String(overrides.machines || '').trim() || null;
+
+  useEffect(() => {
+    if (!dbConnId) {
+      setMachines([]);
+      setMachineName('');
+      setMachinesError(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const data = await fetchDriverMachines(Number(dbConnId), machinesTableOverride);
+        if (!cancelled) {
+          setMachines(data.items || []);
+          setMachineName('');
+          setMachinesError(null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setMachines([]);
+          setMachineName('');
+          setMachinesError(errorMessage(err, 'Не удалось получить список установок'));
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [dbConnId, machinesTableOverride]);
 
   // ---------- прогон/лог/журнал ----------
   const [runs, setRuns] = useState([]);
@@ -283,6 +325,10 @@ export default function DriverWrite() {
       setError('Выберите драйвер, файл-источник и сервер-приемник');
       return;
     }
+    if (machineRequired && !machineName) {
+      setError('Выберите установку: Machine (IP) и M_Type берутся из справочника machines');
+      return;
+    }
     setBusy(true);
     try {
       const payload = {
@@ -291,6 +337,7 @@ export default function DriverWrite() {
         file_table: fileTable,
         db_connection_id: Number(dbConnId),
       };
+      if (machineName) payload.machine_name = machineName;
       const cleaned = {};
       Object.entries(overrides).forEach(([key, value]) => {
         const trimmed = String(value || '').trim();
@@ -535,7 +582,7 @@ export default function DriverWrite() {
 
               <label className="form-label small mb-1">Сервер-приемник (MySQL / sqlite)</label>
               <select
-                className="form-select form-select-sm mb-3"
+                className="form-select form-select-sm mb-2"
                 value={dbConnId}
                 onChange={(e) => setDbConnId(e.target.value)}
               >
@@ -547,6 +594,37 @@ export default function DriverWrite() {
                   </option>
                 ))}
               </select>
+
+              {dbConnId && (
+                <>
+                  <label className="form-label small mb-1">
+                    Установка (Machine / M_Type)
+                    {machineRequired && <span className="text-danger"> *</span>}
+                  </label>
+                  <select
+                    className="form-select form-select-sm mb-1"
+                    value={machineName}
+                    onChange={(e) => setMachineName(e.target.value)}
+                  >
+                    <option value="">— выберите установку —</option>
+                    {machines.map((m) => (
+                      <option key={`${m.name}|${m.ip}|${m.m_type}`} value={m.name}>
+                        {m.name} — {m.ip || 'без IP'} · M_Type {m.m_type ?? '—'}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="small text-muted mb-2">
+                    Оператор выбирает установку по Name из справочника machines:
+                    в колонку Machine записывается IP установки, в M_Type —
+                    machines.M_Type{machineRequired ? '' : ' (для этого драйвера необязательно)'}.
+                  </div>
+                  {machinesError && (
+                    <div className="alert alert-warning py-1 px-2 small mb-2">
+                      {machinesError}
+                    </div>
+                  )}
+                </>
+              )}
 
               <button type="submit" className="btn btn-sm btn-primary" disabled={busy}>
                 Записать в БД
@@ -792,6 +870,7 @@ export default function DriverWrite() {
                     <th>Драйвер</th>
                     <th>Файл</th>
                     <th>Сервер</th>
+                    <th>Установка</th>
                     <th>Пользователь</th>
                     <th>Начат</th>
                     <th>Статус</th>
@@ -807,6 +886,18 @@ export default function DriverWrite() {
                       <td className="text-nowrap">{run.file_table || '—'}</td>
                       <td className="text-nowrap">
                         {run.db_connection_id != null ? `#${run.db_connection_id}` : '—'}
+                      </td>
+                      <td className="text-nowrap">
+                        {run.stats?.machine_name ? (
+                          <>
+                            {run.stats.machine_name}
+                            {run.stats.Machine ? (
+                              <span className="text-muted"> ({run.stats.Machine})</span>
+                            ) : null}
+                          </>
+                        ) : (
+                          '—'
+                        )}
                       </td>
                       <td className="text-nowrap">{run.user || '—'}</td>
                       <td className="text-nowrap small">

@@ -23,6 +23,10 @@
 Прогон выполняется в фоне, пишет живой лог (LIVE_LOG_STORE + ws_events
 ``bridge_log``) и журнал в driver_runs (с очисткой, выполняющиеся
 прогоны сохраняются) - как у моста Этапа 18.
+
+Значения колонок Machine и M_Type выбираются оператором из справочника
+machines базы-приемника (по Name): Machine = machines.IP,
+M_Type = machines.M_Type.
 """
 
 from __future__ import annotations
@@ -80,6 +84,9 @@ SAUNDERS_SOURCE_TABLES = (
 # Копия данных файла в zip (WriteToMSFiles)
 MS_FILES_ZIP_PREFIX = "filedata"
 
+# Справочник установок оператора: Name -> (IP -> Machine, M_Type)
+DEFAULT_MACHINES_TABLE = "machines"
+
 
 def _drivers_catalog() -> dict[str, dict[str, Any]]:
     """Каталог драйверов: формат файла, таблицы по умолчанию, описание.
@@ -97,8 +104,11 @@ def _drivers_catalog() -> dict[str, dict[str, Any]]:
                 "files": "files",  # FilesUpdate: WriteBD=1
                 "saunders": "saunders",  # dbWrite
                 "ms_files": "MS_Files",  # WriteToMSFiles
+                "machines": DEFAULT_MACHINES_TABLE,  # справочник установок (Machine/M_Type)
             },
             "writes": ("data", "files", "saunders", "ms_files"),
+            # драйвер пишет колонки Machine/M_Type - установка выбирается оператором
+            "machine_columns": True,
             "description": (
                 "DBFWrite/CopyDBF: построчная запись .dbf в таблицу данных; "
                 "метаданные файла в saunders; флаг WriteBD в files; копия в MS_Files"
@@ -113,8 +123,10 @@ def _drivers_catalog() -> dict[str, dict[str, Any]]:
                 "files": "files",
                 "saunders": "saunders",
                 "ms_files": "MS_Files",
+                "machines": DEFAULT_MACHINES_TABLE,
             },
             "writes": ("data", "files", "saunders", "ms_files"),
+            "machine_columns": True,
             "description": (
                 "MDTWrite_1: .mdt читается как DBF (dBase IV), запись в таблицу "
                 "TTS100; метаданные в saunders; флаг WriteBD в files; копия в MS_Files"
@@ -156,6 +168,7 @@ def _drivers_catalog() -> dict[str, dict[str, Any]]:
                 "temperature_table": "temperature table",
                 "files": "files",
                 "saunders": "saunders",
+                "machines": DEFAULT_MACHINES_TABLE,
             },
             "writes": (
                 "crystal_data",
@@ -167,6 +180,7 @@ def _drivers_catalog() -> dict[str, dict[str, Any]]:
                 "files",
                 "saunders",
             ),
+            "machine_columns": True,
             "description": (
                 "MdbWrite.copyDBSaunders: 6 таблиц Access с нормализацией колонок "
                 "(crystal data, configuration, ...); итог: строка в saunders, "
@@ -394,6 +408,110 @@ def _resolve_db_connection(connection_id: int):
     return stored, config
 
 
+# -------------------------------------------------------Справочник установок
+
+
+def _machines_columns(db_adapter: Any, table: str) -> dict[str, str]:
+    """Словарь fold(имя) -> каноническое имя колонок таблицы machines."""
+    return {c.name.casefold(): c.name for c in db_adapter.list_columns(table)}
+
+
+def _require_machines_column(columns: dict[str, str], wanted: str, table: str) -> str:
+    canonical = columns.get(wanted.casefold())
+    if not canonical:
+        raise AppError(
+            code="machines_column_missing",
+            message=f"В таблице установок '{table}' нет колонки '{wanted}'",
+            http_status=400,
+        )
+    return canonical
+
+
+def _ensure_machines_table(db_adapter: Any, table: str) -> None:
+    """Таблица установок должна существовать: Machine/M_Type берутся из нее."""
+    existing = {t.name.casefold() for t in db_adapter.list_tables()}
+    if table.casefold() not in existing:
+        raise AppError(
+            code="machines_table_missing",
+            message=(
+                f"Таблица установок '{table}' не найдена в базе-приемнике: "
+                "значения Machine (IP) и M_Type выбираются из справочника machines"
+            ),
+            http_status=404,
+        )
+
+
+def _load_write_machines(
+    db_adapter: Any,
+    dst_kind: str,
+    table: str,
+) -> list[dict[str, Any]]:
+    """Установки справочника: Name, IP, M_Type, Type, Function (для оператора).
+
+    Оператор выбирает установку по Name; Machine = machines.IP,
+    M_Type = machines.M_Type (как в приеме файлов Main).
+    """
+    _ensure_machines_table(db_adapter, table)
+    columns = _machines_columns(db_adapter, table)
+    name_col = _require_machines_column(columns, "Name", table)
+    ip_col = columns.get("ip")
+    m_type_col = columns.get("m_type")
+    type_col = columns.get("type")
+    function_col = columns.get("function")
+    select_cols = [col for col in (name_col, ip_col, m_type_col, type_col, function_col) if col]
+    result = db_adapter.select(
+        "SELECT "
+        + ", ".join(quote_ident(dst_kind, col) for col in select_cols)
+        + " FROM "
+        + quote_ident(dst_kind, table)
+    )
+    machines: list[dict[str, Any]] = []
+    for values in result.rows:
+        by_column = {col: _param_value(v) for col, v in zip(select_cols, values, strict=False)}
+        machines.append(
+            {
+                "name": by_column.get(name_col),
+                "ip": by_column.get(ip_col) if ip_col else None,
+                "m_type": by_column.get(m_type_col) if m_type_col else None,
+                "type": by_column.get(type_col) if type_col else None,
+                "function": by_column.get(function_col) if function_col else None,
+            }
+        )
+    machines.sort(key=lambda m: str(m["name"] or ""))
+    return machines
+
+
+def list_machines_for_write(
+    pool_manager: ConnectionPoolManager,
+    db_connection_id: int,
+    machines_table: str | None = None,
+) -> list[dict[str, Any]]:
+    """Установки приемника для выбора оператором (список по Name)."""
+    stored_db, db_config = _resolve_db_connection(db_connection_id)
+    table = _safe_table(machines_table or DEFAULT_MACHINES_TABLE)
+    with pool_manager.checkout(db_connection_id, db_config) as db_adapter:
+        return _load_write_machines(db_adapter, stored_db.kind, table)
+
+
+def _resolve_machine(
+    db_adapter: Any,
+    dst_kind: str,
+    table: str,
+    machine_name: str,
+) -> dict[str, Any]:
+    """Установка оператора по Name -> Machine = machines.IP, M_Type = machines.M_Type."""
+    machines = _load_write_machines(db_adapter, dst_kind, table)
+    wanted = str(machine_name).strip()
+    for machine in machines:
+        if str(machine["name"] or "").strip() == wanted:
+            return machine
+    raise AppError(
+        code="machine_not_found",
+        message=f"Установка '{wanted}' не найдена в справочнике '{table}'",
+        http_status=404,
+    )
+
+
 # ----------------------------------------------------------------Выполнение
 
 
@@ -406,6 +524,7 @@ def run_driver_write(
     file_table: str,
     db_connection_id: int,
     table_overrides: dict[str, str] | None = None,
+    machine_name: str | None = None,
     user: str,
     stop_event: Any = None,
 ) -> dict[str, Any]:
@@ -415,6 +534,10 @@ def run_driver_write(
     метаданных файла к строкам (addFilesData), INSERT в таблицы приемника с
     автосозданием, затем служебные записи (saunders/files/Run_files) и
     строка в журнал прогона. Любая ошибка завершает прогон статусом error.
+
+    Значения Machine и M_Type выбираются оператором по Name из справочника
+    machines приемника: Machine = machines.IP, M_Type = machines.M_Type
+    (для драйверов, пишущих эти колонки, выбор обязателен).
     """
     if driver not in DRIVERS:
         raise AppError(
@@ -477,6 +600,32 @@ def run_driver_write(
                 )
             dst_kind = stored_db.kind
 
+            # Установка оператора: Machine = machines.IP, M_Type = machines.M_Type
+            machine: dict[str, Any] | None = None
+            selected = str(machine_name or "").strip()
+            if DRIVERS[driver].get("machine_columns") or selected:
+                if not selected:
+                    raise AppError(
+                        code="machine_not_selected",
+                        message=(
+                            "Не выбрана установка: значения Machine (IP) и M_Type "
+                            "берутся из справочника machines - выберите установку по Name"
+                        ),
+                        http_status=400,
+                    )
+                machine = _resolve_machine(
+                    db_adapter, dst_kind, tables.get("machines", DEFAULT_MACHINES_TABLE), selected
+                )
+                stats["machine_name"] = machine["name"]
+                stats["Machine"] = machine["ip"]
+                stats["M_Type"] = machine["m_type"]
+                driver_log(
+                    run_id,
+                    f"Установка оператора: {machine['name']} -> "
+                    f"Machine={machine['ip']}, M_Type={machine['m_type']}",
+                    phase="prepare",
+                )
+
             if driver in ("kh7700", "tts100"):
                 _write_dbf_driver(
                     run_id,
@@ -488,6 +637,7 @@ def run_driver_write(
                     stats,
                     stop_event,
                     user,
+                    machine,
                 )
             elif driver == "w2200":
                 _write_w2200(
@@ -510,6 +660,7 @@ def run_driver_write(
                     stats,
                     stop_event,
                     user,
+                    machine,
                 )
 
         stats["duration_ms"] = int((monotonic() - started) * 1000)
@@ -697,16 +848,21 @@ def _write_dbf_driver(
     stats: dict[str, Any],
     stop_event: Any,
     user: str,
+    machine: dict[str, Any] | None = None,
 ) -> None:
     """KH7700/TTS100: драйверы DBFWrite/MDTWrite_1 (CopyDBF).
 
     Построчная запись .dbf/.mdt в таблицу данных; к каждой строке
     приписываются метаданные файла (addFilesData); затем dbWrite (saunders),
     FilesUpdate (WriteBD=1) и WriteToMSFiles (zip копия данных).
+    Machine и M_Type строк - из установки, выбранной оператором
+    (machines.IP / machines.M_Type).
     """
     path = file_meta["path"]
     codepage = "cp1251"  # кодировка DBF-файлов установок
     table_data = tables["data"]
+    machine_ip = machine["ip"] if machine else driver.upper()
+    machine_m_type = machine["m_type"] if machine else driver.upper()
 
     driver_log(
         run_id,
@@ -740,13 +896,14 @@ def _write_dbf_driver(
                 if isinstance(value, str):
                     value = value.rstrip()
                 row[fn] = _param_value(value)
-            # addFilesData: метаданные файла в каждой строке (как в Main)
+            # addFilesData: метаданные файла в каждой строке (как в Main);
+            # Machine/M_Type - установка оператора (machines.IP / machines.M_Type)
             row["FileName"] = file_meta["name"]
             row["FileSize"] = file_meta["size"]
             row["File_ID"] = run_id
             row["File_MD5"] = file_meta["md5"]
-            row["M_Type"] = driver.upper()
-            row["Machine"] = driver.upper()
+            row["M_Type"] = machine_m_type
+            row["Machine"] = machine_ip
             rows.append(row)
     finally:
         tbl.close()
@@ -778,11 +935,11 @@ def _write_dbf_driver(
     )
 
     # dbWrite: строка в saunders (FileName, Size, Machine, File_ID, Date)
-    _write_saunders_row(run_id, tables, file_meta, db_adapter, dst_kind, stats, driver)
+    _write_saunders_row(run_id, tables, file_meta, db_adapter, dst_kind, stats, driver, machine)
     # FilesUpdate: флаг WriteBD=1 (файл внесен в БД)
-    _mark_files_written(run_id, tables, file_meta, db_adapter, dst_kind, stats, driver)
+    _mark_files_written(run_id, tables, file_meta, db_adapter, dst_kind, stats, driver, machine)
     # WriteToMSFiles: копия строк в MS_Files (zip)
-    _write_ms_files(run_id, tables, file_meta, db_adapter, dst_kind, stats, rows)
+    _write_ms_files(run_id, tables, file_meta, db_adapter, dst_kind, stats, rows, machine)
 
 
 def _mysql_type_for(value: Any) -> str:
@@ -936,13 +1093,17 @@ def _write_saunders(
     stats: dict[str, Any],
     stop_event: Any,
     user: str,
+    machine: dict[str, Any] | None = None,
 ) -> None:
     """Saunders: драйвер MdbWrite.copyDBSaunders - 6 таблиц Access -> MySQL.
 
     Колонки Saunders-схемы нормализуются (как writeCrystalData: strQCStatus...
     префиксы колонок Access Crystal Data), к строкам добавляются метаданные
-    файла (Name, Size, Machine, MD5, M_Type, File_ID).
+    файла (Name, Size, Machine, MD5, M_Type, File_ID). Machine и M_Type -
+    из установки, выбранной оператором (machines.IP / machines.M_Type).
     """
+    machine_ip = machine["ip"] if machine else "Saunders"
+    machine_m_type = machine["m_type"] if machine else "Saunders"
     with pool_source_connection(file_meta, "mdb") as src_adapter:
         available = {t.name for t in src_adapter.list_tables()}
         for source_name, target_key in SAUNDERS_TABLE_MAP.items():
@@ -968,12 +1129,13 @@ def _write_saunders(
                 row = {}
                 for col, value in zip(src_columns, values, strict=False):
                     row[_saunders_column(col.name)] = _param_value(value)
-                # метаданные файла в каждой строке (как в INSERT Saunders)
+                # метаданные файла в каждой строке (как в INSERT Saunders);
+                # Machine/M_Type - установка оператора (machines.IP/M_Type)
                 row["Name"] = file_meta["name"]
                 row["Size"] = file_meta["size"]
-                row["Machine"] = "Saunders"
+                row["Machine"] = machine_ip
                 row["MD5"] = file_meta["md5"]
-                row["M_Type"] = "Saunders"
+                row["M_Type"] = machine_m_type
                 row["File_ID"] = run_id
                 rows.append(row)
             driver_log(
@@ -1002,8 +1164,8 @@ def _write_saunders(
             )
 
     # Итог драйвера: saunders-строка + флаг WriteBD в files
-    _write_saunders_row(run_id, tables, file_meta, db_adapter, dst_kind, stats, "saunders")
-    _mark_files_written(run_id, tables, file_meta, db_adapter, dst_kind, stats, "saunders")
+    _write_saunders_row(run_id, tables, file_meta, db_adapter, dst_kind, stats, "saunders", machine)
+    _mark_files_written(run_id, tables, file_meta, db_adapter, dst_kind, stats, "saunders", machine)
 
 
 def _saunders_column(name: str) -> str:
@@ -1026,11 +1188,16 @@ def _write_saunders_row(
     dst_kind: str,
     stats: dict[str, Any],
     driver: str,
+    machine: dict[str, Any] | None = None,
 ) -> None:
-    """dbWrite: строка о файле в таблицу saunders (FileName, Size, Machine, File_ID, Date)."""
+    """dbWrite: строка о файле в таблицу saunders (FileName, Size, Machine, File_ID, Date).
+
+    Machine - IP установки, выбранной оператором (machines.IP).
+    """
     table = tables.get("saunders")
     if not table:
         return
+    machine_ip = machine["ip"] if machine else driver.upper()
     created = _ensure_table(
         db_adapter,
         dst_kind,
@@ -1054,7 +1221,7 @@ def _write_saunders_row(
             {
                 "FileName": file_meta["name"],
                 "Size": file_meta["size"],
-                "Machine": driver.upper(),
+                "Machine": machine_ip,
                 "File_ID": run_id,
                 "Date": date_value,
             }
@@ -1073,16 +1240,19 @@ def _mark_files_written(
     dst_kind: str,
     stats: dict[str, Any],
     driver: str,
+    machine: dict[str, Any] | None = None,
 ) -> None:
     """FilesUpdate: вставка/обновление флага WriteBD=1 в таблице files.
 
     В Main файл заранее попадал в files при приемке; здесь файл может быть
     записан без приема, поэтому вставляем строку (Name, Size, MD5, WriteBD=1,
     Date) либо обновляем флаг, если строка с таким MD5 уже есть.
+    Machine_Type - тип установки, выбранной оператором (machines.M_Type).
     """
     table = tables.get("files")
     if not table:
         return
+    machine_m_type = machine["m_type"] if machine else driver.upper()
     created = _ensure_table(
         db_adapter,
         dst_kind,
@@ -1126,7 +1296,7 @@ def _mark_files_written(
                     "Time": datetime.now().strftime("%d.%m.%Y %H:%M:%S"),
                     "Complete": "1",
                     "ProgramID": "0",
-                    "Machine_Type": driver.upper(),
+                    "Machine_Type": machine_m_type,
                     "WriteBD": "1",
                 }
             ],
@@ -1202,11 +1372,18 @@ def _write_ms_files(
     dst_kind: str,
     stats: dict[str, Any],
     rows: list[dict[str, Any]],
+    machine: dict[str, Any] | None = None,
 ) -> None:
-    """WriteToMSFiles: копия данных файла в MS_Files (zip, как FilesUtils.ToZip)."""
+    """WriteToMSFiles: копия данных файла в MS_Files (zip, как FilesUtils.ToZip).
+
+    M_Type и Machine - из установки, выбранной оператором
+    (machines.M_Type / machines.IP).
+    """
     table = tables.get("ms_files")
     if not table:
         return
+    machine_ip = machine["ip"] if machine else stats.get("Machine", "KH7700")
+    machine_m_type = machine["m_type"] if machine else stats.get("M_Type", "KH7700")
     created = _ensure_table(
         db_adapter,
         dst_kind,
@@ -1247,8 +1424,8 @@ def _write_ms_files(
                 "FileType": "DBF",
                 "File_MD5": file_meta["md5"],
                 "File_ID": run_id,
-                "M_Type": stats.get("M_Type", "KH7700"),
-                "Machine": stats.get("Machine", "KH7700"),
+                "M_Type": machine_m_type,
+                "Machine": machine_ip,
                 "Data": zip_buffer.getvalue(),
             }
         ],
