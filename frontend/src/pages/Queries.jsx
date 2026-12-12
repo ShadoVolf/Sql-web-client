@@ -10,6 +10,7 @@ import {
   explainQuery,
   fetchConnectionTree,
   fetchConnections,
+  fetchDatabases,
   fetchQueryHistory,
   fetchQueryLimits,
   rerunQueryHistory,
@@ -43,7 +44,10 @@ export default function Queries() {
   const [result, setResult] = useState(null);
   const [history, setHistory] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [databases, setDatabases] = useState([]);
+  const [databasesLoading, setDatabasesLoading] = useState(false);
   const activeQueryIdRef = useRef(null);
+  const databasesRequestIdRef = useRef(0);
 
   useEffect(() => {
     fetchConnections()
@@ -87,34 +91,64 @@ export default function Queries() {
     loadHistory(connectionId);
   }, [connectionId, loadHistory]);
 
+  // Выпадающий список БД: лёгкий эндпоинт /databases (как во вкладке
+  // «Таблицы»). Раньше список строился по тяжёлому дереву /tree и не
+  // сбрасывался при смене источника: пока MSSQL-дерево грузилось (на нем
+  // секунды - все колонки всех таблиц), в списке оставались базы
+  // предыдущего подключения (например, MySQL), их и выбирали - отсюда
+  // «login failed» 18456 при выполнении запросов (Этап 22.2).
   useEffect(() => {
     if (!connectionId) {
-      setTree(null);
+      setDatabases([]);
       setDatabase('');
       return;
     }
-    fetchConnectionTree(connectionId)
-      .then((data) => {
-        setTree(data);
-        // Автовыбор: сначала БД, сохранённая в параметрах подключения,
-        // затем - первая доступная база дерева. Раньше всегда выбиралась
-        // первая база из списка сервера: для MSSQL это могла быть
-        // недоступная логину база, и выполнение запроса падало
-        // с «login failed» (18456).
-        const nodes = data.databases || [];
-        const available = nodes.filter((dbNode) => !dbNode.error);
-        const savedDb =
-          selectedConn?.params?.database || selectedConn?.database || '';
+    const requestId = ++databasesRequestIdRef.current;
+    setDatabases([]); // чужой список не показываем ни мгновением
+    setDatabasesLoading(true);
+    fetchDatabases(connectionId)
+      .then((names) => {
+        if (requestId !== databasesRequestIdRef.current) return; // ответ устарел
+        const available = (names || []).filter((name) => typeof name === 'string');
+        setDatabases(available);
+        // Автовыбор: БД, сохранённая в параметрах подключения, если она
+        // доступна; иначе первая доступная база выбранного источника
+        const savedDb = selectedConn?.params?.database || '';
         const firstDb =
-          (savedDb && available.some((n) => n.database === savedDb) && savedDb) ||
-          available[0]?.database ||
-          '';
+          (savedDb && available.includes(savedDb) && savedDb) || available[0] || '';
         setDatabase(firstDb);
       })
       .catch(() => {
-        setTree(null);
+        if (requestId !== databasesRequestIdRef.current) return;
+        setDatabases([]);
+        setDatabase('');
+      })
+      .finally(() => {
+        if (requestId === databasesRequestIdRef.current) setDatabasesLoading(false);
       });
   }, [connectionId, selectedConn]);
+
+  // Дерево метаданных грузим только ради автодополнения таблиц/колонок в
+  // редакторе - на выбор БД оно больше не влияет. Старое дерево сбрасываем
+  // сразу, ответ с чужого подключения не может затереть свежий.
+  useEffect(() => {
+    if (!connectionId) {
+      setTree(null);
+      return;
+    }
+    let cancelled = false;
+    setTree(null);
+    fetchConnectionTree(connectionId)
+      .then((data) => {
+        if (!cancelled) setTree(data);
+      })
+      .catch(() => {
+        if (!cancelled) setTree(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [connectionId]);
 
   const { editorSchema, firstTableName } = useMemo(() => {
     const schemaMap = {};
@@ -295,7 +329,7 @@ export default function Queries() {
             ))}
           </select>
 
-          {tree && tree.databases?.length > 0 && (
+          {connectionId && databases.length > 0 && (
             <select
               className="form-select form-select-sm"
               style={{ width: 170 }}
@@ -303,30 +337,16 @@ export default function Queries() {
               onChange={(e) => setDatabase(e.target.value)}
               aria-label="База данных"
             >
-              {tree.databases.map((dbNode) => (
-                <option
-                  key={dbNode.database}
-                  value={dbNode.database}
-                  disabled={Boolean(dbNode.error)}
-                >
-                  {dbNode.database}
-                  {dbNode.error ? ' — недоступна' : ''}
+              {databases.map((name) => (
+                <option key={name} value={name}>
+                  {name}
                 </option>
               ))}
             </select>
           )}
-
-          {(() => {
-            const errNode = (tree?.databases || []).find(
-              (dbNode) => dbNode.database === database && dbNode.error
-            );
-            if (!errNode) return null;
-            return (
-              <span className="small text-warning" title={errNode.error}>
-                база недоступна логину — выберите другую
-              </span>
-            );
-          })()}
+          {connectionId && databasesLoading && (
+            <span className="small text-muted">базы загружаются…</span>
+          )}
         </div>
       </div>
 
