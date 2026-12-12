@@ -22,6 +22,7 @@ from app.services.cross_sync import (
     CROSS_LOG_STORE,
     CROSS_RUN_REGISTRY,
     CROSS_SYNC_KINDS,
+    _parse_limit_rows,
     clear_cross_runs,
     cross_status,
     list_cross_runs,
@@ -77,7 +78,7 @@ async def api_cross_status(payload: dict[str, Any], request: Request) -> dict[st
 
         src_id = int(source["connection_id"])
         config = get_connection_config(src_id)
-        stored = get_connection(src_id)
+        get_connection(src_id)
         with pool_manager.checkout(src_id, config) as adapter:
             tables = [
                 item.name
@@ -98,11 +99,12 @@ async def api_cross_run(payload: dict[str, Any], request: Request) -> dict[str, 
 
     Тело: {"source": {...}, "target": {...}, "tables": [...], "mode":
     "addrows" | "full" | "upsert" | "lot_rk", "stop_on_error": bool,
-    "batch_size": int, "column_map": {"src": "dst"}, "lot_rk_options": {...}}.
-    Элемент tables - строка либо пара {"source", "target"} для режима lot_rk
-    (LotsRKSyncRun: LotRK <-> ИзвещенияЗаказыНомераИзделий). Прогон каждой
-    таблицы - отдельная запись журнала cross_sync_runs; остановка -
-    POST /runs/{run_id}/stop.
+    "batch_size": int, "column_map": {"src": "dst"}, "lot_rk_options": {...},
+    "limit_rows": int}. Элемент tables - строка либо пара {"source", "target"}
+    для режима lot_rk (LotsRKSyncRun: LotRK <-> ИзвещенияЗаказыНомераИзделий).
+    limit_rows - копировать только N первых строк (часть данных, тестовые
+    таблицы; Этап 20). Прогон каждой таблицы - отдельная запись журнала
+    cross_sync_runs; остановка - POST /runs/{run_id}/stop.
     """
     actor = resolve_request_user(request)
     pool_manager = _get_pool_manager(request)
@@ -113,6 +115,7 @@ async def api_cross_run(payload: dict[str, Any], request: Request) -> dict[str, 
     stop_on_error = bool(payload.get("stop_on_error", False))
     batch_size = int(payload.get("batch_size") or 2000)
     column_map = payload.get("column_map") or None
+    limit_rows = _parse_limit_rows(payload)
     lot_rk_options = payload.get("lot_rk_options") or None
     if not isinstance(lot_rk_options, dict):
         lot_rk_options = None
@@ -186,6 +189,7 @@ async def api_cross_run(payload: dict[str, Any], request: Request) -> dict[str, 
                         column_map=column_map,
                         target_table=item.get("target_table"),
                         lot_rk_options=lot_rk_options,
+                        limit_rows=limit_rows,
                     )
                 except Exception as exc:  # noqa: BLE001 - остальные таблицы продолжают
                     logger.error(
@@ -252,12 +256,10 @@ async def api_cross_field_map(
             pool_manager.checkout(int(target_id), dst_config) as dst_adapter,
         ):
             src_columns = [
-                c.name
-                for c in src_adapter.list_columns(resolved_table, database=source_db)
+                c.name for c in src_adapter.list_columns(resolved_table, database=source_db)
             ]
             dst_columns = [
-                c.name
-                for c in dst_adapter.list_columns(resolved_target, database=target_db)
+                c.name for c in dst_adapter.list_columns(resolved_target, database=target_db)
             ]
             db_map = load_field_map_from_db(
                 src_adapter,

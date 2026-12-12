@@ -67,6 +67,9 @@ export default function CrossSync() {
   const [mode, setMode] = useState('addrows');
   const [stopOnError, setStopOnError] = useState(false);
   const [batchSize, setBatchSize] = useState(2000);
+  // Копирование части данных (этап 20): не больше N строк на таблицу,
+  // например для записи данных в тестовую таблицу
+  const [limitRows, setLimitRows] = useState('');
   // Режим lot_rk (LotsRKSyncRun.java): имена таблиц по сторонам и обогащение
   // Этап 14: lot_rk доступен только для пары LotRK <-> ИзвещенияЗаказыНомераИзделий
   const [lotRkMysqlTable, setLotRkMysqlTable] = useState('LotRK');
@@ -97,8 +100,15 @@ export default function CrossSync() {
   // Журнал
   const [runs, setRuns] = useState([]);
 
+  // SQLite (не staging) участвует наравне с серверными СУБД - как источник
+  // и как приемник (этап 20: копирование части данных в другую таблицу,
+  // в том числе MySQL/MSSQL -> SQLite для тестов)
   const serverKinds = useMemo(
-    () => (c) => c.kind === 'mssql' || c.kind === 'mysql',
+    () =>
+      (c) =>
+        c.kind === 'mssql' ||
+        c.kind === 'mysql' ||
+        (c.kind === 'sqlite' && !c.params?.staging),
     []
   );
   const serverConnections = useMemo(() => connections.filter(serverKinds), [connections, serverKinds]);
@@ -110,18 +120,20 @@ export default function CrossSync() {
     fetchConnections()
       .then((items) => {
         setConnections(items);
+        // Автовыбор: источник - MSSQL, иначе MySQL, иначе пользовательский
+        // SQLite; приемник - MySQL, иначе MSSQL, иначе SQLite (этап 20)
         const firstMssql = items.find((c) => c.kind === 'mssql');
         const firstMysql = items.find((c) => c.kind === 'mysql');
-        if (firstMssql) {
-          setSourceId(String(firstMssql.id));
-          setSourceDb(firstMssql.params?.database || '');
-        } else if (firstMysql) {
-          setSourceId(String(firstMysql.id));
-          setSourceDb(firstMysql.params?.database || '');
+        const firstSqlite = items.find((c) => c.kind === 'sqlite' && !c.params?.staging);
+        const defaultSource = firstMssql || firstMysql || firstSqlite;
+        const defaultTarget = firstMysql || firstMssql || firstSqlite;
+        if (defaultSource) {
+          setSourceId(String(defaultSource.id));
+          setSourceDb(defaultSource.params?.database || '');
         }
-        if (firstMysql) {
-          setTargetId(String(firstMysql.id));
-          setTargetDb(firstMysql.params?.database || '');
+        if (defaultTarget) {
+          setTargetId(String(defaultTarget.id));
+          setTargetDb(defaultTarget.params?.database || '');
         }
       })
       .catch((err) => setError(err.message || 'Не удалось загрузить подключения'));
@@ -253,6 +265,7 @@ export default function CrossSync() {
           mode,
           stop_on_error: stopOnError,
           batch_size: Number(batchSize) || 2000,
+          limit_rows: Number(limitRows) > 0 ? Number(limitRows) : null,
           ...(mode === 'lot_rk' ? { lot_rk_options: { lookup: lotRkLookup } } : {}),
         },
         schedule_type: scheduleType,
@@ -314,6 +327,7 @@ export default function CrossSync() {
         mode,
         stop_on_error: stopOnError,
         batch_size: Number(batchSize) || 2000,
+        limit_rows: Number(limitRows) > 0 ? Number(limitRows) : null,
         lot_rk_options: mode === 'lot_rk' ? { lookup: lotRkLookup } : undefined,
       });
       const runIds = (result.runs || []).map((r) => r.run_id);
@@ -467,7 +481,7 @@ export default function CrossSync() {
   return (
     <div className="d-flex flex-column gap-3">
       <div>
-        <h1 className="h4 mb-1">MSSQL ↔ MySQL: перекрестная синхронизация</h1>
+        <h1 className="h4 mb-1">MSSQL ↔ MySQL ↔ SQLite: перекрестная синхронизация</h1>
       </div>
 
       {error && <div className="alert alert-danger py-2 mb-0">{error}</div>}
@@ -478,7 +492,7 @@ export default function CrossSync() {
         <div className="card-body">
           <div className="row g-3 align-items-end">
             <div className="col-md-4">
-              <label className="form-label form-label-sm">Источник (MSSQL или MySQL)</label>
+              <label className="form-label form-label-sm">Источник (MSSQL, MySQL или SQLite)</label>
               <select
                 className="form-select form-select-sm"
                 value={sourceId}
@@ -503,7 +517,7 @@ export default function CrossSync() {
               />
             </div>
             <div className="col-md-4">
-              <label className="form-label form-label-sm">Приемник (MSSQL или MySQL)</label>
+              <label className="form-label form-label-sm">Приемник (MSSQL, MySQL или SQLite)</label>
               <select
                 className="form-select form-select-sm"
                 value={targetId}
@@ -577,6 +591,26 @@ export default function CrossSync() {
                 />
                 <label className="form-check-label small" htmlFor="cross-stop-on-error">
                   Остановить при ошибке (первая ошибка строки прерывает прогон)
+                </label>
+              </div>
+              <div className="d-flex align-items-center gap-2">
+                <input
+                  id="cross-limit-rows"
+                  className="form-control form-control-sm"
+                  type="number"
+                  min="1"
+                  value={limitRows}
+                  onChange={(e) => setLimitRows(e.target.value)}
+                  placeholder="все строки"
+                  title="Максимум строк на таблицу (часть данных, например для тестовой таблицы)"
+                  style={{ maxWidth: 110 }}
+                />
+                <label
+                  className="form-label small mb-0"
+                  htmlFor="cross-limit-rows"
+                  title="Максимум строк на таблицу (часть данных, например для тестовой таблицы)"
+                >
+                  строк на таблицу (часть данных)
                 </label>
               </div>
             </div>

@@ -41,6 +41,7 @@ from typing import Any
 
 from app.core.errors import AppError
 from app.db.adapters.base import ColumnInfo
+from app.db.service_db import open_service_db, service_db_session
 from app.services.alerts import ALERT_CLIENT
 from app.services.audit import log_error, log_operation
 from app.services.connections import get_connection, get_connection_config
@@ -53,11 +54,10 @@ from app.services.sql_dialect import (
     placeholder,
     quote_ident,
 )
-from app.services.sync_control import SyncCancelledError, SyncStopOnError, SyncRunRegistry
+from app.services.sync_control import SyncCancelledError, SyncRunRegistry, SyncStopOnError
 from app.services.sync_convert import convert_value
 from app.services.sync_database import build_create_table_sql
 from app.services.sync_live_log import SyncLiveLogStore
-from app.db.service_db import open_service_db, service_db_session
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +76,7 @@ INSERT_BLOCK = 50  # размер блока транзакции вставки
 # Таблицы по умолчанию (как setTables() в Java: LotRK -> ИзвещенияЗаказыНомераИзделий)
 LOT_RK_MYSQL_TABLE = "LotRK"
 LOT_RK_MSSQL_TABLE = "ИзвещенияЗаказыНомераИзделий"
-LOT_RK_KEY_MYSQL = "ID"   # ключ на стороне mySQL (Java: ArrayList_To_HashMap(Sql_data, "ID"))
+LOT_RK_KEY_MYSQL = "ID"  # ключ на стороне mySQL (Java: ArrayList_To_HashMap(Sql_data, "ID"))
 LOT_RK_KEY_MSSQL = "Код"  # ключ на стороне MSSQL (Java: ArrayList_To_HashMap(RQ_Data, "Код"))
 
 # Пары колонок (mySQL -> MSSQL), аналог LotsFields() из Java:
@@ -90,9 +90,9 @@ LOT_RK_COLUMNS: tuple[tuple[str, str], ...] = (
     ("Извещение", "КодПартииИзвещенияRQ"),
     ("Use", "Включить"),
 )
-LOT_RK_COMPARE_MYSQL = "Извещение"           # поле сравнения на стороне mySQL
+LOT_RK_COMPARE_MYSQL = "Извещение"  # поле сравнения на стороне mySQL
 LOT_RK_COMPARE_MSSQL = "КодПартииИзвещенияRQ"  # поле сравнения на стороне MSSQL
-LOT_RK_USE_MYSQL = "Use"       # признак «включено», переносится вместе с сравнением
+LOT_RK_USE_MYSQL = "Use"  # признак «включено», переносится вместе с сравнением
 LOT_RK_USE_MSSQL = "Включить"
 
 # Таблица обогащения новых строк mySQL (как в Java JoinData): по LotCode ->
@@ -155,6 +155,7 @@ class _CrossRun:
         stop_on_error: bool = False,
         batch_size: int = DEFAULT_BATCH_SIZE,
         column_map: dict[str, str] | None = None,
+        limit_rows: int | None = None,
     ) -> None:
         self.run_id = run_id
         self.source = source
@@ -165,6 +166,8 @@ class _CrossRun:
         self.stop_event = stop_event
         self.stop_on_error = bool(stop_on_error)
         self.batch_size = max(1, int(batch_size))
+        # Лимит строк для копирования «части данных» (тестовые прогоны, Этап 20)
+        self.limit_rows = max(0, int(limit_rows)) if limit_rows else None
         self.stats: dict[str, int] = {
             "processed": 0,
             "inserted": 0,
@@ -178,7 +181,9 @@ class _CrossRun:
 
     def check_stop(self) -> None:
         if self.stop_event is not None and self.stop_event.is_set():
-            raise SyncCancelledError(f"Перекрестная синхронизация #{self.run_id} остановлена пользователем")
+            raise SyncCancelledError(
+                f"Перекрестная синхронизация #{self.run_id} остановлена пользователем"
+            )
 
     def check_error_stop(self) -> None:
         if self.stop_on_error and self.stats["failed"] > 0:
@@ -187,7 +192,14 @@ class _CrossRun:
                 f"«остановка при ошибке»: ошибок строк: {self.stats['failed']}"
             )
 
-    def log(self, message: str, *, level: str = "info", phase: str | None = None, status: str | None = None) -> None:
+    def log(
+        self,
+        message: str,
+        *,
+        level: str = "info",
+        phase: str | None = None,
+        status: str | None = None,
+    ) -> None:
         entry = CROSS_LOG_STORE.append(
             run_id=self.run_id,
             task_id=0,
@@ -262,7 +274,14 @@ def try_start_cross_run(
             cur = conn.execute(
                 "INSERT INTO cross_sync_runs (mode, source_connection_id, target_connection_id, "
                 "source_table, target_table, user) VALUES (?, ?, ?, ?, ?, ?)",
-                (mode, source_connection_id, target_connection_id, source_table, target_table, user),
+                (
+                    mode,
+                    source_connection_id,
+                    target_connection_id,
+                    source_table,
+                    target_table,
+                    user,
+                ),
             )
             run_id = int(cur.lastrowid)
             conn.execute("COMMIT")
@@ -405,7 +424,9 @@ def cross_status(
                     continue
                 source_table = _resolve_table_name(src_adapter, table, source.get("database"))
                 entry["source_table"] = source_table
-                src_columns = src_adapter.list_columns(source_table, database=source.get("database"))
+                src_columns = src_adapter.list_columns(
+                    source_table, database=source.get("database")
+                )
                 entry["primary_key"] = [c.name for c in src_columns if c.primary_key]
                 entry["source_rows"] = _count_rows(
                     src_adapter,
@@ -415,7 +436,9 @@ def cross_status(
                     entry["target_rows"] = 0
                     entry["sync_percent"] = 0
                     entry["recommended_mode"] = "full"
-                    entry["issues"].append("таблицы нет в приемнике: будет создана полная перезаливка")
+                    entry["issues"].append(
+                        "таблицы нет в приемнике: будет создана полная перезаливка"
+                    )
                     continue
                 target_table = _resolve_table_name(dst_adapter, table, target.get("database"))
                 entry["target_table"] = target_table
@@ -475,7 +498,9 @@ def _qualified(kind: str, table: str, database: str | None) -> str:
 # ---------- Прогон перекрестной синхронизации ----------
 
 
-def _column_map(entries: list[ColumnInfo], explicit: dict[str, str] | None) -> list[tuple[str, str]]:
+def _column_map(
+    entries: list[ColumnInfo], explicit: dict[str, str] | None
+) -> list[tuple[str, str]]:
     """Пары (колонка источника -> колонка приемника).
 
     Явная карта имеет приоритет; остальное сопоставляется по именам
@@ -483,9 +508,7 @@ def _column_map(entries: list[ColumnInfo], explicit: dict[str, str] | None) -> l
     """
     mapping: list[tuple[str, str]] = []
     used_targets: set[str] = set()
-    explicit_folded = {
-        str(k).casefold(): str(v) for k, v in (explicit or {}).items() if k and v
-    }
+    explicit_folded = {str(k).casefold(): str(v) for k, v in (explicit or {}).items() if k and v}
     for column in entries:
         target_name = explicit_folded.get(column.name.casefold())
         if target_name is None:
@@ -529,6 +552,7 @@ def run_cross_sync(
     column_map: dict[str, str] | None = None,
     target_table: str | None = None,
     lot_rk_options: dict[str, Any] | None = None,
+    limit_rows: int | None = None,
     db_path: Any = None,
 ) -> dict[str, Any]:
     """Выполняет прогон перекрестной синхронизации одной таблицы.
@@ -541,6 +565,9 @@ def run_cross_sync(
     Для режима lot_rk (LotsRKSyncRun) имена таблиц на сторонах могут
     различаться: table - на стороне источника, target_table - на стороне
     приемника; настройки слияния передаются в lot_rk_options.
+
+    limit_rows - копировать не больше N строк (часть данных, например для
+    тестовой таблицы; Этап 20); None/0 - без ограничения.
     """
     if mode not in CROSS_SYNC_MODES:
         raise AppError(
@@ -566,7 +593,9 @@ def run_cross_sync(
             "table": table,
             "mode": mode,
         }
-        finish_cross_run(run_id, status="dry_run", message="Пробный прогон", stats=dry_stats, db_path=db_path)
+        finish_cross_run(
+            run_id, status="dry_run", message="Пробный прогон", stats=dry_stats, db_path=db_path
+        )
         return dry_stats
 
     stop_event = CROSS_RUN_REGISTRY.register(
@@ -587,11 +616,14 @@ def run_cross_sync(
         stop_on_error=stop_on_error,
         batch_size=batch_size,
         column_map=column_map,
+        limit_rows=limit_rows,
     )
     started = monotonic()
+    limit_note = f", лимит {run.limit_rows} строк" if run.limit_rows else ""
     run.log(
         f"Перекрестная синхронизация #{run_id} запущена: {src_stored.name} ({src_stored.kind})"
-        f" -> {dst_stored.name} ({dst_stored.kind}), таблицы {table} -> {target_table}, режим {mode}",
+        f" -> {dst_stored.name} ({dst_stored.kind}), таблицы {table} -> {target_table},"
+        f" режим {mode}{limit_note}",
         phase="start",
         status="running",
     )
@@ -634,7 +666,17 @@ def run_cross_sync(
                     db_path,
                 )
             else:
-                _run_table(run, src_adapter, src_stored, dst_adapter, dst_stored, source, target, table, db_path)
+                _run_table(
+                    run,
+                    src_adapter,
+                    src_stored,
+                    dst_adapter,
+                    dst_stored,
+                    source,
+                    target,
+                    table,
+                    db_path,
+                )
         duration_ms = int((monotonic() - started) * 1000)
         run_status = "error" if run.stats["failed"] else "ok"
         run.log(
@@ -702,7 +744,13 @@ def run_cross_sync(
             run_id,
             status=run_status,
             message=message,
-            stats={"kind": "cross_sync", "status": run_status, "run_id": run_id, "duration_ms": duration_ms, **run.stats},
+            stats={
+                "kind": "cross_sync",
+                "status": run_status,
+                "run_id": run_id,
+                "duration_ms": duration_ms,
+                **run.stats,
+            },
             db_path=db_path,
         )
         if cancelled:
@@ -725,7 +773,13 @@ def run_cross_sync(
                 db_path=db_path,
             )
         publish_event(
-            {"type": "cross_finished", "cross_run_id": run_id, "table": table, "status": run_status, "message": message},
+            {
+                "type": "cross_finished",
+                "cross_run_id": run_id,
+                "table": table,
+                "status": run_status,
+                "message": message,
+            },
         )
         return {"kind": "cross_sync", "status": run_status, "run_id": run_id, **run.stats}
     except Exception as exc:
@@ -740,7 +794,13 @@ def run_cross_sync(
             run_id,
             status="error",
             message=f"{type(exc).__name__}: {exc}",
-            stats={"kind": "cross_sync", "status": "error", "run_id": run_id, "duration_ms": duration_ms, **run.stats},
+            stats={
+                "kind": "cross_sync",
+                "status": "error",
+                "run_id": run_id,
+                "duration_ms": duration_ms,
+                **run.stats,
+            },
             db_path=db_path,
         )
         log_error(
@@ -753,7 +813,13 @@ def run_cross_sync(
             db_path=db_path,
         )
         publish_event(
-            {"type": "cross_finished", "cross_run_id": run_id, "table": table, "status": "error", "message": str(exc)},
+            {
+                "type": "cross_finished",
+                "cross_run_id": run_id,
+                "table": table,
+                "status": "error",
+                "message": str(exc),
+            },
         )
         raise
     finally:
@@ -785,10 +851,10 @@ def run_cross_sync_job(
     payload совпадает с телом POST /api/cross-sync/run: source/target
     (connection_id, database), tables (строки либо пары {source, target}),
     mode (addrows | full | upsert | lot_rk), stop_on_error, batch_size,
-    column_map, lot_rk_options. Прогон каждой таблицы пишет отдельную запись
-    cross_sync_runs и отдельный живой лог; таблица, которая уже
-    синхронизируется, пропускается (как в ручном запуске из API).
-    Возвращает сводку для job_runs задания.
+    column_map, lot_rk_options, limit_rows (часть данных, Этап 20). Прогон
+    каждой таблицы пишет отдельную запись cross_sync_runs и отдельный
+    живой лог; таблица, которая уже синхронизируется, пропускается (как в
+    ручном запуске из API). Возвращает сводку для job_runs задания.
     """
     source = payload.get("source") or {}
     target = payload.get("target") or {}
@@ -814,6 +880,7 @@ def run_cross_sync_job(
     column_map = payload.get("column_map") or None
     if not isinstance(column_map, dict):
         column_map = None
+    limit_rows = _parse_limit_rows(payload)
     lot_rk_options = payload.get("lot_rk_options") or None
     if not isinstance(lot_rk_options, dict):
         lot_rk_options = None
@@ -881,6 +948,7 @@ def run_cross_sync_job(
                 column_map=column_map,
                 target_table=target_table,
                 lot_rk_options=lot_rk_options,
+                limit_rows=limit_rows,
                 db_path=db_path,
             )
             results.append(
@@ -916,7 +984,9 @@ def run_cross_sync_job(
     ok_count = sum(1 for item in results if item.get("status") == "ok")
     error_count = sum(1 for item in results if item.get("status") == "error")
     stopped_count = sum(1 for item in results if item.get("status") == "stopped")
-    summary_status = "ok" if error_count == 0 and ok_count > 0 else ("error" if error_count else "ok")
+    summary_status = (
+        "ok" if error_count == 0 and ok_count > 0 else ("error" if error_count else "ok")
+    )
     message = (
         f"Таблиц {len(results)}: ok {ok_count}, ошибок {error_count}, "
         f"остановлено {stopped_count}, пропущено {len(skipped)}"
@@ -992,7 +1062,9 @@ def _run_table(
     src_qualified = _qualified(src_kind, source_table, source.get("database"))
 
     target_exists = _table_exists(dst_adapter, table, target.get("database"))
-    target_table = _resolve_table_name(dst_adapter, table, target.get("database")) if target_exists else table
+    target_table = (
+        _resolve_table_name(dst_adapter, table, target.get("database")) if target_exists else table
+    )
     dst_qualified = _qualified(dst_kind, target_table, target.get("database"))
 
     # Таблицы нет в приемнике - создаем по структуре источника, как
@@ -1011,7 +1083,9 @@ def _run_table(
     src_rows = _count_rows(src_adapter, src_qualified)
     # Колонки приемника перечитываются после возможного создания таблицы
     dst_columns: list[ColumnInfo] = (
-        dst_adapter.list_columns(target_table, database=target.get("database")) if target_exists else []
+        dst_adapter.list_columns(target_table, database=target.get("database"))
+        if target_exists
+        else []
     )
 
     # Сопоставление полей (Этап 14, логика SyncLots.java): явная карта ->
@@ -1043,7 +1117,9 @@ def _run_table(
         if map_strategy == "map_table"
         else ""
     )
-    mismatch_note = f"; {map_info['reason']} - сопоставление по именам" if map_info.get("reason") else ""
+    mismatch_note = (
+        f"; {map_info['reason']} - сопоставление по именам" if map_info.get("reason") else ""
+    )
     run.log(
         f"Карта колонок ({len(mapping)}): стратегия {map_strategy}{strategy_note}; "
         f"ключей: {', '.join(c.name for c in src_columns if c.primary_key) or 'нет'}"
@@ -1051,7 +1127,9 @@ def _run_table(
         phase="prepare",
     )
     dst_folds = {c.name.casefold() for c in dst_columns}
-    common_pairs = [(s, t) for s, t in mapping if t.casefold() in dst_folds] if target_exists else mapping
+    common_pairs = (
+        [(s, t) for s, t in mapping if t.casefold() in dst_folds] if target_exists else mapping
+    )
     dst_rows = _count_rows(dst_adapter, dst_qualified) if target_exists else 0
     percent = _sync_percent(src_rows, dst_rows)
     recommended = _recommend_mode(src_rows, dst_rows, percent)
@@ -1070,7 +1148,11 @@ def _run_table(
 
     effective_mode = run.mode
     if run.mode == "addrows" and not target_exists:
-        run.log("Таблицы нет в приемнике: режим addrows заменен на full", level="warning", phase="prepare")
+        run.log(
+            "Таблицы нет в приемнике: режим addrows заменен на full",
+            level="warning",
+            phase="prepare",
+        )
         effective_mode = "full"
 
     primary_keys = [c.name for c in src_columns if c.primary_key]
@@ -1078,7 +1160,16 @@ def _run_table(
     key_target = next((t for s, t in common_pairs if s == key_source), key_source)
 
     if effective_mode == "full":
-        _run_full(run, src_adapter, src_kind, src_qualified, dst_adapter, dst_kind, dst_qualified, common_pairs)
+        _run_full(
+            run,
+            src_adapter,
+            src_kind,
+            src_qualified,
+            dst_adapter,
+            dst_kind,
+            dst_qualified,
+            common_pairs,
+        )
     elif effective_mode == "addrows":
         if not key_source or (target_exists and key_target.casefold() not in dst_folds):
             run.log(
@@ -1086,7 +1177,16 @@ def _run_table(
                 level="warning",
                 phase="prepare",
             )
-            _run_full(run, src_adapter, src_kind, src_qualified, dst_adapter, dst_kind, dst_qualified, common_pairs)
+            _run_full(
+                run,
+                src_adapter,
+                src_kind,
+                src_qualified,
+                dst_adapter,
+                dst_kind,
+                dst_qualified,
+                common_pairs,
+            )
         else:
             _run_addrows(
                 run,
@@ -1279,7 +1379,9 @@ def _run_lot_rk(
 
     # 1. Чтение обеих таблиц (getDataSQL/getDataRQ из Java)
     run.log("Получение данных таблиц и их объединение", phase="read")
-    sql_rows = _lot_rk_read_all(sql_adapter, sql_kind, sql_qualified, sql_cols, sql_key, run.batch_size)
+    sql_rows = _lot_rk_read_all(
+        sql_adapter, sql_kind, sql_qualified, sql_cols, sql_key, run.batch_size
+    )
     rq_rows = _lot_rk_read_all(rq_adapter, rq_kind, rq_qualified, rq_cols, rq_key, run.batch_size)
     run.stats["processed"] += len(sql_rows) + len(rq_rows)
     run.log(f"Строк в mySQL {len(sql_rows)}, в MSSQL {len(rq_rows)}", phase="read")
@@ -1314,7 +1416,12 @@ def _run_lot_rk(
         if rq_row is None:
             # Кода нет в MSSQL - новая строка MSSQL (как в Java: Код=ID,
             # КодПартииЗаказаRQ=LotCode, НомераИзделий=Numbers, Количество=Count)
-            new_rq_rows.append({rq_key: row.get(sql_key), **{rq_c: row.get(sql_c) for sql_c, rq_c in payload_pairs}})
+            new_rq_rows.append(
+                {
+                    rq_key: row.get(sql_key),
+                    **{rq_c: row.get(sql_c) for sql_c, rq_c in payload_pairs},
+                }
+            )
             continue
         rq_value = rq_row.get(rq_compare)
         if rq_value is None or str(rq_value) == "":
@@ -1338,10 +1445,14 @@ def _run_lot_rk(
     lookup_source_name = str(options.get("lookup_source_field") or "LotCode")
     lookup_fields = dict(options.get("lookup_fields") or LOT_RK_LOOKUP_FIELDS)
     sql_lookup_source = _sql_actual(lookup_source_name)
-    rq_lookup_source = next(
-        (rq_c for sql_c, rq_c in payload_pairs if sql_c == sql_lookup_source),
-        None,
-    ) if sql_lookup_source is not None else None
+    rq_lookup_source = (
+        next(
+            (rq_c for sql_c, rq_c in payload_pairs if sql_c == sql_lookup_source),
+            None,
+        )
+        if sql_lookup_source is not None
+        else None
+    )
     lookup_cache: dict[str, dict[str, Any]] = {}
     if lookup_enabled and lookup_table:
         lookup_exists = _table_exists(sql_adapter, lookup_table, sql_spec.get("database"))
@@ -1394,7 +1505,7 @@ def _run_lot_rk(
                     list(chunk),
                 )
                 for values in page.rows:
-                    record = dict(zip(lookup_cols, values))
+                    record = dict(zip(lookup_cols, values, strict=False))
                     cache_key = _lot_rk_text(record.get(lookup_key_actual))
                     if cache_key is not None:
                         lookup_cache[cache_key] = record
@@ -1402,7 +1513,11 @@ def _run_lot_rk(
     # Новые строки mySQL (как в Java JoinData): данные MSSQL + обогащение +
     # значения по умолчанию
     new_sql_rows: list[dict[str, Any]] = []
-    defaults = {actual: value for name, value in LOT_RK_DEFAULTS.items() if (actual := _sql_actual(name)) is not None}
+    defaults = {
+        actual: value
+        for name, value in LOT_RK_DEFAULTS.items()
+        if (actual := _sql_actual(name)) is not None
+    }
     for rq_row in rq_rows:
         run.check_stop()
         key = _lot_rk_text(rq_row.get(rq_key))
@@ -1410,7 +1525,9 @@ def _run_lot_rk(
             continue
         record: dict[str, Any] = {sql_key: rq_row.get(rq_key)}
         record.update({sql_c: rq_row.get(rq_c) for sql_c, rq_c in payload_pairs})
-        lot_code = _lot_rk_text(rq_row.get(rq_lookup_source)) if rq_lookup_source is not None else None
+        lot_code = (
+            _lot_rk_text(rq_row.get(rq_lookup_source)) if rq_lookup_source is not None else None
+        )
         lookup_row = lookup_cache.get(lot_code) if lot_code is not None else None
         # Обогащение из таблицы Извещение: Lot=Name, Customer=Customer,
         # Nomeklature=Spc; значения нет -> пустая строка (как в Java)
@@ -1445,7 +1562,16 @@ def _run_lot_rk(
         dst_columns = _dst_columns(sql_adapter, sql_qualified, sql_kind, pairs)
         rows_values = [[row.get(name) for name in src_columns] for row in new_sql_rows]
         if not run.dry_run:
-            _insert_page(run, sql_adapter, sql_kind, sql_qualified, pairs, rows_values, src_columns, dst_columns)
+            _insert_page(
+                run,
+                sql_adapter,
+                sql_kind,
+                sql_qualified,
+                pairs,
+                rows_values,
+                src_columns,
+                dst_columns,
+            )
 
     # 4. Обновление расхождений в mySQL (UpdateSql из Java: WHERE ID=...)
     if update_sql_rows:
@@ -1494,7 +1620,16 @@ def _run_lot_rk(
         rq_dst_columns = _dst_columns(rq_adapter, rq_qualified, rq_kind, rq_pairs)
         rq_values = [[row.get(name) for name in rq_src_columns] for row in new_rq_rows]
         if not run.dry_run:
-            _insert_page(run, rq_adapter, rq_kind, rq_qualified, rq_pairs, rq_values, rq_src_columns, rq_dst_columns)
+            _insert_page(
+                run,
+                rq_adapter,
+                rq_kind,
+                rq_qualified,
+                rq_pairs,
+                rq_values,
+                rq_src_columns,
+                rq_dst_columns,
+            )
 
     run.log("Освобождение таблицы", phase="finish")
 
@@ -1598,7 +1733,7 @@ def _lot_rk_read_all(
             list(limit_params),
         )
         for values in page.rows:
-            rows.append(dict(zip(columns, values)))
+            rows.append(dict(zip(columns, values, strict=False)))
         if len(page.rows) < batch_size:
             break
         offset += batch_size
@@ -1681,6 +1816,50 @@ def _insert_page(
                     run.check_error_stop()
 
 
+def _parse_limit_rows(payload: dict[str, Any]) -> int | None:
+    """Читает limit_rows из payload запуска: None/0 - без ограничения."""
+    raw = payload.get("limit_rows")
+    if raw in (None, "", 0, "0"):
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int | str):
+        # дробные и нечисловые значения не молча обрезаются, а отклоняются
+        raise AppError(
+            code="invalid_cross_sync_limit",
+            message=f"limit_rows должен быть целым числом больше нуля: {raw!r}",
+            http_status=400,
+        )
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise AppError(
+            code="invalid_cross_sync_limit",
+            message=f"limit_rows должен быть целым числом больше нуля: {raw!r}",
+            http_status=400,
+        ) from None
+    if value <= 0:
+        raise AppError(
+            code="invalid_cross_sync_limit",
+            message=f"limit_rows должен быть целым числом больше нуля: {raw!r}",
+            http_status=400,
+        )
+    return value
+
+
+def _apply_row_limit(run: _CrossRun, rows: list) -> list:
+    """Обрезает страницу строк до остатка лимита limit_rows (Этап 20).
+
+    Копирование «части данных» для тестов: прогон переносит только первые
+    limit_rows строк источника и останавливается.
+    """
+    if run.limit_rows:
+        remaining = run.limit_rows - run.stats["processed"]
+        if remaining <= 0:
+            return []
+        if len(rows) > remaining:
+            return rows[:remaining]
+    return rows
+
+
 def _run_full(
     run: _CrossRun,
     src_adapter: Any,
@@ -1712,13 +1891,21 @@ def _run_full(
         rows = page.rows
         if not rows:
             break
+        rows = _apply_row_limit(run, rows)
+        if not rows:
+            break
         run.stats["processed"] += len(rows)
         if not run.dry_run:
-            _insert_page(run, dst_adapter, dst_kind, dst_qualified, pairs, rows, src_columns, dst_columns)
+            _insert_page(
+                run, dst_adapter, dst_kind, dst_qualified, pairs, rows, src_columns, dst_columns
+            )
         run.log(
             f"Прочитано {run.stats['processed']} строк источника, вставлено {run.stats['inserted']}",
             phase="writing",
         )
+        if run.limit_rows and run.stats["processed"] >= run.limit_rows:
+            run.log(f"Достигнут лимит строк: {run.limit_rows}", phase="writing")
+            break
         if len(rows) < run.batch_size:
             break
         offset += run.batch_size
@@ -1752,7 +1939,9 @@ def _run_addrows(
     while True:
         run.check_stop()
         limit_sql, limit_params = build_limit(src_kind, limit=run.batch_size, offset=offset)
-        where_sql = f" WHERE {quote_ident(src_kind, key_source)} > {ph}" if max_key is not None else ""
+        where_sql = (
+            f" WHERE {quote_ident(src_kind, key_source)} > {ph}" if max_key is not None else ""
+        )
         params: list[Any] = ([max_key] if max_key is not None else []) + list(limit_params)
         page = src_adapter.select(
             f"SELECT {select_list} FROM {src_qualified}{where_sql} ORDER BY {order_sql}{limit_sql}",
@@ -1761,13 +1950,21 @@ def _run_addrows(
         rows = page.rows
         if not rows:
             break
+        rows = _apply_row_limit(run, rows)
+        if not rows:
+            break
         run.stats["processed"] += len(rows)
         if not run.dry_run:
-            _insert_page(run, dst_adapter, dst_kind, dst_qualified, pairs, rows, src_columns, dst_columns)
+            _insert_page(
+                run, dst_adapter, dst_kind, dst_qualified, pairs, rows, src_columns, dst_columns
+            )
         run.log(
             f"Прочитано {run.stats['processed']} новых строк, вставлено {run.stats['inserted']}",
             phase="writing",
         )
+        if run.limit_rows and run.stats["processed"] >= run.limit_rows:
+            run.log(f"Достигнут лимит строк: {run.limit_rows}", phase="writing")
+            break
         if len(rows) < run.batch_size:
             break
         offset += run.batch_size
@@ -1793,7 +1990,9 @@ def _run_upsert(
     where_sql = f"{quote_ident(dst_kind, key_target)} = {ph}"
     from app.services.sql_dialect import build_update_sql
 
-    update_sql = build_update_sql(dst_kind, dst_qualified, set_names, where_sql) if set_names else None
+    update_sql = (
+        build_update_sql(dst_kind, dst_qualified, set_names, where_sql) if set_names else None
+    )
     insert_sql = build_insert_sql(dst_kind, dst_qualified, [t for _, t in pairs])
     order = [key_source] + [c for c in src_columns if c != key_source]
     select_list = ", ".join(quote_ident(src_kind, name) for name in src_columns)
@@ -1807,6 +2006,9 @@ def _run_upsert(
             list(limit_params),
         )
         rows = page.rows
+        if not rows:
+            break
+        rows = _apply_row_limit(run, rows)
         if not rows:
             break
         run.stats["processed"] += len(rows)
