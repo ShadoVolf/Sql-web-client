@@ -101,10 +101,14 @@ export default function Queries() {
         // первая база из списка сервера: для MSSQL это могла быть
         // недоступная логину база, и выполнение запроса падало
         // с «login failed» (18456).
-        const names = (data.databases || []).map((dbNode) => dbNode.database);
+        const nodes = data.databases || [];
+        const available = nodes.filter((dbNode) => !dbNode.error);
         const savedDb =
           selectedConn?.params?.database || selectedConn?.database || '';
-        const firstDb = savedDb && names.includes(savedDb) ? savedDb : names[0] || '';
+        const firstDb =
+          (savedDb && available.some((n) => n.database === savedDb) && savedDb) ||
+          available[0]?.database ||
+          '';
         setDatabase(firstDb);
       })
       .catch(() => {
@@ -306,11 +310,23 @@ export default function Queries() {
                   disabled={Boolean(dbNode.error)}
                 >
                   {dbNode.database}
-                  {dbNode.error ? ` — ${dbNode.error}` : ''}
+                  {dbNode.error ? ' — недоступна' : ''}
                 </option>
               ))}
             </select>
           )}
+
+          {(() => {
+            const errNode = (tree?.databases || []).find(
+              (dbNode) => dbNode.database === database && dbNode.error
+            );
+            if (!errNode) return null;
+            return (
+              <span className="small text-warning" title={errNode.error}>
+                база недоступна логину — выберите другую
+              </span>
+            );
+          })()}
         </div>
       </div>
 
