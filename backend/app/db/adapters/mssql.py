@@ -1,9 +1,39 @@
-"""Адаптер Microsoft SQL Server на базе pyodbc + ODBC Driver 18 (P1.4)."""
+"""Адаптер Microsoft SQL Server: pymssql (без ODBC-драйвера) или pyodbc (P1.4, Этап 22).
+
+Ранее адаптер работал только через pyodbc + Microsoft ODBC Driver 18, и без
+установленного системного ODBC-драйвера подключение падало с ошибкой
+«Драйвер pyodbc не установлен. Установите pyodbc и Microsoft ODBC Driver 18.».
+Теперь по умолчанию используется pymssql: он говорит с сервером по протоколу
+TDS напрямую (FreeTDS внутри пакета), поэтому Microsoft ODBC Driver не нужен
+ни в Linux, ни в Windows. pyodbc остаётся опциональным выбором
+(params.driver_backend = "pyodbc") для окружений, где он уже настроен.
+
+Различия драйверов, учтенные в адаптере:
+
+- плейсхолдеры: сервисы генерируют SQL в стиле qmark (``?``). pyodbc
+  понимает их как есть; для pymssql параметры подставляются в текст
+  запроса литералами (вне строк и комментариев) - формат pyformat самого
+  pymssql не подходит, потому что ``%`` в тексте запроса (LIKE '50%')
+  ломает его подстановку;
+- autocommit: у pyodbc это свойство, у pymssql - метод ``autocommit(bool)``;
+  pymssql держит транзакцию через BEGIN TRAN, а его ``commit()`` при
+  включенном autocommit - тихий no-op, поэтому транзакции переключением
+  autocommit(False) -> commit() -> autocommit(True);
+- таймаут запроса: pymssql задает query_timeout на уровне процесса
+  (``conn._conn.query_timeout``, dbsettime), pyodbc - на каждое выполнение
+  (conn.timeout);
+- отмена: pyodbc отменяет курсор (``cursor.cancel()``), pymssql шлет
+  attention-пакет TDS (``conn._conn.cancel()``);
+- execute: у pymssql ``cursor.execute()`` возвращает None (у pyodbc -
+  курсор), поэтому fetch-методы всегда вызываются на курсоре отдельно.
+"""
 
 from __future__ import annotations
 
+import datetime as _dt
 import re
 from collections.abc import Sequence
+from decimal import Decimal
 from time import monotonic
 from typing import Any
 
@@ -23,13 +53,29 @@ from app.db.adapters.base import (
 )
 from app.db.adapters.sqlite import _split_sql_statements
 
+# Бэкенды MSSQL: pymssql - по умолчанию (не требует Microsoft ODBC Driver),
+# pyodbc - опционально (params.driver_backend, требует ODBC Driver 18)
+MSSQL_BACKENDS = ("pymssql", "pyodbc")
+
+
+def _import_pymssql() -> Any:
+    try:
+        import pymssql
+    except ImportError as exc:
+        raise UnsupportedDriverError(
+            "Драйвер pymssql не установлен. Установите пакет pymssql "
+            "(pip install pymssql) - Microsoft ODBC Driver не требуется."
+        ) from exc
+    return pymssql
+
 
 def _import_pyodbc() -> Any:
     try:
         import pyodbc
     except ImportError as exc:
         raise UnsupportedDriverError(
-            "Драйвер pyodbc не установлен. Установите pyodbc и Microsoft ODBC Driver 18."
+            "Драйвер pyodbc не установлен. Установите pyodbc и Microsoft ODBC "
+            "Driver 18 или используйте драйвер по умолчанию pymssql (без ODBC)."
         ) from exc
     return pyodbc
 
@@ -56,8 +102,91 @@ def _split_mssql_batches(script: str) -> list[str]:
     return statements
 
 
+# ------------------------- Подстановка параметров -------------------------
+
+_TOKEN_RE = re.compile(
+    r"""(?P<line>--[^\n]*)          # однострочный комментарий
+      | (?P<block>/\*.*?\*/)        # многострочный комментарий (нежадный)
+      | (?P<sq>'(?:[^']|'')*')      # строка в одинарных кавычках
+      | (?P<bracket>\[[^\]]*\])     # квотированный идентификатор [..]
+      | (?P<qmark>\?)               # плейсхолдер qmark
+    """,
+    re.VERBOSE | re.DOTALL,
+)
+
+
+def _tokenize_outside_strings(sql: str) -> list[tuple[str, str]]:
+    """Разбивает SQL на токены: (тип, текст) вне строк/комментариев и сами токены.
+
+    Типы: line/block/sq/bracket - защищенные фрагменты (не трогаем), qmark -
+    плейсхолдер, other - остальной текст.
+    """
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    for match in _TOKEN_RE.finditer(sql):
+        if match.start() > pos:
+            tokens.append(("other", sql[pos : match.start()]))
+        kind = match.lastgroup or "other"
+        tokens.append((kind, match.group(0)))
+        pos = match.end()
+    if pos < len(sql):
+        tokens.append(("other", sql[pos:]))
+    return tokens
+
+
+def _quote_mssql_value(value: Any) -> str:
+    """Квотирует значение параметра в T-SQL литерал (клиентская подстановка).
+
+    pymssql подставляет параметры python-форматом: ``%`` в тексте запроса
+    ломает подстановку (``%%`` не раскодируется обратно), а кириллица в
+    значениях зависит от charset соединения. Мы выполняем ту же клиентскую
+    подстановку, что и сам pymssql (_substitute_params в _mssql.pyx), но
+    сами: литералы формируются в UTF-8 (FreeTDS шлет их на сервер как
+    NVARCHAR), строка в N'...' с удвоением одинарных кавычек.
+    """
+    if value is None:
+        return "NULL"
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, _dt.datetime):
+        return "N'" + value.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3] + "'"
+    if isinstance(value, _dt.date):
+        return "N'" + value.isoformat() + "'"
+    text = str(value)
+    return "N'" + text.replace("'", "''") + "'"
+
+
+def _substitute_qmark_params(
+    sql: str,
+    params: Sequence[Any],
+) -> str:
+    """Подставляет qmark-параметры (``?``) литералами прямо в текст запроса.
+
+    ``?`` заменяются только вне строк, комментариев и квотированных
+    идентификаторов. Число параметров обязано совпадать с числом ``?`` -
+    иначе ошибка (защита от частичной подстановки, как у pymssql).
+    """
+    out: list[str] = []
+    index = 0
+    for kind, text in _tokenize_outside_strings(sql):
+        if kind == "qmark":
+            if index >= len(params):
+                raise ValueError(f"Больше плейсхолдеров (?) в SQL, чем параметров: {len(params)}")
+            out.append(_quote_mssql_value(params[index]))
+            index += 1
+        else:
+            out.append(text)
+    if index < len(params):
+        raise ValueError(f"Больше параметров ({len(params)}), чем плейсхолдеров (?) в SQL: {index}")
+    return "".join(out)
+
+
 class MSSQLAdapter(ConnectionAdapter):
-    """Адаптер для Microsoft SQL Server через pyodbc."""
+    """Адаптер для Microsoft SQL Server через pymssql (по умолчанию) или pyodbc."""
 
     kind = "mssql"
 
@@ -65,10 +194,59 @@ class MSSQLAdapter(ConnectionAdapter):
         super().__init__(config)
         self._conn: Any = None
         self._active_cursor: Any = None
+        self._backend: str = (
+            str((config.params or {}).get("driver_backend", "pymssql")).strip().lower()
+        )
+        if self._backend not in MSSQL_BACKENDS:
+            raise UnsupportedDriverError(
+                f"Неизвестный драйвер MSSQL: {self._backend}. "
+                f"Доступны: {', '.join(MSSQL_BACKENDS)}."
+            )
+
+    @property
+    def backend(self) -> str:
+        """Используемый драйвер: pymssql (по умолчанию) или pyodbc."""
+        return self._backend
 
     @property
     def is_connected(self) -> bool:
         return self._conn is not None
+
+    # ------------------------------ Подключение ------------------------------
+
+    def _pymssql_connect_args(self) -> dict[str, Any]:
+        """Аргументы pymssql.connect из конфигурации подключения.
+
+        Шифрование TDS по умолчанию обязательно (encryption='require') - так
+        же, как у ODBC Driver 18 (Encrypt=yes); params.encryption =
+        off/request/default отключает или смягчает требование для старых
+        серверов без TLS. params.tds_version задает версию протокола TDS
+        для старых серверов.
+        """
+        params = self.config.params or {}
+        host = self.config.host or "127.0.0.1"
+        port = str(int(self.config.port or 1433))
+        args: dict[str, Any] = {
+            "server": host,
+            "port": port,
+            "login_timeout": int(max(1, self.config.connect_timeout)),
+            "timeout": int(max(0, self.config.query_timeout)),
+            "autocommit": True,
+            "appname": "Sql-web-client",
+        }
+        if self.config.database:
+            args["database"] = self.config.database
+        if self.config.username:
+            args["user"] = self.config.username
+        if self.config.password:
+            args["password"] = self.config.password
+        encryption = str(params.get("encryption", "require")).strip().lower()
+        if encryption in ("off", "request", "default", "require"):
+            args["encryption"] = encryption
+        tds_version = str(params.get("tds_version") or "").strip()
+        if tds_version:
+            args["tds_version"] = tds_version
+        return args
 
     def _build_conn_str(self) -> str:
         params = self.config.params or {}
@@ -102,6 +280,21 @@ class MSSQLAdapter(ConnectionAdapter):
     def connect(self) -> None:
         if self._conn is not None:
             return
+        if self._backend == "pymssql":
+            self._connect_pymssql()
+        else:
+            self._connect_pyodbc()
+        self._in_transaction = False
+
+    def _connect_pymssql(self) -> None:
+        pymssql = _import_pymssql()
+        try:
+            conn = pymssql.connect(**self._pymssql_connect_args())
+            self._conn = conn
+        except Exception as exc:
+            raise ConnectionFailedError(f"Ошибка подключения к MSSQL: {exc}") from exc
+
+    def _connect_pyodbc(self) -> None:
         pyodbc = _import_pyodbc()
         try:
             conn = pyodbc.connect(
@@ -111,7 +304,6 @@ class MSSQLAdapter(ConnectionAdapter):
             )
             conn.timeout = int(max(0, self.config.query_timeout))
             self._conn = conn
-            self._in_transaction = False
         except Exception as exc:
             raise ConnectionFailedError(f"Ошибка подключения к MSSQL: {exc}") from exc
 
@@ -132,7 +324,10 @@ class MSSQLAdapter(ConnectionAdapter):
         try:
             cur = self._conn.cursor()
             try:
-                cur.execute("SELECT 1").fetchone()
+                # у pymssql cursor.execute() возвращает None (в отличие от
+                # pyodbc), поэтому fetchone вызывается на курсоре отдельно
+                cur.execute("SELECT 1")
+                cur.fetchone()
             finally:
                 cur.close()
             return True
@@ -159,6 +354,8 @@ class MSSQLAdapter(ConnectionAdapter):
         finally:
             if not was_connected:
                 self.close()
+
+    # --------------------------- Метаданные таблиц ---------------------------
 
     def list_databases(self) -> list[str]:
         conn = self._require_conn()
@@ -219,10 +416,14 @@ class MSSQLAdapter(ConnectionAdapter):
             "ORDER BY c.ORDINAL_POSITION"
         )
         params: tuple[Any, ...] = (table_name, schema) if schema else (table_name,)
+        sql_driver, params_driver = self._prepare_sql_params(sql, params)
         try:
             cur = conn.cursor()
             try:
-                cur.execute(sql, params)
+                if params_driver:
+                    cur.execute(sql_driver, params_driver)
+                else:
+                    cur.execute(sql_driver)
                 rows = cur.fetchall()
             finally:
                 cur.close()
@@ -260,10 +461,14 @@ class MSSQLAdapter(ConnectionAdapter):
             "ORDER BY i.name, ic.key_ordinal"
         )
         params: tuple[Any, ...] = (table_name, schema) if schema else (table_name,)
+        sql_driver, params_driver = self._prepare_sql_params(sql, params)
         try:
             cur = conn.cursor()
             try:
-                cur.execute(sql, params)
+                if params_driver:
+                    cur.execute(sql_driver, params_driver)
+                else:
+                    cur.execute(sql_driver)
                 rows = cur.fetchall()
             finally:
                 cur.close()
@@ -288,6 +493,59 @@ class MSSQLAdapter(ConnectionAdapter):
                 f"Ошибка получения индексов таблицы {table} в MSSQL: {exc}"
             ) from exc
 
+    # ------------------------------ Выполнение SQL ------------------------------
+
+    def _prepare_sql_params(
+        self,
+        sql: str,
+        params: Sequence[Any] | dict[str, Any] | None,
+    ) -> tuple[str, Sequence[Any] | dict[str, Any] | None]:
+        """Приводит SQL и параметры к формату выбранного драйвера.
+
+        Сервисы и операторы пишут запросы в стиле qmark (``?``). pyodbc
+        понимает их как есть; для pymssql параметры подставляются в текст
+        запроса литералами (см. _substitute_qmark_params): формат pyformat
+        самого pymssql не подходит, потому что ``%`` в тексте запроса (LIKE
+        '50%', функция FORMAT) ломает его подстановку, а ``%%`` не
+        раскодируется обратно. Словари и пустые параметры передаются
+        драйверу без изменений (именованные плейсхолдеры pyformat).
+        """
+        if self._backend != "pymssql":
+            return sql, params
+        if params is None or isinstance(params, dict):
+            return sql, params
+        if len(params) == 0:
+            return sql, params
+        return _substitute_qmark_params(sql, params), None
+
+    def _set_query_timeout(self, timeout_ms: int | None) -> Any:
+        """Таймаут запроса: pyodbc - через conn.timeout, pymssql - query_timeout.
+
+        Возвращает прежнее значение для восстановления (pyodbc); для pymssql
+        возвращает None: query_timeout назначается на внутреннее соединение и
+        восстанавливать нечего (dbsettime процесс-глобальный, поэтому новое
+        значение действует до следующего явного изменения).
+        """
+        if self._backend == "pyodbc":
+            old = getattr(self._conn, "timeout", 0)
+            if timeout_ms and timeout_ms > 0:
+                self._conn.timeout = max(1, int(timeout_ms / 1000))
+            return old
+        try:
+            inner = getattr(self._conn, "_conn", None)
+            if inner is not None and timeout_ms and timeout_ms > 0:
+                inner.query_timeout = max(1, int(timeout_ms / 1000))
+        except Exception:
+            pass
+        return None
+
+    def _restore_query_timeout(self, old: Any) -> None:
+        if self._backend == "pyodbc" and old is not None:
+            try:
+                self._conn.timeout = old
+            except Exception:
+                pass
+
     def select(
         self,
         sql: str,
@@ -297,17 +555,16 @@ class MSSQLAdapter(ConnectionAdapter):
     ) -> QueryResult:
         conn = self._require_conn()
         started = monotonic()
-        old_timeout = getattr(conn, "timeout", 0)
-        if timeout_ms and timeout_ms > 0:
-            conn.timeout = max(1, int(timeout_ms / 1000))
+        old_timeout = self._set_query_timeout(timeout_ms)
         try:
             cur = conn.cursor()
             self._active_cursor = cur
             try:
-                if params:
-                    cur.execute(sql, params)
+                sql_driver, params_driver = self._prepare_sql_params(sql, params)
+                if params_driver:
+                    cur.execute(sql_driver, params_driver)
                 else:
-                    cur.execute(sql)
+                    cur.execute(sql_driver)
                 columns = [desc[0] for desc in (cur.description or ())]
                 truncated = False
                 if limit is not None and limit >= 0:
@@ -332,7 +589,7 @@ class MSSQLAdapter(ConnectionAdapter):
         except Exception as exc:
             raise QueryExecutionError(f"Ошибка выполнения SELECT в MSSQL: {exc}") from exc
         finally:
-            conn.timeout = old_timeout
+            self._restore_query_timeout(old_timeout)
 
     def execute(
         self,
@@ -343,17 +600,16 @@ class MSSQLAdapter(ConnectionAdapter):
         self._ensure_writable()
         conn = self._require_conn()
         started = monotonic()
-        old_timeout = getattr(conn, "timeout", 0)
-        if timeout_ms and timeout_ms > 0:
-            conn.timeout = max(1, int(timeout_ms / 1000))
+        old_timeout = self._set_query_timeout(timeout_ms)
         try:
             cur = conn.cursor()
             self._active_cursor = cur
             try:
-                if params:
-                    cur.execute(sql, params)
+                sql_driver, params_driver = self._prepare_sql_params(sql, params)
+                if params_driver:
+                    cur.execute(sql_driver, params_driver)
                 else:
-                    cur.execute(sql)
+                    cur.execute(sql_driver)
                 row_count = cur.rowcount if cur.rowcount and cur.rowcount >= 0 else 0
             finally:
                 self._active_cursor = None
@@ -363,7 +619,7 @@ class MSSQLAdapter(ConnectionAdapter):
         except Exception as exc:
             raise QueryExecutionError(f"Ошибка выполнения SQL в MSSQL: {exc}") from exc
         finally:
-            conn.timeout = old_timeout
+            self._restore_query_timeout(old_timeout)
 
     def execute_script(
         self,
@@ -374,10 +630,20 @@ class MSSQLAdapter(ConnectionAdapter):
         statements = _split_mssql_batches(script)
         return [self.execute(stmt, timeout_ms=timeout_ms) for stmt in statements]
 
+    # ------------------------------- Транзакции -------------------------------
+
     def begin(self) -> None:
         conn = self._require_conn()
         try:
-            conn.autocommit = False
+            if self._backend == "pymssql":
+                # autocommit(False) отправляет BEGIN TRAN и снимает флаг
+                # драйвера; повторный вызов при открытой транзакции - no-op.
+                # Снимать autocommit по-другому нельзя: commit() pymssql при
+                # включенном autocommit - тихий no-op, транзакция бы
+                # не зафиксировалась.
+                conn.autocommit(False)
+            else:
+                conn.autocommit = False
             self._in_transaction = True
         except Exception as exc:
             raise QueryExecutionError(f"Ошибка начала транзакции MSSQL: {exc}") from exc
@@ -385,8 +651,15 @@ class MSSQLAdapter(ConnectionAdapter):
     def commit(self) -> None:
         conn = self._require_conn()
         try:
-            conn.commit()
-            conn.autocommit = True
+            if self._backend == "pymssql":
+                # COMMIT TRAN, затем pymssql сразу открывает новый BEGIN TRAN
+                # (контракт PEP 249); autocommit(True) откатывает эту пустую
+                # транзакцию и возвращает соединение в автокоммит
+                conn.commit()
+                conn.autocommit(True)
+            else:
+                conn.commit()
+                conn.autocommit = True
             self._in_transaction = False
         except Exception as exc:
             raise QueryExecutionError(f"Ошибка фиксации транзакции MSSQL: {exc}") from exc
@@ -394,8 +667,12 @@ class MSSQLAdapter(ConnectionAdapter):
     def rollback(self) -> None:
         conn = self._require_conn()
         try:
-            conn.rollback()
-            conn.autocommit = True
+            if self._backend == "pymssql":
+                conn.rollback()
+                conn.autocommit(True)
+            else:
+                conn.rollback()
+                conn.autocommit = True
             self._in_transaction = False
         except Exception as exc:
             raise QueryExecutionError(f"Ошибка отката транзакции MSSQL: {exc}") from exc
@@ -403,7 +680,11 @@ class MSSQLAdapter(ConnectionAdapter):
     def cancel(self) -> bool:
         if self._active_cursor is not None:
             try:
-                self._active_cursor.cancel()
+                if self._backend == "pymssql":
+                    # attention-пакет TDS: сервер прерывает текущий запрос
+                    self._conn._conn.cancel()
+                else:
+                    self._active_cursor.cancel()
                 return True
             except Exception:
                 return False

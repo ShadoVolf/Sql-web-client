@@ -13,8 +13,14 @@ cryptography>=42.0
 openpyxl>=3.1
 python-multipart>=0.0.9
 
+# MSSQL: pymssql - драйвер по умолчанию (Этап 22), говорит с сервером по
+# протоколу TDS напрямую (FreeTDS внутри пакета) и НЕ требует Microsoft
+# ODBC Driver 18 ни в Linux, ни в Windows. pyodbc остается опциональным
+# выбором (params.driver_backend = "pyodbc") для окружений, где ODBC-драйвер
+# уже установлен; в requirements он не входит.
+pymssql>=2.2
+
 # Адаптеры следующих этапов подключаются по мере реализации:
-# pyodbc>=5.0        (MSSQL, P1.4; требует Microsoft ODBC Driver 18)
 # ibm_db>=3.2        (IBM Db2, P1.5)
 dbf>=0.98
 
