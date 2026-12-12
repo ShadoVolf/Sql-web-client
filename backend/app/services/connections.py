@@ -196,6 +196,26 @@ def _ensure_not_service_db(target: str) -> None:
         )
 
 
+def _sqlite_target_is_folder_error(target: str) -> AppError:
+    """Ошибка «выбрана папка вместо файла БД» с подсказкой, что делать.
+
+    Возникает при создании новой БД в режиме одного файла, когда путь
+    указывает на существующий каталог (например, папку выбрали в обозревателе
+    на странице настроек). Режим «Папка» + имя нового файла БД - штатный
+    способ создать БД внутри существующей папки (Этап 24).
+    """
+    return AppError(
+        code="sqlite_target_is_folder",
+        message=(
+            f"Путь указывает на существующую папку, а не на файл БД: {target}. "
+            "Чтобы создать новую БД внутри нее, включите режим «Папка», отметьте "
+            "«Создать новую БД в этой папке» и укажите имя файла, либо впишите "
+            "полный путь к будущему файлу (например /папка/новая.db)"
+        ),
+        http_status=400,
+    )
+
+
 def _create_sqlite_database(file_path: str) -> None:
     """Создает новый файл БД SQLite по указанному пути (Этап 20, Этап 22).
 
@@ -207,6 +227,10 @@ def _create_sqlite_database(file_path: str) -> None:
     """
     candidate = Path(file_path)
     if candidate.exists():
+        if candidate.is_dir():
+            # Выбрана папка вместо файла: раньше это выдавало вводящее в
+            # заблуждение «Файл БД уже существует» (дефект Этапа 24)
+            raise _sqlite_target_is_folder_error(file_path)
         raise AppError(
             code="sqlite_file_exists",
             message=f"Файл БД уже существует: {file_path}",

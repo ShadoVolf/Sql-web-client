@@ -7,6 +7,9 @@ import { browseFileSystem } from '../api/files.js';
 // mode: 'dbf_files' - выбор конкретного файла .dbf/.mdt (аналог dBase IV);
 // mode: 'sqlite_files' - выбор файла БД SQLite или папки (Этап 22).
 // Пустой путь - список корней (/ или диски Windows).
+// onSelect(path, isDir): Этап 24 - вместе с путем передается признак папки,
+// чтобы вызывающий код (например, настройки SQLite) понимал, выбран файл или
+// каталог, и не пытался создать БД поверх существующей папки.
 
 const FILE_EXTENSIONS_BY_MODE = {
   dbf_files: ['.dbf', '.mdt'],
@@ -74,20 +77,21 @@ export default function FileSystemBrowser({ open, mode, title, onCancel, onSelec
 
   function confirmPath() {
     // В режиме файла: сначала проверим, нет ли выбранного файла; в режиме папки
-    // подтверждаем текущий путь как есть.
+    // подтверждаем текущий путь как есть. Второй аргумент onSelect - признак
+    // папки (Этап 24): путь без расширения БД в режиме файла - это папка.
     if (selected && isFileMode && selected.path === pathInput.trim()) {
-      onSelect(selected.path);
+      onSelect(selected.path, false);
       return;
     }
     if (!pathInput.trim()) return;
     if (isFileMode && fileExtensions.some((ext) => pathInput.trim().toLowerCase().endsWith(ext))) {
-      onSelect(pathInput.trim());
+      onSelect(pathInput.trim(), false);
       return;
     }
     // Проверяем путь запросом и выбираем
     load(pathInput.trim());
     if (!isFileMode) {
-      onSelect(pathInput.trim());
+      onSelect(pathInput.trim(), true);
     }
   }
 
@@ -218,15 +222,17 @@ export default function FileSystemBrowser({ open, mode, title, onCancel, onSelec
               disabled={loading}
               onClick={() => {
                 if (isFileMode && selected) {
-                  onSelect(selected.path);
+                  onSelect(selected.path, false);
                 } else if (path) {
-                  onSelect(path);
+                  // Ничего не выбрано в режиме файла: текущий путь - это открытый
+                  // каталог, передаем его вместе с признаком папки (Этап 24)
+                  onSelect(path, true);
                 } else {
                   onCancel();
                 }
               }}
             >
-              {isFileMode ? 'Выбрать файл' : 'Выбрать эту папку'}
+              {isFileMode ? (selected ? 'Выбрать файл' : 'Выбрать эту папку') : 'Выбрать эту папку'}
             </button>
           </div>
         </div>

@@ -263,6 +263,55 @@ def test_create_new_sqlite_in_missing_folder_and_extension(
         get_settings.cache_clear()
 
 
+def test_create_new_sqlite_folder_instead_of_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Этап 24: при создании новой БД в режиме одного файла путь указывает на
+    существующую папку (ее выбрали в обозревателе) - понятная ошибка
+    sqlite_target_is_folder вместо вводящего в заблуждение «Файл БД уже
+    существует» с подсказкой про режим «Папка»."""
+    folder = tmp_path / "storage"
+    folder.mkdir()
+    monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "service.db"))
+    monkeypatch.setenv("MONITOR_ENABLED", "false")
+    get_settings.cache_clear()
+    try:
+        app = create_app()
+        with TestClient(app) as client:
+            resp = client.post(
+                "/api/connections",
+                json={
+                    "name": "folder-as-file",
+                    "kind": "sqlite",
+                    "params": {"file_path": str(folder), "create_new": True},
+                },
+            )
+            assert resp.status_code == 400
+            error = resp.json()["error"]
+            assert error["code"] == "sqlite_target_is_folder"
+            # подсказка упоминает режим «Папка» и имя файла
+            assert "Папка" in error["message"]
+            assert "имя файла" in error["message"]
+
+            # штатный путь: та же папка в режиме «Папка» + имя нового файла
+            resp = client.post(
+                "/api/connections",
+                json={
+                    "name": "folder-ok",
+                    "kind": "sqlite",
+                    "params": {
+                        "folder_path": str(folder),
+                        "create_new": True,
+                        "new_db_name": "fresh",
+                    },
+                },
+            )
+            assert resp.status_code == 201, resp.text
+            assert (folder / "fresh.db").is_file()
+    finally:
+        get_settings.cache_clear()
+
+
 def test_service_db_is_forbidden_as_connection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

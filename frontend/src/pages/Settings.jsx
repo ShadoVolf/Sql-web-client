@@ -93,14 +93,21 @@ function ConnectionForm({ initial, busy, onCancel, onSubmit, onTest }) {
     return 'folders';
   }
 
-  function handleBrowserSelect(path) {
+  function handleBrowserSelect(path, isDir) {
     setBrowserOpen(false);
     if (!path) return;
     setForm((prev) => {
       const next = { ...prev, path };
       if (form.kind === 'sqlite') {
-        // выбран файл .db -> режим одного файла; папка -> режим папки
-        if (/\.(db|sqlite|sqlite3|db3)$/i.test(path)) next.pathMode = 'file';
+        // Этап 24: обозреватель возвращает и файлы, и папки. Файл БД ->
+        // режим одного файла; папка (или путь без расширения БД) -> режим
+        // папки. Раньше папка молча попадала в file_path, и создание новой
+        // БД заканчивалось ошибкой «Файл БД уже существует».
+        if (/\.(db|sqlite|sqlite3|db3)$/i.test(path)) {
+          next.pathMode = 'file';
+        } else {
+          next.pathMode = 'folder';
+        }
       }
       return next;
     });
