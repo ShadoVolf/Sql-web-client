@@ -17,12 +17,13 @@ from app.api.auth import router as auth_router
 from app.api.connections import router as connections_router
 from app.api.cross_sync import router as cross_sync_router
 from app.api.dashboard import router as dashboard_router
-from app.api.files import router as files_router
-from app.api.file_bridge import router as file_bridge_router
 from app.api.driver_write import router as driver_write_router
+from app.api.file_bridge import router as file_bridge_router
+from app.api.files import router as files_router
 from app.api.health import router as health_router
 from app.api.jobs import router as jobs_router
 from app.api.logs import router as logs_router
+from app.api.measure_files import router as measure_files_router
 from app.api.queries import router as queries_router
 from app.api.sync import router as sync_router
 from app.api.system import router as system_router
@@ -146,20 +147,26 @@ async def lifespan(app: FastAPI):
     # Интеграция с Rocket.Chat (Этап 12): базовые значения из config.ini,
     # переопределяются настройками app_settings; отключается в настройках
     app.state.alert_client = ALERT_CLIENT
-    ALERT_CLIENT.reload(AlertSettings(load_alert_settings({
-        "alerts.enabled": "true" if settings.alerts_enabled else "false",
-        "alerts.mode": settings.alerts_mode,
-        "alerts.url": settings.alerts_url,
-        "alerts.token": settings.alerts_token,
-        "alerts.channel": settings.alerts_channel,
-        "alerts.source": settings.alerts_source,
-        "alerts.min_level": settings.alerts_min_level,
-        "alerts.categories": settings.alerts_categories,
-        "alerts.dedup_seconds": str(settings.alerts_dedup_seconds),
-        "alerts.rate_limit_per_minute": str(settings.alerts_rate_limit_per_minute),
-        "alerts.timeout_seconds": str(settings.alerts_timeout_seconds),
-        "alerts.retries": str(settings.alerts_retries),
-    })))
+    ALERT_CLIENT.reload(
+        AlertSettings(
+            load_alert_settings(
+                {
+                    "alerts.enabled": "true" if settings.alerts_enabled else "false",
+                    "alerts.mode": settings.alerts_mode,
+                    "alerts.url": settings.alerts_url,
+                    "alerts.token": settings.alerts_token,
+                    "alerts.channel": settings.alerts_channel,
+                    "alerts.source": settings.alerts_source,
+                    "alerts.min_level": settings.alerts_min_level,
+                    "alerts.categories": settings.alerts_categories,
+                    "alerts.dedup_seconds": str(settings.alerts_dedup_seconds),
+                    "alerts.rate_limit_per_minute": str(settings.alerts_rate_limit_per_minute),
+                    "alerts.timeout_seconds": str(settings.alerts_timeout_seconds),
+                    "alerts.retries": str(settings.alerts_retries),
+                }
+            )
+        )
+    )
 
     logger.info(
         "Старт %s v%s (env=%s, port=%s)",
@@ -274,6 +281,7 @@ def create_app() -> FastAPI:
     app.include_router(alerts_router)
     app.include_router(system_router)
     app.include_router(tables_router)
+    app.include_router(measure_files_router)
     app.include_router(logs_router)
     app.include_router(dashboard_router)
     app.include_router(ws_router)

@@ -1,0 +1,672 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import DataGrid from '../components/DataGrid.jsx';
+import { fetchConnections } from '../api/connections.js';
+import {
+  exportMeasureData,
+  fetchFileDetail,
+  fetchFileRows,
+  fetchMachines,
+  fetchMeasureFiles,
+} from '../api/measureFiles.js';
+
+// Страница «Файлы измерений» (этап 20): просмотр файлов с установок по
+// паттерну Temperature_Measure (DashBoard_New) - выбор файла, карточка
+// установки, строки данных файла и формирование файла по данным БД с
+// выборкой по filename / file_id / machine_name / machine_type.
+
+const PAGE_SIZE = 50;
+const ROWS_PAGE_SIZE = 200;
+
+function errorMessage(err, fallback) {
+  return (
+    err?.response?.data?.error?.message ||
+    (err?.response?.data instanceof Blob ? null : err?.message) ||
+    fallback
+  );
+}
+
+function fileSizeText(value) {
+  if (value === null || value === undefined || value === '') return '—';
+  const size = Number(value);
+  if (Number.isNaN(size)) return String(value);
+  if (size < 1024) return `${size} Б`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} КБ`;
+  return `${(size / 1024 / 1024).toFixed(1)} МБ`;
+}
+
+function downloadBlob(response, fallbackName) {
+  const type = response.headers?.['content-type'] || 'application/octet-stream';
+  const disposition = response.headers?.['content-disposition'] || '';
+  const match = /filename="?([^";]+)"?/.exec(disposition);
+  const blob = new Blob([response.data], { type });
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = match ? match[1] : fallbackName;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.URL.revokeObjectURL(url);
+}
+
+export default function MeasurementFiles() {
+  // Подключения с табличными данными: MySQL / MSSQL / пользовательский SQLite
+  const [connections, setConnections] = useState([]);
+  const [connectionId, setConnectionId] = useState('');
+  const [database, setDatabase] = useState('');
+
+  const [machines, setMachines] = useState([]);
+  const [machineTypes, setMachineTypes] = useState([]);
+
+  // Фильтры журнала файлов: как выбор файла в Temperature_Measure
+  const [machineName, setMachineName] = useState('');
+  const [machineType, setMachineType] = useState('');
+  const [filenameFilter, setFilenameFilter] = useState('');
+  const [fileIdFilter, setFileIdFilter] = useState('');
+
+  const [files, setFiles] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+
+  // Выбранный файл: карточка + строки данных
+  const [detail, setDetail] = useState(null);
+  const [rows, setRows] = useState([]);
+  const [rowsColumns, setRowsColumns] = useState([]);
+  const [rowsTotal, setRowsTotal] = useState(0);
+  const [rowsPage, setRowsPage] = useState(1);
+
+  // Формирование файла
+  const [exportFormat, setExportFormat] = useState('csv');
+  const [includeRows, setIncludeRows] = useState(true);
+
+  const [loading, setLoading] = useState(false);
+  const [rowsLoading, setRowsLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const serverConnections = useMemo(
+    () =>
+      connections.filter(
+        (item) =>
+          (item.kind === 'mysql' || item.kind === 'mssql' || item.kind === 'sqlite') &&
+          !item.params?.staging
+      ),
+    [connections]
+  );
+
+  const loadConnections = useCallback(async () => {
+    try {
+      const items = await fetchConnections();
+      setConnections(items);
+      const first = items.find(
+        (item) =>
+          (item.kind === 'mysql' || item.kind === 'mssql' || item.kind === 'sqlite') &&
+          !item.params?.staging
+      );
+      if (first) setConnectionId((current) => current || String(first.id));
+    } catch (err) {
+      setError(errorMessage(err, 'Не удалось загрузить список подключений'));
+    }
+  }, []);
+
+  useEffect(() => {
+    loadConnections();
+  }, [loadConnections]);
+
+  const loadMachines = useCallback(async (connId, db) => {
+    if (!connId) return;
+    try {
+      const data = await fetchMachines(connId, { database: db || undefined });
+      setMachines(data.items || []);
+    } catch (err) {
+      setMachines([]);
+      setError(errorMessage(err, 'Не удалось загрузить список установок'));
+    }
+  }, []);
+
+  const loadFiles = useCallback(
+    async (connId, db, opts = {}) => {
+      if (!connId) return;
+      setLoading(true);
+      setError('');
+      try {
+        const data = await fetchMeasureFiles(connId, {
+          database: db || undefined,
+          machineName: opts.machineName ?? machineName,
+          machineType: opts.machineType ?? machineType,
+          filename: opts.filename ?? filenameFilter,
+          fileId: opts.fileId ?? fileIdFilter,
+          page: opts.page ?? 1,
+          pageSize: PAGE_SIZE,
+        });
+        setFiles(data.items || []);
+        setTotal(data.total || 0);
+        setPage(opts.page ?? 1);
+        setMachineTypes(data.machine_types || []);
+      } catch (err) {
+        setFiles([]);
+        setTotal(0);
+        setError(errorMessage(err, 'Не удалось загрузить журнал файлов'));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [machineName, machineType, filenameFilter, fileIdFilter]
+  );
+
+  // При смене подключения: сброс выбора и загрузка справочников
+  useEffect(() => {
+    if (!connectionId) return;
+    setDetail(null);
+    setRows([]);
+    setRowsColumns([]);
+    setRowsTotal(0);
+    setMachineName('');
+    setMachineType('');
+    setFilenameFilter('');
+    setFileIdFilter('');
+    setError('');
+    loadMachines(connectionId, database);
+    loadFiles(connectionId, database);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [connectionId]);
+
+  function applyFilters() {
+    setDetail(null);
+    setRows([]);
+    loadFiles(connectionId, database, { page: 1 });
+  }
+
+  function resetFilters() {
+    setMachineName('');
+    setMachineType('');
+    setFilenameFilter('');
+    setFileIdFilter('');
+    setDetail(null);
+    setRows([]);
+    loadFiles(connectionId, database, {
+      page: 1,
+      machineName: '',
+      machineType: '',
+      filename: '',
+      fileId: '',
+    });
+  }
+
+  async function selectFile(item) {
+    setRowsLoading(true);
+    setError('');
+    setNotice('');
+    try {
+      const [fileDetail, fileRows] = await Promise.all([
+        fetchFileDetail(connectionId, item.file_id, { database: database || undefined }),
+        fetchFileRows(connectionId, item.file_id, {
+          database: database || undefined,
+          page: 1,
+          pageSize: ROWS_PAGE_SIZE,
+        }),
+      ]);
+      setDetail(fileDetail);
+      setRowsColumns(fileRows.columns || []);
+      setRows(fileRows.rows || []);
+      setRowsTotal(fileRows.total || 0);
+      setRowsPage(1);
+      setNotice(
+        `Файл ${fileDetail.filename}: ${fileRows.total} строк данных из таблицы «${fileRows.table}»`
+      );
+    } catch (err) {
+      setDetail(null);
+      setRows([]);
+      setError(errorMessage(err, 'Не удалось открыть файл'));
+    } finally {
+      setRowsLoading(false);
+    }
+  }
+
+  async function loadMoreRows() {
+    if (!detail) return;
+    setRowsLoading(true);
+    try {
+      const next = rowsPage + 1;
+      const data = await fetchFileRows(connectionId, detail.file_id, {
+        database: database || undefined,
+        page: next,
+        pageSize: ROWS_PAGE_SIZE,
+      });
+      setRows((current) => [...current, ...(data.rows || [])]);
+      setRowsPage(next);
+    } catch (err) {
+      setError(errorMessage(err, 'Не удалось дозагрузить строки'));
+    } finally {
+      setRowsLoading(false);
+    }
+  }
+
+  async function handleExport() {
+    setExporting(true);
+    setError('');
+    setNotice('');
+    try {
+      const response = await exportMeasureData(connectionId, {
+        database: database || undefined,
+        machineName,
+        machineType,
+        filename: filenameFilter,
+        fileId: fileIdFilter,
+        includeRows,
+        format: exportFormat,
+      });
+      downloadBlob(response, `measure_data.${exportFormat}`);
+      setNotice(`Файл сформирован (${exportFormat.toUpperCase()}, текущая выборка)`);
+    } catch (err) {
+      // Ошибка приходит как blob - читаем текст
+      let message = 'Не удалось сформировать файл';
+      if (err?.response?.data instanceof Blob) {
+        try {
+          const parsed = JSON.parse(await err.response.data.text());
+          message = parsed?.error?.message || message;
+        } catch {
+          /* оставляем стандартный текст */
+        }
+      } else {
+        message = errorMessage(err, message);
+      }
+      setError(message);
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  const columnDefs = useMemo(
+    () =>
+      rowsColumns.map((name) => ({
+        field: name,
+        headerName: name,
+        minWidth: 110,
+      })),
+    [rowsColumns]
+  );
+
+  const pagesTotal = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const selectedConnection = serverConnections.find((item) => String(item.id) === connectionId);
+  const needsDatabase = selectedConnection && selectedConnection.kind !== 'sqlite';
+
+  return (
+    <div className="d-flex flex-column gap-3">
+      <div className="card">
+        <div className="card-header fw-semibold">Файлы измерений с установок</div>
+        <div className="card-body">
+          <p className="text-muted small mb-3">
+            Выборка повторяет рабочий проект измерений: журнал файлов установок, справочник
+            установок и строки данных файла из таблицы его типа (KH7700 / Transat / Saunders /
+            ТЧХ2200). Формирование файла по данным БД выполняется с выборкой по filename /
+            file_id / machine_name / machine_type.
+          </p>
+          <div className="row g-2 align-items-end">
+            <div className="col-md-4">
+              <label className="form-label form-label-sm mb-1">Подключение к базе данных</label>
+              <select
+                className="form-select form-select-sm"
+                value={connectionId}
+                onChange={(event) => setConnectionId(event.target.value)}
+              >
+                {serverConnections.length === 0 && <option value="">Нет доступных подключений</option>}
+                {serverConnections.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name} ({item.kind})
+                  </option>
+                ))}
+              </select>
+            </div>
+            {needsDatabase && (
+              <div className="col-md-3">
+                <label className="form-label form-label-sm mb-1">База данных</label>
+                <input
+                  type="text"
+                  className="form-control form-control-sm"
+                  value={database}
+                  placeholder="например, coordinator"
+                  onChange={(event) => setDatabase(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      setDetail(null);
+                      loadMachines(connectionId, database);
+                      loadFiles(connectionId, database, { page: 1 });
+                    }
+                  }}
+                />
+              </div>
+            )}
+            <div className="col-md-2">
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={!connectionId || loading}
+                onClick={() => {
+                  setDetail(null);
+                  loadMachines(connectionId, database);
+                  loadFiles(connectionId, database, { page: 1 });
+                }}
+              >
+                Обновить
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-header d-flex justify-content-between align-items-center">
+          <span className="fw-semibold">Установки (Function = Measure)</span>
+          <span className="badge text-bg-secondary">{machines.length}</span>
+        </div>
+        <div className="card-body p-0">
+          <div className="table-responsive">
+            <table className="table table-sm table-hover align-middle mb-0">
+              <thead>
+                <tr>
+                  <th>Установка</th>
+                  <th>Тип</th>
+                  <th>IP</th>
+                  <th>Серийный №</th>
+                  <th>M_Type</th>
+                  <th>Поверка, дн.</th>
+                </tr>
+              </thead>
+              <tbody>
+                {machines.map((machine) => (
+                  <tr key={`${machine.id}-${machine.name}`}>
+                    <td className="fw-semibold">{machine.name}</td>
+                    <td>{machine.type || '—'}</td>
+                    <td className="font-monospace">{machine.ip || '—'}</td>
+                    <td>{machine.serial_n || '—'}</td>
+                    <td>{machine.m_type || '—'}</td>
+                    <td>
+                      {machine.poverka === null || machine.poverka === undefined
+                        ? 'Не поверяется'
+                        : machine.poverka}
+                    </td>
+                  </tr>
+                ))}
+                {machines.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="text-muted text-center py-3">
+                      Установки не найдены (нужны таблицы machines / saunders как в базе
+                      измерений)
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-header d-flex justify-content-between align-items-center">
+          <span className="fw-semibold">Журнал файлов установок</span>
+          {total > 0 && (
+            <span className="badge text-bg-secondary">
+              Показано {files.length} из {total}
+            </span>
+          )}
+        </div>
+        <div className="card-body">
+          <div className="row g-2 align-items-end mb-3">
+            <div className="col-md-3">
+              <label className="form-label form-label-sm mb-1">Установка</label>
+              <select
+                className="form-select form-select-sm"
+                value={machineName}
+                onChange={(event) => setMachineName(event.target.value)}
+              >
+                <option value="">Все установки</option>
+                {machines.map((machine) => (
+                  <option key={machine.name} value={machine.name}>
+                    {machine.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="col-md-2">
+              <label className="form-label form-label-sm mb-1">Тип установки</label>
+              <select
+                className="form-select form-select-sm"
+                value={machineType}
+                onChange={(event) => setMachineType(event.target.value)}
+              >
+                <option value="">Все типы</option>
+                {machineTypes.map((type) => (
+                  <option key={type} value={type}>
+                    {type}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="col-md-3">
+              <label className="form-label form-label-sm mb-1">Имя файла (часть)</label>
+              <input
+                type="text"
+                className="form-control form-control-sm"
+                value={filenameFilter}
+                placeholder="поиск по имени файла"
+                onChange={(event) => setFilenameFilter(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') applyFilters();
+                }}
+              />
+            </div>
+            <div className="col-md-2">
+              <label className="form-label form-label-sm mb-1">File ID</label>
+              <input
+                type="text"
+                className="form-control form-control-sm"
+                value={fileIdFilter}
+                placeholder="123"
+                onChange={(event) => setFileIdFilter(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') applyFilters();
+                }}
+              />
+            </div>
+            <div className="col-md-2 d-flex gap-2">
+              <button
+                type="button"
+                className="btn btn-sm btn-primary flex-grow-1"
+                onClick={applyFilters}
+                disabled={!connectionId || loading}
+              >
+                Найти
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary"
+                onClick={resetFilters}
+                disabled={!connectionId || loading}
+              >
+                Сброс
+              </button>
+            </div>
+          </div>
+
+          {error && <div className="alert alert-danger py-2 mb-0">{error}</div>}
+          {notice && !error && <div className="alert alert-success py-2 mb-0">{notice}</div>}
+          {loading && <div className="text-muted small mb-2">Загрузка...</div>}
+
+          <div className="table-responsive">
+            <table className="table table-sm table-hover align-middle mb-0">
+              <thead>
+                <tr>
+                  <th>File_ID</th>
+                  <th>Имя файла</th>
+                  <th>Дата</th>
+                  <th>Установка</th>
+                  <th>Тип</th>
+                  <th>Серийный №</th>
+                  <th>Размер</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {files.map((item) => (
+                  <tr
+                    key={String(item.file_id)}
+                    className={detail && detail.file_id === item.file_id ? 'table-active' : ''}
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => selectFile(item)}
+                  >
+                    <td className="font-monospace">{item.file_id}</td>
+                    <td className="fw-semibold">{item.filename}</td>
+                    <td>{item.date || '—'}</td>
+                    <td>{item.machine_name || '—'}</td>
+                    <td>{item.machine_type || '—'}</td>
+                    <td>{item.machine_serial || '—'}</td>
+                    <td>{fileSizeText(item.size)}</td>
+                    <td className="text-end">
+                      {Number(item.archive) !== 0 && (
+                        <span className="badge text-bg-danger" title="Файл в архиве">
+                          Архив
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+                {files.length === 0 && !loading && (
+                  <tr>
+                    <td colSpan={8} className="text-muted text-center py-3">
+                      Файлы не найдены
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {pagesTotal > 1 && (
+            <div className="d-flex align-items-center gap-2 mt-2">
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary"
+                disabled={page <= 1 || loading}
+                onClick={() => loadFiles(connectionId, database, { page: page - 1 })}
+              >
+                Назад
+              </button>
+              <span className="text-muted small">
+                Страница {page} из {pagesTotal}
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary"
+                disabled={page >= pagesTotal || loading}
+                onClick={() => loadFiles(connectionId, database, { page: page + 1 })}
+              >
+                Вперёд
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {detail && (
+        <div className="card">
+          <div className="card-header fw-semibold">
+            Данные файла {detail.filename}{' '}
+            <span className="badge text-bg-secondary">File_ID {detail.file_id}</span>{' '}
+            {detail.data_table && (
+              <span className="badge text-bg-info">таблица: {detail.data_table}</span>
+            )}
+          </div>
+          <div className="card-body">
+            <div className="d-flex flex-wrap gap-2 mb-3">
+              <span className="badge text-bg-light border">
+                Установка: {detail.machine?.name || '—'}
+              </span>
+              <span className="badge text-bg-light border">
+                Тип: {detail.machine?.type || '—'}
+              </span>
+              <span className="badge text-bg-light border">
+                Серийный №: {detail.machine?.serial_n || '—'}
+              </span>
+              <span className="badge text-bg-light border">Размер: {fileSizeText(detail.size)}</span>
+              <span className="badge text-bg-light border">
+                Поверка, дн.: {detail.machine?.poverka ?? 'Не поверяется'}
+              </span>
+              {Number(detail.archive) !== 0 && (
+                <span className="badge text-bg-danger">Архив (Archive ≠ 0)</span>
+              )}
+              <span className="badge text-bg-light border">Строк данных: {detail.data_rows_total}</span>
+            </div>
+            {rowsLoading && <div className="text-muted small mb-2">Загрузка строк данных...</div>}
+            {rowsColumns.length > 0 && (
+              <div style={{ height: 420 }}>
+                <DataGrid columnDefs={columnDefs} rowData={rows} readOnly />
+              </div>
+            )}
+            {rowsTotal > rows.length && (
+              <div className="mt-2">
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-secondary"
+                  onClick={loadMoreRows}
+                  disabled={rowsLoading}
+                >
+                  Загрузить ещё (показано {rows.length} из {rowsTotal})
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div className="card">
+        <div className="card-header fw-semibold">Формирование файла по данным БД</div>
+        <div className="card-body">
+          <p className="text-muted small">
+            Данные выбираются по текущим фильтрам: имя файла, File ID, установка и тип
+            установки. Со строками данных - для каждого выбранного файла выгружаются строки его
+            таблицы данных; без строк - только список файлов.
+          </p>
+          <div className="row g-2 align-items-end">
+            <div className="col-md-3">
+              <label className="form-label form-label-sm mb-1">Формат</label>
+              <select
+                className="form-select form-select-sm"
+                value={exportFormat}
+                onChange={(event) => setExportFormat(event.target.value)}
+              >
+                <option value="csv">CSV (UTF-8)</option>
+                <option value="xlsx">XLSX (Excel)</option>
+              </select>
+            </div>
+            <div className="col-md-3">
+              <div className="form-check">
+                <input
+                  className="form-check-input"
+                  type="checkbox"
+                  id="includeRows"
+                  checked={includeRows}
+                  onChange={(event) => setIncludeRows(event.target.checked)}
+                />
+                <label className="form-check-label" htmlFor="includeRows">
+                  Включить строки данных файлов
+                </label>
+              </div>
+            </div>
+            <div className="col-md-3">
+              <button
+                type="button"
+                className="btn btn-sm btn-success"
+                onClick={handleExport}
+                disabled={!connectionId || exporting || total === 0}
+              >
+                {exporting ? 'Формирование...' : 'Сформировать файл'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

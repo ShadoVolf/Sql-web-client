@@ -8,6 +8,7 @@ import Files from './pages/Files.jsx';
 import Jobs from './pages/Jobs.jsx';
 import Login from './pages/Login.jsx';
 import Logs from './pages/Logs.jsx';
+import MeasurementFiles from './pages/MeasurementFiles.jsx';
 import Placeholder from './pages/Placeholder.jsx';
 import Queries from './pages/Queries.jsx';
 import Resources from './pages/Resources.jsx';
@@ -49,6 +50,7 @@ export default function App() {
             <Route path="/tables" element={<Tables />} />
             <Route path="/queries" element={<Queries />} />
             <Route path="/files" element={<Files />} />
+            <Route path="/measure-files" element={<MeasurementFiles />} />
             <Route path="/file-bridge" element={<FileBridge />} />
             <Route path="/driver-write" element={<DriverWrite />} />
             <Route path="/jobs" element={<Jobs />} />
