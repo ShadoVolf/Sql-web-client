@@ -13,8 +13,7 @@ from app.main import create_app
 def _prepare_sample_sqlite(path: Path) -> None:
     conn = sqlite3.connect(path)
     try:
-        conn.executescript(
-            """
+        conn.executescript("""
             CREATE TABLE departments (
                 id INTEGER PRIMARY KEY,
                 title TEXT NOT NULL
@@ -25,8 +24,7 @@ def _prepare_sample_sqlite(path: Path) -> None:
                 full_name TEXT NOT NULL
             );
             CREATE INDEX idx_emp_name ON employees (full_name);
-            """
-        )
+            """)
         conn.commit()
     finally:
         conn.close()

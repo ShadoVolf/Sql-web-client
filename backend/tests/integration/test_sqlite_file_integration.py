@@ -49,8 +49,7 @@ def source_db(tmp_path: Path) -> Path:
     db_file = tmp_path / f"it_src_{uuid.uuid4().hex[:8]}.db"
     conn = sqlite3.connect(db_file)
     try:
-        conn.executescript(
-            """
+        conn.executescript("""
             -- INT (не INTEGER) у ключа: НЕ rowid-алиас, PRIMARY KEY получает реальный индекс
             CREATE TABLE parts (
                 id INT NOT NULL,
@@ -64,8 +63,7 @@ def source_db(tmp_path: Path) -> Path:
                 (1, 'РК507-98.415М-220', 1250.50, '2026-12-01 10:00:00'),
                 (2, 'РК457-96.320М-110', 980.00, '2026-12-02 11:30:00'),
                 (3, 'РК452-96.310М-050', 762.25, '2026-12-03 12:45:00');
-            """
-        )
+            """)
         conn.commit()
     finally:
         conn.close()
@@ -80,8 +78,7 @@ def _create_target(target_file: Path) -> None:
     """Пустая таблица-приёмник: синхронизация требует существующую структуру."""
     conn = sqlite3.connect(target_file)
     try:
-        conn.execute(
-            """
+        conn.execute("""
             CREATE TABLE parts (
                 id INT NOT NULL,
                 title TEXT NOT NULL,
@@ -89,8 +86,7 @@ def _create_target(target_file: Path) -> None:
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (id)
             )
-            """
-        )
+            """)
         conn.commit()
     finally:
         conn.close()

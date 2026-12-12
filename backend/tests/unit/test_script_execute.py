@@ -54,15 +54,13 @@ def test_execute_script_multiple_results_and_error_index(
 
             resp = client.post(
                 f"/api/connections/{conn_id}/script",
-                json={
-                    "sql": """
+                json={"sql": """
                         CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT);
                         INSERT INTO notes (id, body) VALUES (1, 'one'), (2, 'two');
                         GO
                         SELECT id, body FROM notes ORDER BY id;
                         SELECT COUNT(*) AS total FROM notes;
-                    """
-                },
+                    """},
             )
             assert resp.status_code == 200
             body = resp.json()
@@ -75,13 +73,11 @@ def test_execute_script_multiple_results_and_error_index(
 
             err_resp = client.post(
                 f"/api/connections/{conn_id}/script",
-                json={
-                    "sql": """
+                json={"sql": """
                         SELECT 1;
                         SELECT * FROM nonexistent_table;
                         SELECT 3;
-                    """
-                },
+                    """},
             )
             assert err_resp.status_code == 400
             err = err_resp.json()["error"]

@@ -14,8 +14,7 @@ from app.services.audit import list_operation_log
 def _prepare_target_db(path: Path) -> None:
     conn = sqlite3.connect(path)
     try:
-        conn.executescript(
-            """
+        conn.executescript("""
             CREATE TABLE products (
                 id INTEGER PRIMARY KEY,
                 name TEXT NOT NULL,
@@ -25,8 +24,7 @@ def _prepare_target_db(path: Path) -> None:
                 (1, 'Яблоко, сорт "Антоновка"', 120.5),
                 (2, 'Груша', 150.0),
                 (3, 'Яблоко красное', 140.0);
-            """
-        )
+            """)
         conn.commit()
     finally:
         conn.close()

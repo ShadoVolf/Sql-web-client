@@ -14,15 +14,13 @@ from app.services.audit import list_error_log, list_operation_log
 def _prepare_target_db(path: Path) -> None:
     conn = sqlite3.connect(path)
     try:
-        conn.executescript(
-            """
+        conn.executescript("""
             CREATE TABLE items (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 title TEXT NOT NULL UNIQUE
             );
             INSERT INTO items (title) VALUES ('first'), ('second');
-            """
-        )
+            """)
         conn.commit()
     finally:
         conn.close()

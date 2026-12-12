@@ -15,15 +15,13 @@ from app.main import create_app
 def _prepare_db(path: Path) -> None:
     conn = sqlite3.connect(path)
     try:
-        conn.executescript(
-            """
+        conn.executescript("""
             CREATE TABLE records (id INTEGER PRIMARY KEY, label TEXT NOT NULL, active INTEGER NOT NULL);
             INSERT INTO records (id, label, active) VALUES
               (1, 'alpha', 1),
               (2, 'beta', 1),
               (3, 'gamma', 0);
-            """
-        )
+            """)
         conn.commit()
     finally:
         conn.close()

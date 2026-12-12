@@ -15,8 +15,7 @@ from app.services.values import humanize_query_error
 def _prepare(path: Path) -> None:
     conn = sqlite3.connect(path)
     try:
-        conn.executescript(
-            """
+        conn.executescript("""
             CREATE TABLE dept (id INTEGER PRIMARY KEY);
             INSERT INTO dept (id) VALUES (1);
             CREATE TABLE people (
@@ -27,8 +26,7 @@ def _prepare(path: Path) -> None:
                 note TEXT NOT NULL,
                 dept_id INTEGER REFERENCES dept (id)
             );
-            """
-        )
+            """)
         conn.commit()
     finally:
         conn.close()

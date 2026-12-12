@@ -13,12 +13,10 @@ from app.main import create_app
 def _setup_db(path: Path) -> None:
     conn = sqlite3.connect(path)
     try:
-        conn.executescript(
-            """
+        conn.executescript("""
             CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT NOT NULL);
             INSERT INTO items (id, title) VALUES (1, 'init');
-            """
-        )
+            """)
         conn.commit()
     finally:
         conn.close()

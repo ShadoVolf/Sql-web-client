@@ -13,16 +13,14 @@ from app.main import create_app
 def _prepare(path: Path) -> None:
     conn = sqlite3.connect(path)
     try:
-        conn.executescript(
-            """
+        conn.executescript("""
             CREATE TABLE people (
                 id INTEGER PRIMARY KEY,
                 email TEXT NOT NULL UNIQUE,
                 name TEXT DEFAULT 'guest'
             );
             CREATE INDEX idx_people_name ON people (name);
-            """
-        )
+            """)
         conn.commit()
     finally:
         conn.close()

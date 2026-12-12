@@ -18,8 +18,7 @@ _RECENT_ERRORS_LIMIT = 10
 
 def _server_rows(conn: Any) -> list[dict[str, Any]]:
     """Последний статус каждого подключения вместе с его именем и типом."""
-    rows = conn.execute(
-        """
+    rows = conn.execute("""
         SELECT c.id AS connection_id, c.name, c.kind, c.read_only,
                s.checked_at, s.status, s.latency_ms, s.error
         FROM connections c
@@ -30,15 +29,13 @@ def _server_rows(conn: Any) -> list[dict[str, Any]]:
         ) latest ON latest.connection_id = c.id
         LEFT JOIN server_status s ON s.id = latest.max_id
         ORDER BY c.name
-        """
-    ).fetchall()
+        """).fetchall()
     return [dict(row) for row in rows]
 
 
 def _access_time_rows(conn: Any) -> list[dict[str, Any]]:
     """Среднее и максимальное время доступа по подключениям: за сутки и всего."""
-    rows = conn.execute(
-        """
+    rows = conn.execute("""
         SELECT c.id AS connection_id, c.name, c.kind,
                COALESCE(d24.cnt, 0) AS cnt_24h,
                COALESCE(d24.avg_ms, 0) AS avg_ms_24h,
@@ -61,8 +58,7 @@ def _access_time_rows(conn: Any) -> list[dict[str, Any]]:
             GROUP BY connection_id
         ) total ON total.connection_id = c.id
         ORDER BY c.name
-        """
-    ).fetchall()
+        """).fetchall()
     return [dict(row) for row in rows]
 
 

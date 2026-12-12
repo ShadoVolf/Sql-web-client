@@ -18,16 +18,14 @@ from app.services.tables import read_table
 def _prepare(path: Path) -> None:
     conn = sqlite3.connect(path)
     try:
-        conn.executescript(
-            """
+        conn.executescript("""
             CREATE TABLE people (
                 id INTEGER PRIMARY KEY,
                 name TEXT NOT NULL,
                 age INTEGER,
                 city TEXT
             );
-            """
-        )
+            """)
         rows = [
             (1, "Alice", 30, "Moscow"),
             (2, "Bob", 25, "Kazan"),

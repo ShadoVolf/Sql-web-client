@@ -76,8 +76,7 @@ class TestRepairSyncDetailsLegacyFk:
     def _broken_db(self, conn: sqlite3.Connection) -> None:
         """Воспроизводит состояние БД после миграции 1.9."""
         _apply_min_schema(conn)
-        conn.executescript(
-            """
+        conn.executescript("""
             CREATE TABLE sync_runs (
                 id            INTEGER PRIMARY KEY AUTOINCREMENT,
                 sync_task_id  INTEGER NOT NULL REFERENCES sync_tasks (id) ON DELETE CASCADE,
@@ -104,8 +103,7 @@ class TestRepairSyncDetailsLegacyFk:
                 VALUES (1, 'replace', 'ok', 'прошлый прогон');
             INSERT INTO sync_details (sync_run_id, level, row_key, action, message)
                 VALUES (1, 'info', '1', 'insert', 'строка 1');
-            """
-        )
+            """)
         conn.commit()
 
     def test_repair_restores_reference_and_data(self, tmp_path) -> None:
@@ -174,8 +172,7 @@ class TestRepairSyncDetailsLegacyFk:
         conn = sqlite3.connect(db_path)
         try:
             _apply_min_schema(conn)
-            conn.executescript(
-                """
+            conn.executescript("""
                 CREATE TABLE sync_runs_legacy (
                     id            INTEGER PRIMARY KEY AUTOINCREMENT,
                     sync_task_id  INTEGER NOT NULL REFERENCES sync_tasks (id) ON DELETE CASCADE,
@@ -190,8 +187,7 @@ class TestRepairSyncDetailsLegacyFk:
                     VALUES ('task', '{}', '{}', 'replace');
                 INSERT INTO sync_runs_legacy (sync_task_id, mode, status, message)
                     VALUES (1, 'replace', 'error', 'из legacy');
-                """
-            )
+                """)
             conn.commit()
         finally:
             conn.close()
@@ -224,8 +220,7 @@ class TestJobsTypeCrossSync:
         db_path = tmp_path / "jobs.db"
         conn = sqlite3.connect(db_path)
         try:
-            conn.executescript(
-                """
+            conn.executescript("""
                 CREATE TABLE jobs (
                     id             INTEGER PRIMARY KEY AUTOINCREMENT,
                     name           TEXT    NOT NULL UNIQUE,
@@ -251,8 +246,7 @@ class TestJobsTypeCrossSync:
                 INSERT INTO jobs (name, type, payload, schedule_type, schedule_value)
                     VALUES ('ночной запрос', 'query', '{"sql": "SELECT 1"}', 'cron', '0 3 * * *');
                 INSERT INTO job_runs (job_id, status, message) VALUES (1, 'ok', 'прошлый запуск');
-                """
-            )
+                """)
             conn.commit()
         finally:
             conn.close()

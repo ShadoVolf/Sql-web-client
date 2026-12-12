@@ -23,8 +23,7 @@ def test_sqlite_schema_inspection_and_queries(tmp_path: Path) -> None:
         assert test_res.ok is True
         assert test_res.server_version is not None
 
-        db.execute_script(
-            """
+        db.execute_script("""
             CREATE TABLE users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 email TEXT NOT NULL UNIQUE,
@@ -33,8 +32,7 @@ def test_sqlite_schema_inspection_and_queries(tmp_path: Path) -> None:
             CREATE INDEX idx_users_name ON users (name);
             INSERT INTO users (email, name) VALUES ('a@example.com', 'Alice');
             INSERT INTO users (email, name) VALUES ('b@example.com', 'Bob');
-            """
-        )
+            """)
 
         assert "main" in db.list_databases()
         tables = db.list_tables()

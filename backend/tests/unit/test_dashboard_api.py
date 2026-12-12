@@ -27,8 +27,7 @@ def service_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def _seed_dashboard_data(service_db: Path) -> None:
     with sqlite3.connect(service_db) as conn:
-        conn.executescript(
-            """
+        conn.executescript("""
             INSERT INTO connections (id, name, kind, params) VALUES
                 (1, 'pg-main', 'sqlite', '{}'),
                 (2, 'legacy-dbf', 'dbf', '{}'),
@@ -45,8 +44,7 @@ def _seed_dashboard_data(service_db: Path) -> None:
             INSERT INTO sync_runs (sync_task_id, started_at, finished_at, mode, status) VALUES
                 (1, datetime('now', '-2 hour'), datetime('now', '-110 minute'), 'replace', 'ok'),
                 (1, datetime('now', '-4 hour'), datetime('now', '-3 hour'), 'upsert', 'error');
-            """
-        )
+            """)
         conn.commit()
     record_server_status(1, "up", latency_ms=7, db_path=service_db)
     record_server_status(2, "down", latency_ms=None, error="connection refused", db_path=service_db)

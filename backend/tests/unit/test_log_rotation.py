@@ -29,16 +29,14 @@ def service_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def _seed_old_and_new(service_db: Path) -> None:
     """Старые записи января 2026 и свежие записи - в двух журналах."""
     with sqlite3.connect(service_db) as conn:
-        conn.executescript(
-            """
+        conn.executescript("""
             INSERT INTO operation_log (ts, user, action, object) VALUES
                 ('2026-01-15 10:00:00', 'alice', 'table_read', 'old.items'),
                 ('2026-12-01 09:00:00', 'bob', 'table_write', 'main.items');
             INSERT INTO error_log (ts, user, source, message) VALUES
                 ('2026-01-20 11:30:00', 'bob', 'tables.changes', 'старая ошибка'),
                 ('2026-12-02 12:00:00', 'bob', 'monitor', 'свежая ошибка');
-            """
-        )
+            """)
         conn.commit()
 
 

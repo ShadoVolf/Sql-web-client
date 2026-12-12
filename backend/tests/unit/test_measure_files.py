@@ -275,12 +275,10 @@ def test_file_rows_tch2200_by_filename(measure_env: dict) -> None:
 def test_file_rows_unknown_machine_type(measure_env: dict) -> None:
     conn = sqlite3.connect(measure_env["db"])
     try:
-        conn.executescript(
-            """
+        conn.executescript("""
             INSERT INTO machines VALUES (5, 'Кастом', 'Measure', '192.168.1.60', 'CustomType', 'SN005', 'D', NULL, NULL);
             INSERT INTO saunders VALUES (106, 'custom.db', '2026-01-15', '192.168.1.60', 0);
-            """
-        )
+            """)
         conn.commit()
     finally:
         conn.close()
