@@ -7,9 +7,8 @@ AlertClient: фильтрация по enabled/min_level/категориям, �
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient

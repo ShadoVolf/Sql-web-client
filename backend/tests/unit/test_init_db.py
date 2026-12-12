@@ -159,8 +159,7 @@ class TestRepairSyncDetailsLegacyFk:
             apply_schema(conn)
             conn.commit()
             indexes = {
-                row[1]
-                for row in conn.execute("PRAGMA index_list('sync_details')").fetchall()
+                row[1] for row in conn.execute("PRAGMA index_list('sync_details')").fetchall()
             }
             assert "idx_sync_details_run" in indexes
             assert "idx_sync_details_ts" in indexes
@@ -206,14 +205,11 @@ class TestRepairSyncDetailsLegacyFk:
             apply_schema(conn)
             conn.commit()
             tables = {
-                row[0]
-                for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
             }
             assert "sync_runs_legacy" not in tables
             assert "sync_runs" in tables
-            row = conn.execute(
-                "SELECT status, message FROM sync_runs WHERE id = 1"
-            ).fetchone()
+            row = conn.execute("SELECT status, message FROM sync_runs WHERE id = 1").fetchone()
             assert row == ("error", "из legacy")
             conn.close()
         finally:
@@ -281,8 +277,7 @@ class TestJobsTypeCrossSync:
             )
             conn.commit()
             assert (
-                conn.execute("SELECT COUNT(*) FROM jobs WHERE type='cross_sync'").fetchone()[0]
-                == 1
+                conn.execute("SELECT COUNT(*) FROM jobs WHERE type='cross_sync'").fetchone()[0] == 1
             )
             conn.close()
         finally:
@@ -297,6 +292,4 @@ class TestJobsTypeCrossSync:
             "VALUES ('кросс', 'cross_sync', '{}', 'interval', '3600')"
         )
         conn.commit()
-        assert (
-            conn.execute("SELECT COUNT(*) FROM jobs WHERE type='cross_sync'").fetchone()[0] == 1
-        )
+        assert conn.execute("SELECT COUNT(*) FROM jobs WHERE type='cross_sync'").fetchone()[0] == 1

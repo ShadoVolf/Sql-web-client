@@ -44,12 +44,14 @@ def _init_service_db(db_path: Path) -> None:
 def _prepare_target_db(path: Path) -> None:
     conn = sqlite3.connect(path)
     try:
-        conn.executescript("""
+        conn.executescript(
+            """
             CREATE TABLE counter (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 ts TEXT DEFAULT CURRENT_TIMESTAMP
             );
-            """)
+            """
+        )
         conn.commit()
     finally:
         conn.close()

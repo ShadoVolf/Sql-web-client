@@ -429,8 +429,12 @@ def lot_rk_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     dst.commit()
     dst.close()
 
-    src_conn = create_connection("mysql-side", "sqlite", {"file_path": str(src_db)}, db_path=db_path)
-    dst_conn = create_connection("mssql-side", "sqlite", {"file_path": str(dst_db)}, db_path=db_path)
+    src_conn = create_connection(
+        "mysql-side", "sqlite", {"file_path": str(src_db)}, db_path=db_path
+    )
+    dst_conn = create_connection(
+        "mssql-side", "sqlite", {"file_path": str(dst_db)}, db_path=db_path
+    )
     return {
         "db": db_path,
         "src_db": src_db,
@@ -480,9 +484,7 @@ def test_lot_rk_bidirectional_merge(lot_rk_env: dict) -> None:
     # mySQL-сторона: строка ID=2 обновлена (Извещение + Use)
     src = sqlite3.connect(lot_rk_env["src_db"])
     try:
-        row2 = src.execute(
-            'SELECT "Извещение", "Use" FROM "LotRK" WHERE "ID" = 2'
-        ).fetchone()
+        row2 = src.execute('SELECT "Извещение", "Use" FROM "LotRK" WHERE "ID" = 2').fetchone()
         assert row2 == ("rq-777", "0")
         # новая строка из MSSQL с обогащением из таблицы Извещение (L1)
         row3 = src.execute(
@@ -768,9 +770,7 @@ def test_field_map_table_in_target_db(env: dict) -> None:
     dst = sqlite3.connect(env["dst_db"])
     try:
         dst.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, caption TEXT)")
-        dst.execute(
-            "CREATE TABLE TableFields (table_name TEXT, source TEXT, target TEXT)"
-        )
+        dst.execute("CREATE TABLE TableFields (table_name TEXT, source TEXT, target TEXT)")
         dst.execute(
             "INSERT INTO TableFields (table_name, source, target) VALUES ('items', 'title', 'caption')"
         )

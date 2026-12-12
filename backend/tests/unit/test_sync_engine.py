@@ -276,7 +276,8 @@ def test_replace_transactional_replacement(env: dict) -> None:
 def test_replace_rolls_back_on_error(env: dict) -> None:
     # score у приемника NOT NULL, у источника id=3 score NULL: вставка падает
     dst = sqlite3.connect(env["dst_db"])
-    dst.executescript("""
+    dst.executescript(
+        """
         DROP TABLE clients;
         CREATE TABLE clients (
             id INTEGER PRIMARY KEY,
@@ -286,7 +287,8 @@ def test_replace_rolls_back_on_error(env: dict) -> None:
             created_at TEXT
         );
         INSERT INTO clients (id, title, score) VALUES (1, 'старая', 1.0), (2, 'строка', 2.0);
-        """)
+        """
+    )
     dst.commit()
     dst.close()
 
@@ -454,7 +456,8 @@ def test_row_error_isolated_in_keyed_mode(env: dict) -> None:
     # у приемника score NOT NULL: строка id=3 со score=NULL падает,
     # остальные строки пакета применяются, сбой уходит в журнал (P6.9, P6.10)
     dst = sqlite3.connect(env["dst_db"])
-    dst.executescript("""
+    dst.executescript(
+        """
         DROP TABLE clients;
         CREATE TABLE clients (
             id INTEGER PRIMARY KEY,
@@ -464,7 +467,8 @@ def test_row_error_isolated_in_keyed_mode(env: dict) -> None:
             created_at TEXT
         );
         INSERT INTO clients (id, title, score) VALUES (2, 'Старое имя', 5.0);
-        """)
+        """
+    )
     dst.commit()
     dst.close()
 
@@ -561,10 +565,12 @@ def test_matrix_dbf_to_sqlite(env: dict, tmp_path: Path) -> None:
         db_path=env["db"],
     )
     dst = sqlite3.connect(env["dst_db"])
-    dst.executescript("""
+    dst.executescript(
+        """
         DROP TABLE clients;
         CREATE TABLE clients (id INTEGER PRIMARY KEY, title TEXT, active INTEGER, score REAL, dt TEXT);
-        """)
+        """
+    )
     dst.commit()
     dst.close()
 

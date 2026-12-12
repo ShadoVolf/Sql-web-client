@@ -13,7 +13,8 @@ from app.main import create_app
 def _prepare(path: Path) -> None:
     conn = sqlite3.connect(path)
     try:
-        conn.executescript("""
+        conn.executescript(
+            """
             CREATE TABLE items (
                 id INTEGER PRIMARY KEY,
                 email TEXT NOT NULL UNIQUE,
@@ -22,7 +23,8 @@ def _prepare(path: Path) -> None:
             INSERT INTO items (id, email, title) VALUES
                 (1, 'a@example.com', 'alpha'),
                 (2, 'b@example.com', 'beta');
-            """)
+            """
+        )
         conn.commit()
     finally:
         conn.close()

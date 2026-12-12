@@ -70,11 +70,13 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
         tmp_path,
         "dst",
         service_db,
-        {"main.db": """
+        {
+            "main.db": """
                 CREATE TABLE USERS (id INTEGER PRIMARY KEY, name TEXT);
                 INSERT INTO USERS (id, name) VALUES (2, 'Старое имя');
                 CREATE TABLE extra (id INTEGER PRIMARY KEY);
-            """},
+            """
+        },
     )
     return {
         "db": service_db,
