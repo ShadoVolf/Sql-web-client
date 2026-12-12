@@ -6,6 +6,43 @@
 
 ### Добавлено
 
+- Вкладка «Файлы измерений» (Этап 20, 2026-12-12): просмотр файлов с
+  установок по паттерну Temperature_Measure (DashBoard_New, ветка
+  Main_current_work). Список установок (machines, Function=Measure),
+  журнал файлов (saunders) с фильтрами filename/file_id/machine_name/
+  machine_type и пагинацией (File_ID DESC, как в File_Select.py), карточка
+  файла (files + machines: тип, серийный номер, поверка, признак архива),
+  строки данных файла из таблицы его типа установки (KH7700, transat,
+  crystal data, tch2200_measurement_data; автоматический выбор _archive-
+  таблицы при Archive<>0; для ТЧХ2200 - выборка по msk_name/RunId из имени
+  файла msk_name_RunId.db). Имена таблиц настраиваются параметрами
+  запроса. REST: /api/measure-files/{id}/machines, /files, /files/{fid},
+  /files/{fid}/rows, POST /files/{id}/export.
+- Формирование файла по данным БД (Этап 20): POST
+  /api/measure-files/{id}/export выбирает данные по filename / file_id /
+  machine_name / machine_type и формирует CSV (UTF-8 BOM) или XLSX - со
+  строками данных каждого выбранного файла (колонки File_ID, FileName,
+  Machine_Name, Machine_Type + колонки таблицы данных) или только списком
+  файлов; пустая выборка - 404 measure_files_empty.
+- Создание новой SQLite БД (Этап 20): в «Настройках» для sqlite в режиме
+  одного файла галочка «Создать новый файл БД» (params.create_new) -
+  сервер создает пустой файл БД; ошибки sqlite_file_exists /
+  sqlite_folder_missing. Файл служебной БД сервера запрещено указывать
+  как пользовательское подключение (sqlite_service_db_forbidden) - как при
+  создании, так и при обычном подключении.
+- Копирование части данных в перекрестной синхронизации (Этап 20):
+  параметр limit_rows (поле «строк на таблицу (часть данных)» на вкладке
+  и в payload задания планировщика) - прогон переносит только первые N
+  строк источника (режимы addrows/full/upsert; валидация
+  invalid_cross_sync_limit). Пользовательские SQLite-БД (не staging)
+  участвуют на любой стороне синхронизации: MySQL->MySQL,
+  MySQL/MSSQL->SQLite - движок и sql_dialect универсальны, ограничение
+  было только в списке подключений на вкладке (теперь «MSSQL ↔ MySQL ↔
+  SQLite»).
+- Исправлен линтер CI: ruff 0.17/black 24.8 на HEAD ветки падали
+  (26 ошибок ruff, 21 файл black) - исправлены сортировка импортов,
+  zip(strict=), слепые pytest.raises(Exception) заменены на AppError,
+  файлы отформатированы black.
 - Вкладка «Запись файлов» - драйверная запись файлов результатов
   специализированных установок в БД по логике Main/servlets/SyncFiles
   (Этап 19, 2026-12-12). Драйверы: KH7700 (.dbf, DBFWrite/CopyDBF - построчная
