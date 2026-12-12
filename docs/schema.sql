@@ -186,6 +186,27 @@ CREATE TABLE IF NOT EXISTS bridge_runs (
 CREATE INDEX IF NOT EXISTS idx_bridge_runs_status  ON bridge_runs (status);
 CREATE INDEX IF NOT EXISTS idx_bridge_runs_started ON bridge_runs (started_at);
 
+-- Прогоны драйверной записи файлов установок (Этап 19): KH7700/TTS100/W2200/
+-- Saunders по логике Main/servlets/SyncFiles. Живой лог - буфер воркера +
+-- ws_events; история прогонов - здесь (журнал, с очисткой).
+CREATE TABLE IF NOT EXISTS driver_runs (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    driver             TEXT    NOT NULL CHECK (driver IN ('kh7700', 'tts100', 'w2200', 'saunders')),
+    file_connection_id INTEGER REFERENCES connections (id) ON DELETE SET NULL,
+    db_connection_id   INTEGER REFERENCES connections (id) ON DELETE SET NULL,
+    file_table         TEXT,
+    user               TEXT,
+    started_at         TEXT    NOT NULL DEFAULT (datetime('now')),
+    finished_at        TEXT,
+    status             TEXT    NOT NULL DEFAULT 'running'
+                       CHECK (status IN ('running', 'ok', 'error', 'stopped')),
+    message            TEXT,
+    stats              TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_driver_runs_status  ON driver_runs (status);
+CREATE INDEX IF NOT EXISTS idx_driver_runs_started ON driver_runs (started_at);
+
 -- Настройки приложения, изменяемые из веб-интерфейса (Этап 12):
 -- интеграция с Rocket.Chat и другие ключи alerts.*
 CREATE TABLE IF NOT EXISTS app_settings (

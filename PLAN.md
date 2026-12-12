@@ -382,6 +382,18 @@ Frontend (JavaScript):
 - [x] P18.6 Конфигурация: bridge_dir (data/bridge) в Settings, config.ini.example [files], .env.example; CHANGELOG, user-guide
 - [x] P18.7 Тесты tests/unit/test_file_bridge.py: жизненный цикл журнала, очистка с сохранением running, REST (журнал, живой лог, догрузка after_seq, 404), полный прогон движка (dbf->sqlite-приемник: создание таблицы, replace/append, статистика, журнал), отклонение неверного вида приемника, фоновый REST-запуск с ожиданием статуса; полный unit-набор PASS (454), dist пересобран, UI проверен headless-браузером (вкладка, под-вкладки, кнопки очистки)
 
+## 7.8. Этап 19. Драйверная запись файлов установок: KH7700/TTS100/W2200/Saunders, имена таблиц оператора, files/saunders/Run_files/MS_Files
+
+Дата: 2026-12-12. Выполнено по запросу владельца; драйверы перенесены из Main/src/java/servlets/SyncFiles (DBFWrite, MDTWrite_1, WriteRunsW2200, MdbWrite, WriteDataFiles.dbWrite/FilesUpdate/WriteToMSFiles).
+
+- [x] P19.1 Каталог драйверов services/driver_write.py: kh7700 (.dbf -> таблица KH7700), tts100 (.mdt читается как DBF -> TTS100), w2200 (.mdb, 7 таблиц NPK2ServerConstants.W2200Tables -> Runs_<имя> + Runs_ID), saunders (.mdb, 6 таблиц MdbWrite -> crystal data/configuration/post process data/setup data/setup file headers/temperature table); имена таблиц по умолчанию - как в Main, переопределяются оператором (table_overrides, пустое поле = умолчание)
+- [x] P19.2 Прогон драйвера: чтение строк источника пакетами, метаданные файла в каждой строке (addFilesData: FileName/FileSize/File_ID/File_MD5/M_Type/Machine), автосоздание несуществующих таблиц по колонкам образца (аналог SaveIntoBase.create), у W2200 удаление строк прогона перед вставкой (sav.delete Runs_ID); остановка между пакетами (stop_event)
+- [x] P19.3 Служебные записи как в Main: files (WriteBD=1 - FilesUpdate, вставка при отсутствии строки), saunders (dbWrite: FileName/Size/Machine/File_ID/Date), Run_files для W2200 (UpdateTable: MD5/Size/Date), MS_Files для KH7700/TTS100 (zip-копия данных, WriteToMSFiles); имена этих таблиц тоже редактируются оператором
+- [x] P19.4 Живой лог и журнал с очисткой: LIVE_LOG_STORE + ws_events (bridge_log с driver_run_id; фронтенд слушает те же события), REST GET/DELETE /api/driver-write/live-logs[/{id}]; журнал driver_runs (docs/schema.sql) с REST GET/DELETE /api/driver-write/runs[/{id}], очистка с сохранением выполняющихся прогонов
+- [x] P19.5 REST API api/driver_write.py: GET /drivers и /drivers/{key}/tables (каталог с именами по умолчанию), POST /run (202, фоновый поток, проверки подключений до регистрации прогона), POST /runs/{id}/stop, GET /runs/running; роутер зарегистрирован в main.py
+- [x] P19.6 Фронтенд: вкладка «Запись файлов» (Layout/App/api/driverWrite.js/pages/DriverWrite.jsx): под-вкладки «Запуск» (драйвер, файл-источник, сервер MySQL/sqlite, поля переопределения имен таблиц с плейсхолдерами-умолчаниями), «Живой лог» (фильтры, поиск, автопрокрутка, Live, Очистить/Очистить все/Остановить/Скачать .log), «Журнал» (таблица прогонов, Очистить журнал, Удалить прогон)
+- [x] P19.7 Тесты tests/unit/test_driver_write.py: каталог драйверов и REST таблиц, журнал с очисткой и удалением, полный прогон KH7700 на sqlite-приемнике (переопределение имен, метаданные в строках, saunders/files/MS_Files содержимое), фоновый REST-запуск TTS100 с ожиданием статуса, ошибки параметров (неизвестный драйвер 400, несуществующие подключения 404, неверный вид источника). Полный unit-набор PASS (461), dist пересобран, UI проверен headless-браузером
+
 ## 8. Порядок работы и отметки выполнения
 
 1. Этапы выполняются по порядку от 0 до 10. Внутри этапа порядок свободный, кроме зависимостей: адаптеры (Этап 1) раньше режимов (Этапы 2-6).

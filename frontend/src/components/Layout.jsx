@@ -11,6 +11,7 @@ const sections = [
   { to: '/queries', label: 'SQL-запросы' },
   { to: '/files', label: 'Файлы (.dbf / .mdb)' },
   { to: '/file-bridge', label: 'Файл ↔ БД' },
+  { to: '/driver-write', label: 'Запись файлов' },
   { to: '/jobs', label: 'Задания' },
   { to: '/sync', label: 'Синхронизации' },
   { to: '/sync-logs', label: 'Лог синхронизации' },
