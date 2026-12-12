@@ -23,6 +23,7 @@ from app.db.adapters.dbf_adapter import (
     normalize_dbf_encoding,
 )
 from app.db.adapters.mdb_adapter import get_mdb_capabilities
+from app.db.adapters.sqlite import SQLITE_FOLDER_EXTENSIONS
 from app.services.audit import log_error, log_operation, resolve_request_user
 from app.services.dbf_upload import save_dbf_upload
 from app.services.mdb_upload import get_mdb_upload_limits, save_mdb_upload
@@ -100,14 +101,18 @@ async def api_browse_filesystem(
     ),
     mode: str = Query(
         default="folders",
-        description="folders - только папки; dbf_files - папки и файлы .dbf/.mdt",
+        description=(
+            "folders - только папки; dbf_files - папки и файлы .dbf/.mdt; "
+            "sqlite_files - папки и файлы БД SQLite (.db, .sqlite, .sqlite3, .db3)"
+        ),
     ),
 ) -> dict[str, Any]:
-    """Обозреватель файловой системы сервера для выбора папки DBF или файла .mdt/.dbf.
+    """Обозреватель файловой системы сервера для выбора папки или файла.
 
-    Показывает подкаталоги текущего каталога (и файлы dBase-расширений в
-    режиме dbf_files); на POSIX пустой путь означает корень «/», на Windows
-    - список дисков. Количество записей ограничено для больших каталогов.
+    Показывает подкаталоги текущего каталога (и файлы выбранного типа в
+    режимах dbf_files / sqlite_files); на POSIX пустой путь означает корень
+    «/», на Windows - список дисков. Количество записей ограничено для
+    больших каталогов.
     """
 
     def _run() -> dict[str, Any]:
@@ -133,7 +138,10 @@ async def api_browse_filesystem(
         if current.is_file():
             current = current.parent
 
-        show_files = mode == "dbf_files"
+        show_files = mode in ("dbf_files", "sqlite_files")
+        file_extensions: set[str] = (
+            SQLITE_FOLDER_EXTENSIONS if mode == "sqlite_files" else DBF_FILE_EXTENSIONS
+        )
         entries: list[dict[str, Any]] = []
         try:
             children = sorted(current.iterdir(), key=lambda p: p.name.lower())
@@ -146,7 +154,7 @@ async def api_browse_filesystem(
         for child in children[:500]:
             is_dir = child.is_dir()
             if not is_dir:
-                if not show_files or child.suffix.lower() not in DBF_FILE_EXTENSIONS:
+                if not show_files or child.suffix.lower() not in file_extensions:
                     continue
             try:
                 stat = child.stat()

@@ -18,6 +18,7 @@ from app.core.errors import AppError
 from app.core.security import decrypt_secret, encrypt_secret
 from app.db.adapters.base import ConnectionConfig
 from app.db.adapters.dbf_adapter import DBF_FILE_EXTENSIONS, normalize_dbf_encoding
+from app.db.adapters.sqlite import SQLITE_FOLDER_EXTENSIONS as SQLITE_FILE_EXTENSIONS
 from app.db.service_db import service_db_session
 
 ALLOWED_KINDS = ("mysql", "mssql", "sqlite", "db2", "mdb", "dbf")
@@ -196,10 +197,13 @@ def _ensure_not_service_db(target: str) -> None:
 
 
 def _create_sqlite_database(file_path: str) -> None:
-    """Создает новый файл БД SQLite по указанному пути (Этап 20).
+    """Создает новый файл БД SQLite по указанному пути (Этап 20, Этап 22).
 
-    Файл создается пустым (нулевая версия схемы); таблицы добавляются
-    дальше штатными средствами - вкладками «Таблицы» или «SQL-запросы».
+    Недостающие каталоги в пути создаются автоматически (parents=True), чтобы
+    новую БД можно было создать прямо в указанной папке, еще не существующей
+    на сервере. Файл создается пустым (нулевая версия схемы); таблицы
+    добавляются дальше штатными средствами - вкладками «Таблицы» или
+    «SQL-запросы».
     """
     candidate = Path(file_path)
     if candidate.exists():
@@ -208,13 +212,19 @@ def _create_sqlite_database(file_path: str) -> None:
             message=f"Файл БД уже существует: {file_path}",
             http_status=400,
         )
-    parent = candidate.parent
-    if not parent.is_dir():
+    # допустимые расширения файла БД: .db / .sqlite / .sqlite3 / .db3;
+    # имя без расширения получает .db, чтобы файл распознавался в режиме папки
+    suffix = candidate.suffix.lower()
+    if suffix not in SQLITE_FILE_EXTENSIONS:
+        candidate = candidate.with_suffix(candidate.suffix + ".db")
+    try:
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
         raise AppError(
-            code="sqlite_folder_missing",
-            message=f"Каталог для новой БД не найден: {parent}",
+            code="sqlite_create_failed",
+            message=f"Не удалось создать каталог для новой БД: {exc}",
             http_status=400,
-        )
+        ) from exc
     try:
         conn = sqlite3.connect(str(candidate))
         try:
@@ -271,7 +281,7 @@ def create_connection(
         )
     elif normalized_kind == "sqlite":
         # SQLite: файл БД или папка с файлами БД (P11.1); создание нового
-        # файла БД - по флагу create_new (Этап 20)
+        # файла БД - по флагу create_new (Этап 20, Этап 22)
         target = str(
             normalized_params.get("file_path")
             or normalized_params.get("folder_path")
@@ -287,13 +297,34 @@ def create_connection(
         _ensure_not_service_db(target)
         create_new = bool(normalized_params.pop("create_new", False))
         if create_new:
-            if not normalized_params.get("file_path"):
-                raise AppError(
-                    code="invalid_sqlite_target",
-                    message="Создание новой БД доступно только в режиме одного файла",
-                    http_status=400,
-                )
-            _create_sqlite_database(target)
+            new_db_name = str(normalized_params.pop("new_db_name", "") or "").strip()
+            if normalized_params.get("folder_path") and not normalized_params.get("file_path"):
+                # Создание новой БД в выбранной папке (Этап 22): подключение
+                # работает с папкой, новый файл БД создается в ней и
+                # подхватывается как отдельная база в дереве метаданных
+                if not new_db_name:
+                    raise AppError(
+                        code="invalid_sqlite_target",
+                        message="Укажите имя нового файла БД для создания в папке",
+                        http_status=400,
+                    )
+                if Path(new_db_name).name != new_db_name or not new_db_name.strip():
+                    raise AppError(
+                        code="sqlite_invalid_db_name",
+                        message="Имя нового файла БД не может содержать путь",
+                        http_status=400,
+                    )
+                new_file = Path(target) / new_db_name
+                _ensure_not_service_db(str(new_file))
+                _create_sqlite_database(str(new_file))
+            else:
+                if not normalized_params.get("file_path"):
+                    raise AppError(
+                        code="invalid_sqlite_target",
+                        message="Создание новой БД доступно только в режиме одного файла",
+                        http_status=400,
+                    )
+                _create_sqlite_database(target)
     elif normalized_kind == "mdb":
         # MDB: файл .mdb/.accdb или папка с файлами (P11.3)
         target = str(

@@ -247,6 +247,25 @@ def test_browse_filesystem_dbf_files_mode(client, tmp_path: Path) -> None:
     assert names == {"measure.mdt"}  # .txt отфильтрован
 
 
+def test_browse_filesystem_sqlite_files_mode(client, tmp_path: Path) -> None:
+    """Этап 22: режим sqlite_files показывает файлы БД SQLite и папки."""
+    tc, base = client
+    (base / "main.db").write_bytes(b"")
+    (base / "archive.sqlite3").write_bytes(b"")
+    (base / "skip.txt").write_text("hello")
+    (base / "sub").mkdir()
+    resp = tc.get("/api/files/browse", params={"path": str(base), "mode": "sqlite_files"})
+    assert resp.status_code == 200
+    data = resp.json()
+    names = {e["name"]: e for e in data["entries"]}
+    # .db/.sqlite3 показываются, .txt отфильтрован, папки - тоже
+    assert "main.db" in names and names["main.db"]["is_dir"] is False
+    assert "archive.sqlite3" in names
+    assert "skip.txt" not in names
+    assert "sub" in names and names["sub"]["is_dir"] is True
+    assert names["main.db"]["size"] == 0
+
+
 def test_browse_roots(client) -> None:
     tc, _ = client
     resp = tc.get("/api/files/browse")

@@ -9,8 +9,10 @@ import {
   testSavedConnection,
   updateConnection,
 } from '../api/connections.js';
+import { browseFileSystem } from '../api/files.js';
 import { useAuth } from '../state/auth.jsx';
 import { useTheme } from '../state/theme.jsx';
+import FileSystemBrowser from '../components/FileSystemBrowser.jsx';
 import RocketChatPanel from '../components/RocketChatPanel.jsx';
 
 // Страница «Настройки» (этап 11): управление подключениями ко всем типам
@@ -36,6 +38,7 @@ const EMPTY_FORM = {
   path: '',
   pathMode: 'file',
   createNew: false,
+  newDbName: '',
   encoding: 'cp866',
   readOnly: false,
   minRole: 'viewer',
@@ -61,6 +64,7 @@ function describeConnection(conn) {
 
 function ConnectionForm({ initial, busy, onCancel, onSubmit, onTest }) {
   const [form, setForm] = useState(initial.form);
+  const [browserOpen, setBrowserOpen] = useState(false);
   const editing = Boolean(initial.id);
   const info = kindInfo(form.kind);
 
@@ -76,7 +80,30 @@ function ConnectionForm({ initial, busy, onCancel, onSubmit, onTest }) {
       port: next.server ? String(next.defaultPort) : '',
       pathMode: next.file ? (prev.pathMode === 'folder' ? 'folder' : 'file') : 'file',
       createNew: false,
+      newDbName: '',
     }));
+  }
+
+  // Обозреватель файловой системы: для sqlite - режим sqlite_files (папки и
+  // файлы БД), для dbf/mdb - прежние режимы выбора папки/файла (Этап 22)
+  function browserMode() {
+    if (form.kind === 'sqlite') return form.pathMode === 'folder' ? 'folders' : 'sqlite_files';
+    if (form.kind === 'dbf') return form.pathMode === 'folder' || !info.file ? 'folders' : 'dbf_files';
+    if (form.kind === 'mdb') return 'folders';
+    return 'folders';
+  }
+
+  function handleBrowserSelect(path) {
+    setBrowserOpen(false);
+    if (!path) return;
+    setForm((prev) => {
+      const next = { ...prev, path };
+      if (form.kind === 'sqlite') {
+        // выбран файл .db -> режим одного файла; папка -> режим папки
+        if (/\.(db|sqlite|sqlite3|db3)$/i.test(path)) next.pathMode = 'file';
+      }
+      return next;
+    });
   }
 
   function buildParams() {
@@ -94,9 +121,16 @@ function ConnectionForm({ initial, busy, onCancel, onSubmit, onTest }) {
     // sqlite и mdb: файл -> file_path, папка -> folder_path
     const key = form.pathMode === 'folder' ? 'folder_path' : 'file_path';
     const params = { [key]: form.path.trim() };
-    // Создание нового файла БД SQLite (этап 20): только в режиме одного файла
-    if (form.kind === 'sqlite' && form.pathMode === 'file' && form.createNew) {
-      params.create_new = true;
+    // Создание нового файла БД SQLite (этап 20, Этап 22): в режиме одного
+    // файла - галочка create_new (файл по указанному пути), в режиме папки -
+    // create_new + new_db_name (новая БД в выбранной папке)
+    if (form.kind === 'sqlite' && form.createNew) {
+      if (form.pathMode === 'file') {
+        params.create_new = true;
+      } else {
+        params.create_new = true;
+        params.new_db_name = form.newDbName.trim();
+      }
     }
     return params;
   }
@@ -105,6 +139,15 @@ function ConnectionForm({ initial, busy, onCancel, onSubmit, onTest }) {
     if (!form.name.trim()) return false;
     if (info.server && !form.host.trim()) return false;
     if (info.file && !form.path.trim()) return false;
+    // новая БД в папке требует имя файла
+    if (
+      form.kind === 'sqlite' &&
+      form.createNew &&
+      form.pathMode === 'folder' &&
+      !form.newDbName.trim()
+    ) {
+      return false;
+    }
     return true;
   }
 
@@ -247,14 +290,26 @@ function ConnectionForm({ initial, busy, onCancel, onSubmit, onTest }) {
                     ? 'Файл БД SQLite'
                     : 'Файл Access (.mdb / .accdb / .qcc / .run)'}
             </label>
-            <input
-              type="text"
-              className="form-control form-control-sm"
-              value={form.path}
-              onChange={(e) => set('path', e.target.value)}
-              placeholder={form.pathMode === 'folder' || form.kind === 'dbf' ? '/data/base' : '/data/base/main.db'}
-              required
-            />
+            <div className="d-flex gap-2">
+              <input
+                type="text"
+                className="form-control form-control-sm"
+                value={form.path}
+                onChange={(e) => set('path', e.target.value)}
+                placeholder={
+                  form.pathMode === 'folder' || form.kind === 'dbf' ? '/data/base' : '/data/base/main.db'
+                }
+                required
+              />
+              <button
+                type="button"
+                className="btn btn-sm btn-outline-secondary text-nowrap"
+                onClick={() => setBrowserOpen(true)}
+                title="Выбрать папку или файл на сервере через обозреватель"
+              >
+                Выбрать…
+              </button>
+            </div>
             <div className="form-text small">
               {form.kind === 'sqlite'
                 ? 'Папка: каждый файл БД в ней показывается отдельной базой в дереве'
@@ -278,8 +333,38 @@ function ConnectionForm({ initial, busy, onCancel, onSubmit, onTest }) {
                 </label>
               </div>
               <div className="form-text small">
-                Файл создается пустым; таблицы добавляются на вкладках «Таблицы» или
-                «SQL-запросы»
+                Файл создается пустым (недостающие папки в пути создаются автоматически);
+                таблицы добавляются на вкладках «Таблицы» или «SQL-запросы»
+              </div>
+            </div>
+          )}
+          {form.kind === 'sqlite' && form.pathMode === 'folder' && !editing && (
+            <div className="col-md-4">
+              <div className="form-check">
+                <input
+                  id="sqlite-create-new-folder"
+                  type="checkbox"
+                  className="form-check-input"
+                  checked={form.createNew}
+                  onChange={(e) => set('createNew', e.target.checked)}
+                />
+                <label className="form-check-label small" htmlFor="sqlite-create-new-folder">
+                  Создать новую БД в этой папке
+                </label>
+              </div>
+              {form.createNew && (
+                <input
+                  type="text"
+                  className="form-control form-control-sm mt-2"
+                  value={form.newDbName}
+                  onChange={(e) => set('newDbName', e.target.value)}
+                  placeholder="имя файла, например measurements"
+                  aria-label="Имя нового файла БД"
+                />
+              )}
+              <div className="form-text small">
+                Новая БД появляется в папке (расширение .db добавляется само) и сразу
+                видна в дереве как отдельная база
               </div>
             </div>
           )}
@@ -339,6 +424,20 @@ function ConnectionForm({ initial, busy, onCancel, onSubmit, onTest }) {
           Отмена
         </button>
       </div>
+
+      <FileSystemBrowser
+        open={browserOpen}
+        mode={browserMode()}
+        title={
+          form.kind === 'sqlite'
+            ? 'Выбор файла или папки БД SQLite на сервере'
+            : form.kind === 'dbf'
+              ? 'Выбор файла .dbf / .mdt или папки на сервере'
+              : 'Выбор файла или папки Access на сервере'
+        }
+        onCancel={() => setBrowserOpen(false)}
+        onSelect={handleBrowserSelect}
+      />
     </form>
   );
 }
@@ -400,6 +499,7 @@ export default function Settings() {
         path,
         pathMode: p.folder_path ? 'folder' : 'file',
         createNew: false,
+        newDbName: '',
         encoding: p.encoding || 'cp866',
         readOnly: Boolean(conn.read_only),
         minRole: conn.min_role || 'viewer',

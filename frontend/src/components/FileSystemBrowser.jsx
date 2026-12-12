@@ -3,9 +3,21 @@ import { useCallback, useEffect, useState } from 'react';
 import { browseFileSystem } from '../api/files.js';
 
 // Модальный обозреватель файловой системы СЕРВЕРА.
-// mode: 'folders' - выбор папки с .dbf/.mdt файлами;
-// mode: 'dbf_files' - выбор конкретного файла .dbf/.mdt (аналог dBase IV).
+// mode: 'folders' - выбор папки (с .dbf/.mdt файлами);
+// mode: 'dbf_files' - выбор конкретного файла .dbf/.mdt (аналог dBase IV);
+// mode: 'sqlite_files' - выбор файла БД SQLite или папки (Этап 22).
 // Пустой путь - список корней (/ или диски Windows).
+
+const FILE_EXTENSIONS_BY_MODE = {
+  dbf_files: ['.dbf', '.mdt'],
+  sqlite_files: ['.db', '.sqlite', '.sqlite3', '.db3'],
+};
+
+function fileExtensionLabel(mode) {
+  if (mode === 'sqlite_files') return '.db / .sqlite / .sqlite3 / .db3';
+  return '.dbf / .mdt';
+}
+
 export default function FileSystemBrowser({ open, mode, title, onCancel, onSelect }) {
   const [path, setPath] = useState('');
   const [pathInput, setPathInput] = useState('');
@@ -48,7 +60,8 @@ export default function FileSystemBrowser({ open, mode, title, onCancel, onSelec
 
   if (!open) return null;
 
-  const isFileMode = mode === 'dbf_files';
+  const isFileMode = mode === 'dbf_files' || mode === 'sqlite_files';
+  const fileExtensions = FILE_EXTENSIONS_BY_MODE[mode] || [];
 
   function choose(entry) {
     if (entry.is_dir) {
@@ -67,7 +80,7 @@ export default function FileSystemBrowser({ open, mode, title, onCancel, onSelec
       return;
     }
     if (!pathInput.trim()) return;
-    if (isFileMode && pathInput.trim().toLowerCase().endsWith('.mdt')) {
+    if (isFileMode && fileExtensions.some((ext) => pathInput.trim().toLowerCase().endsWith(ext))) {
       onSelect(pathInput.trim());
       return;
     }
@@ -155,7 +168,7 @@ export default function FileSystemBrowser({ open, mode, title, onCancel, onSelec
                     {entries.length === 0 && (
                       <li className="list-group-item py-2 small text-muted">
                         {isFileMode
-                          ? 'В каталоге нет файлов .dbf / .mdt'
+                          ? `В каталоге нет файлов ${fileExtensionLabel(mode)}`
                           : 'Подкаталогов нет'}
                       </li>
                     )}
