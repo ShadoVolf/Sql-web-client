@@ -6,6 +6,44 @@
 
 ### Добавлено
 
+- Этап 22 - MSSQL без Microsoft ODBC Driver: драйвером по умолчанию стал
+  pymssql (TDS через встроенный FreeTDS), установка Microsoft ODBC Driver 18
+  больше не требуется ни в Linux, ни в Windows. Раньше подключение к MSSQL
+  без системного ODBC-драйвера падало с ошибкой «Драйвер pyodbc не
+  установлен. Установите pyodbc и Microsoft ODBC Driver 18.»; теперь
+  достаточно pip install pymssql (пакет входит в requirements.txt).
+  params.driver_backend = "pyodbc" выбирает прежний ODBC-драйвер для
+  окружений, где он уже настроен. Шифрование TDS обязательно по умолчанию
+  (encryption='require', как Encrypt=yes у ODBC Driver 18), params.encryption
+  (off/request/default/require) и params.tds_version настраиваются для
+  старых серверов. qmark-плейсхолдеры (?) из сервисов и SQL-запросов
+  оператора подставляются в запрос литералами вне строк и комментариев
+  (формат pyformat самого pymssql не используется: % в тексте запроса -
+  LIKE '50%', FORMAT - ломал бы его подстановку). Транзакции pymssql -
+  переключением autocommit(False) -> commit()/rollback() ->
+  autocommit(True); отмена запроса - attention-пакет TDS. Интеграционный
+  тест поддерживает выбор драйвера через TEST_MSSQL_DRIVER
+  (pymssql/pyodbc). Тесты: unit/test_mssql_adapter.py (подстановка
+  литералов с O'Brien/%/кириллицей, транзакции, оба бэкенда).
+- Создание новой БД SQLite в указанной папке (Этап 22): в «Настройках»
+  для sqlite в режиме папки галочка «Создать новую БД в этой папке» и
+  поле имени файла (params.create_new + params.new_db_name) - сервер
+  создает пустой файл БД прямо в выбранной папке, расширение .db
+  добавляется при отсутствии, и новая база сразу видна в дереве
+  метаданных отдельной базой (подхватывается режимом папки). Имя файла не
+  может содержать путь (sqlite_invalid_db_name), файл в папке - уникален
+  (sqlite_file_exists). В режиме одного файла (Этап 20) недостающие
+  каталоги в пути нового файла создаются автоматически (parents=True);
+  файл без расширения получает .db. Папку или существующий файл БД можно
+  выбрать встроенным обозревателем сервера: режим browse sqlite_files
+  (GET /api/files/browse?mode=sqlite_files - папки и файлы
+  .db/.sqlite/.sqlite3/.db3), кнопка «Выбрать…» в форме подключения.
+  Тесты: unit/test_sqlite_create_connection.py (создание в папке,
+  квалифицированные имена файл.таблица, ошибки, browse), test_dbf_mdt.py
+  (browse sqlite_files).
+
+### Изменено
+
 - «Файлы просмотр»: условные колонки файла в таблице основных
   параметров. Для MDT (TTS100) - F0L_MHZ и FL_MHZ, для DBF (KH7700) -
   FL и все SSCAN_FS*/SSCAN_RS* (сканирование спуров): колонка

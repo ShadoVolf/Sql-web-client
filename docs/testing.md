@@ -37,7 +37,7 @@ CI (`.github/workflows/ci.yml`) выполняет все четыре шага 
 | Переменная | Контейнер | Пример |
 |---|---|---|
 | TEST_MYSQL_HOST | mysql:8.4 | docker compose --profile integration up -d mysql |
-| TEST_MSSQL_HOST | mssql:2022 | профиль integration |
+| TEST_MSSQL_HOST | mssql:2022 | профиль integration; TEST_MSSQL_DRIVER выбирает драйвер - pymssql (по умолчанию, без ODBC) или pyodbc (Этап 22) |
 | TEST_DB2_HOST | icr.io/db2 | профиль integration |
 
 Тесты SQLite-файла и файловых источников (.dbf: cp1251/cp866, staging,
