@@ -172,6 +172,63 @@ def _dbf_auto_name_from_path(params: dict[str, Any]) -> str:
     return candidate
 
 
+def _ensure_not_service_db(target: str) -> None:
+    """Запрещает пользовательское подключение к служебной БД сервера.
+
+    Служебная БД (пользователи, подключения, задания, журналы) не должна
+    открываться как обычный источник данных: запись в нее через грид или
+    SQL-запросы ломает состояние сервера (Этап 20).
+    """
+    try:
+        candidate = Path(target).resolve()
+        service_db = Path(get_settings().database_path).resolve()
+    except OSError:
+        return
+    if candidate == service_db:
+        raise AppError(
+            code="sqlite_service_db_forbidden",
+            message=(
+                "Файл служебной БД сервера не может использоваться "
+                "как пользовательское подключение"
+            ),
+            http_status=400,
+        )
+
+
+def _create_sqlite_database(file_path: str) -> None:
+    """Создает новый файл БД SQLite по указанному пути (Этап 20).
+
+    Файл создается пустым (нулевая версия схемы); таблицы добавляются
+    дальше штатными средствами - вкладками «Таблицы» или «SQL-запросы».
+    """
+    candidate = Path(file_path)
+    if candidate.exists():
+        raise AppError(
+            code="sqlite_file_exists",
+            message=f"Файл БД уже существует: {file_path}",
+            http_status=400,
+        )
+    parent = candidate.parent
+    if not parent.is_dir():
+        raise AppError(
+            code="sqlite_folder_missing",
+            message=f"Каталог для новой БД не найден: {parent}",
+            http_status=400,
+        )
+    try:
+        conn = sqlite3.connect(str(candidate))
+        try:
+            conn.execute("PRAGMA user_version = 1")
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        raise AppError(
+            code="sqlite_create_failed",
+            message=f"Не удалось создать файл БД SQLite: {exc}",
+            http_status=400,
+        ) from exc
+
+
 def create_connection(
     name: str,
     kind: str,
@@ -213,7 +270,8 @@ def create_connection(
             str(normalized_params.get("encoding") or "cp866")
         )
     elif normalized_kind == "sqlite":
-        # SQLite: файл БД или папка с файлами БД (P11.1)
+        # SQLite: файл БД или папка с файлами БД (P11.1); создание нового
+        # файла БД - по флагу create_new (Этап 20)
         target = str(
             normalized_params.get("file_path")
             or normalized_params.get("folder_path")
@@ -226,6 +284,16 @@ def create_connection(
                 message="Для подключения SQLite укажите файл БД или папку с файлами БД",
                 http_status=400,
             )
+        _ensure_not_service_db(target)
+        create_new = bool(normalized_params.pop("create_new", False))
+        if create_new:
+            if not normalized_params.get("file_path"):
+                raise AppError(
+                    code="invalid_sqlite_target",
+                    message="Создание новой БД доступно только в режиме одного файла",
+                    http_status=400,
+                )
+            _create_sqlite_database(target)
     elif normalized_kind == "mdb":
         # MDB: файл .mdb/.accdb или папка с файлами (P11.3)
         target = str(

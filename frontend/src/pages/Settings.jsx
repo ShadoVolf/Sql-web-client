@@ -35,6 +35,7 @@ const EMPTY_FORM = {
   password: '',
   path: '',
   pathMode: 'file',
+  createNew: false,
   encoding: 'cp866',
   readOnly: false,
   minRole: 'viewer',
@@ -74,6 +75,7 @@ function ConnectionForm({ initial, busy, onCancel, onSubmit, onTest }) {
       kind,
       port: next.server ? String(next.defaultPort) : '',
       pathMode: next.file ? (prev.pathMode === 'folder' ? 'folder' : 'file') : 'file',
+      createNew: false,
     }));
   }
 
@@ -91,7 +93,12 @@ function ConnectionForm({ initial, busy, onCancel, onSubmit, onTest }) {
     }
     // sqlite и mdb: файл -> file_path, папка -> folder_path
     const key = form.pathMode === 'folder' ? 'folder_path' : 'file_path';
-    return { [key]: form.path.trim() };
+    const params = { [key]: form.path.trim() };
+    // Создание нового файла БД SQLite (этап 20): только в режиме одного файла
+    if (form.kind === 'sqlite' && form.pathMode === 'file' && form.createNew) {
+      params.create_new = true;
+    }
+    return params;
   }
 
   function valid() {
@@ -256,6 +263,26 @@ function ConnectionForm({ initial, busy, onCancel, onSubmit, onTest }) {
                   : 'Можно указать один файл .dbf или папку с несколькими файлами'}
             </div>
           </div>
+          {form.kind === 'sqlite' && form.pathMode === 'file' && !editing && (
+            <div className="col-md-4">
+              <div className="form-check">
+                <input
+                  id="sqlite-create-new"
+                  type="checkbox"
+                  className="form-check-input"
+                  checked={form.createNew}
+                  onChange={(e) => set('createNew', e.target.checked)}
+                />
+                <label className="form-check-label small" htmlFor="sqlite-create-new">
+                  Создать новый файл БД
+                </label>
+              </div>
+              <div className="form-text small">
+                Файл создается пустым; таблицы добавляются на вкладках «Таблицы» или
+                «SQL-запросы»
+              </div>
+            </div>
+          )}
           {form.kind === 'dbf' && (
             <div className="col-md-2">
               <label className="form-label form-label-sm">Кодировка</label>
@@ -372,6 +399,7 @@ export default function Settings() {
         password: '',
         path,
         pathMode: p.folder_path ? 'folder' : 'file',
+        createNew: false,
         encoding: p.encoding || 'cp866',
         readOnly: Boolean(conn.read_only),
         minRole: conn.min_role || 'viewer',
