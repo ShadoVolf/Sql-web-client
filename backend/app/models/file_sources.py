@@ -26,7 +26,11 @@ class FileSourceTablesResponse(BaseModel):
 
 
 class FileSourceParsedRow(BaseModel):
-    """Строка основных параметров: Позиции | Temp | Freq | R | Q | C0 | C1 | L | Rsp1 | Frsp1."""
+    """Строка основных параметров: Позиции | Temp | Freq | R | Q | C0 | C1 | L | Rsp1 | Frsp1.
+
+    extra - значения условных колонок файла (F0L_MHZ/FL_MHZ для MDT,
+    FL и SSCAN_FS*/SSCAN_RS* для DBF), ключи совпадают с именами колонок.
+    """
 
     position: str = ""
     temp: float | None = None
@@ -38,6 +42,7 @@ class FileSourceParsedRow(BaseModel):
     l: float | None = None
     rsp1: float | None = None
     frsp1: float | None = None
+    extra: dict[str, float | None] = Field(default_factory=dict)
 
 
 class FileSourceDataResponse(BaseModel):
@@ -49,3 +54,4 @@ class FileSourceDataResponse(BaseModel):
     rows: list[dict[str, Any]] = Field(default_factory=list)
     total: int = 0
     parsed: list[FileSourceParsedRow] = Field(default_factory=list)
+    extra_columns: list[str] = Field(default_factory=list)

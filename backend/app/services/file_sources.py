@@ -141,6 +141,7 @@ class SourceRow:
     l: float | None
     rsp1: float | None = None
     frsp1: float | None = None
+    extra: dict[str, float | None] | None = None
 
 
 def _pick_col(columns: list[str], *candidates: str) -> str | None:
@@ -151,6 +152,20 @@ def _pick_col(columns: list[str], *candidates: str) -> str | None:
         if canonical:
             return canonical
     return None
+
+
+def _pick_cols_pattern(columns: list[str], pattern: str) -> list[str]:
+    """Все колонки, подходящие под шаблон, в порядке файла (напр. SSCAN_FS*)."""
+    regex = re.compile(pattern, re.IGNORECASE)
+    return [name for name in columns if regex.fullmatch(name)]
+
+
+def _has_any_nonzero(rows: list[dict[str, Any]], col: str) -> bool:
+    """Есть ли в строках ненулевое числовое значение колонки."""
+    for row in rows:
+        if (_to_float(row.get(col)) or 0.0) != 0.0:
+            return True
+    return False
 
 
 def _rows_as_dicts(rows: list[list[Any]], columns: list[str]) -> list[dict[str, Any]]:
@@ -167,13 +182,32 @@ def _rows_as_dicts(rows: list[list[Any]], columns: list[str]) -> list[dict[str, 
 # TTS100 (.mdt): F0_MHZ / FL_MHZ, Q_K, R_OHMS, C0_PF, C1_FF, L1_MH
 # ---------------------------------------------------------------------------
 
+# Условные колонки MDT (TTS100): частота в нагрузке FL_MHZ и F0L_MHZ,
+# выводятся только если хотя бы в части строк значение отлично от 0
+TTS100_EXTRA_COLS: tuple[str, ...] = ("F0L_MHZ", "FL_MHZ")
 
-def parse_tts100_rows(rows: list[dict[str, Any]], columns: list[str]) -> list[SourceRow]:
+
+def tts100_extra_columns(rows: list[dict[str, Any]], columns: list[str]) -> list[str]:
+    """Условные колонки TTS100: F0L_MHZ/FL_MHZ с ненулевыми значениями."""
+    result: list[str] = []
+    for want in TTS100_EXTRA_COLS:
+        col = _pick_col(columns, want)
+        if col and _has_any_nonzero(rows, col):
+            result.append(col)
+    return result
+
+
+def parse_tts100_rows(
+    rows: list[dict[str, Any]],
+    columns: list[str],
+    extra_cols: list[str] | None = None,
+) -> list[SourceRow]:
     """Разбор строк Transat (TTS100) - как get_file_inf_TTS100.
 
     Позиция = RINGPOS (кольцо RINGID опционально суффиксом), температура
     SETPOINT, частота F0_MHZ (или FL_MHZ в нагрузке), параметры резонатора
-    R_OHMS/Q_K/C0_PF/C1_FF/L1_MH.
+    R_OHMS/Q_K/C0_PF/C1_FF/L1_MH. extra_cols - условные колонки файла
+    (F0L_MHZ/FL_MHZ), значения копируются в extra строки.
     """
     pos_col = _pick_col(columns, "RINGPOS", "position")
     ring_col = _pick_col(columns, "RINGID", "ring")
@@ -185,6 +219,7 @@ def parse_tts100_rows(rows: list[dict[str, Any]], columns: list[str]) -> list[So
     c0_col = _pick_col(columns, "C0_PF", "C0", "C0M_PF")
     c1_col = _pick_col(columns, "C1_FF", "C1", "C1M_PF")
     l_col = _pick_col(columns, "L1_MH", "L", "Ls")
+    extra_cols = extra_cols or []
 
     parsed: list[SourceRow] = []
     for row in rows:
@@ -212,6 +247,7 @@ def parse_tts100_rows(rows: list[dict[str, Any]], columns: list[str]) -> list[So
                 c0=_to_float(row.get(c0_col) if c0_col else None),
                 c1=_to_float(row.get(c1_col) if c1_col else None),
                 l=_to_float(row.get(l_col) if l_col else None),
+                extra={col: _to_float(row.get(col)) for col in extra_cols},
             )
         )
     return parsed
@@ -221,14 +257,43 @@ def parse_tts100_rows(rows: list[dict[str, Any]], columns: list[str]) -> list[So
 # KH7700 (.dbf): XTALROW, TEMP, FS/FL, RS, C0, C1, Q, L + DLD_RS* (спуры)
 # ---------------------------------------------------------------------------
 
+# Шаблоны условных колонок DBF (KH7700): частота в нагрузке FL и все
+# SSCAN_FS*/SSCAN_RS* (сканирование спуров), выводятся только если колонка
+# существует и хотя бы в части строк значение отлично от 0
+KH7700_EXTRA_PATTERNS: tuple[str, ...] = (
+    r"FL",
+    r"SSCAN_FS\d*",
+    r"SSCAN_RS\d*",
+)
 
-def parse_kh7700_rows(rows: list[dict[str, Any]], columns: list[str]) -> list[SourceRow]:
+
+def kh7700_extra_columns(rows: list[dict[str, Any]], columns: list[str]) -> list[str]:
+    """Условные колонки KH7700: FL и SSCAN_FS*/SSCAN_RS* с ненулевыми значениями."""
+    result: list[str] = []
+    taken: set[str] = set()
+    for pattern in KH7700_EXTRA_PATTERNS:
+        for col in _pick_cols_pattern(columns, pattern):
+            if col in taken:
+                continue
+            if _has_any_nonzero(rows, col):
+                result.append(col)
+                taken.add(col)
+    return result
+
+
+def parse_kh7700_rows(
+    rows: list[dict[str, Any]],
+    columns: list[str],
+    extra_cols: list[str] | None = None,
+) -> list[SourceRow]:
     """Разбор строк KH7700 - как get_file_inf_KH7700.
 
     Позиция XTALROW, температура TEMP, частота FS (FL в нагрузке),
     R RS, параметры C0/C1/Q/L. Rsp1/Frsp1 - спуры DLD_RS1/SSCAN_RS1:
     ослабление нежелательного резонанса считается от R основной
     моды (Make_Measure.add_spur): Rsp1 = -20*log10(R/SPUR_1), дБ.
+    extra_cols - условные колонки файла (FL, SSCAN_FS*/SSCAN_RS*),
+    значения копируются в extra строки.
     """
     pos_col = _pick_col(columns, "XTALROW", "POSITION")
     temp_col = _pick_col(columns, "TEMP")
@@ -243,6 +308,7 @@ def parse_kh7700_rows(rows: list[dict[str, Any]], columns: list[str]) -> list[So
     # спура ищется в DLD_FS* той же позиции
     spur_col = _pick_col(columns, "DLD_RS1", "SSCAN_RS1", "SPUR_1")
     spur_freq_col = _pick_col(columns, "DLD_FS1", "SSCAN_FS1", "SPFR_1")
+    extra_cols = extra_cols or []
 
     parsed: list[SourceRow] = []
     for row in rows:
@@ -269,6 +335,7 @@ def parse_kh7700_rows(rows: list[dict[str, Any]], columns: list[str]) -> list[So
                 l=_to_float(row.get(l_col) if l_col else None),
                 rsp1=rsp1,
                 frsp1=_to_float(row.get(spur_freq_col) if spur_freq_col else None),
+                extra={col: _to_float(row.get(col)) for col in extra_cols},
             )
         )
     return parsed
@@ -436,10 +503,15 @@ def get_source_data(
     reference_freq = _w2200_reference_freq(adapter, tables)
 
     parsed: list[SourceRow] = []
+    extra_columns: list[str] = []
     if file_type == "tts100":
-        parsed = parse_tts100_rows(shown, columns)
+        # Условные колонки файла (F0L_MHZ/FL_MHZ) - только с ненулевыми
+        extra_columns = tts100_extra_columns(shown, columns)
+        parsed = parse_tts100_rows(shown, columns, extra_cols=extra_columns)
     elif file_type == "kh7700":
-        parsed = parse_kh7700_rows(shown, columns)
+        # Условные колонки файла (FL, SSCAN_FS*/SSCAN_RS*) - только с ненулевыми
+        extra_columns = kh7700_extra_columns(shown, columns)
+        parsed = parse_kh7700_rows(shown, columns, extra_cols=extra_columns)
     elif file_type == "w2200":
         parsed = parse_w2200_rows(shown, columns, reference_freq)
     else:
@@ -472,9 +544,11 @@ def get_source_data(
                 "l": row.l,
                 "rsp1": row.rsp1,
                 "frsp1": row.frsp1,
+                "extra": row.extra or {},
             }
             for row in parsed
         ],
+        "extra_columns": extra_columns,
     }
 
 

@@ -51,7 +51,6 @@ export default function FileSourcesView() {
   // Справочник таблиц файла и его тип (w2200/kh7700/tts100)
   const [tables, setTables] = useState([]);
   const [fileType, setFileType] = useState(null);
-  const [fileTypeLabel, setFileTypeLabel] = useState(null);
   const [table, setTable] = useState('');
 
   // Данные выбранной таблицы: сырые строки + разобранные параметры
@@ -90,7 +89,6 @@ export default function FileSourcesView() {
       const response = await fetchFileSourceTables(connId);
       setTables(response.tables || []);
       setFileType(response.file_type || null);
-      setFileTypeLabel(response.file_type_label || null);
       // Автовыбор главной таблицы данных по типу файла
       const preferred = {
         w2200: 'crystal data',
@@ -157,6 +155,20 @@ export default function FileSourcesView() {
   const badge = activeFileType ? FILE_TYPE_BADGES[activeFileType] : null;
   const parsedRows = data?.parsed || [];
   const total = data?.total || 0;
+  const extraColumns = data?.extra_columns || [];
+
+  // Динамические условные колонки файла (F0L_MHZ/FL_MHZ для MDT,
+  // FL и SSCAN_FS*/SSCAN_RS* для DBF): значения из row.extra
+  const columnDefs = useMemo(() => {
+    const extras = extraColumns.map((name) => ({
+      field: name,
+      headerName: name,
+      valueGetter: (params) => params.data?.extra?.[name],
+      valueFormatter: (params) => fmt(params.value),
+      minWidth: 110,
+    }));
+    return [...MAIN_COLUMNS, ...extras];
+  }, [extraColumns]);
 
   const rawColumnDefs = useMemo(
     () =>
@@ -173,13 +185,6 @@ export default function FileSourcesView() {
       <div className="card">
         <div className="card-header fw-semibold">Файлы просмотр</div>
         <div className="card-body">
-          <p className="text-muted small mb-3">
-            Просмотр содержимого файлов, подключённых как источники, в удобном виде по типу
-            файла: MDB — файлы данных W2200, MDT — файлы данных TTS100, DBF — файлы данных
-            KH7700. Основные параметры выводятся как в рабочей обработке измерений
-            (Temperature_Measure): Позиции | Temp | Freq (F) | R | Q | C0 | C1 | L | Rsp1 |
-            Frsp1.
-          </p>
           <div className="row g-2 align-items-end">
             <div className="col-md-4">
               <label className="form-label form-label-sm mb-1">Файловое подключение</label>
@@ -229,14 +234,6 @@ export default function FileSourcesView() {
               )}
             </div>
           </div>
-          {fileTypeLabel && (
-            <div className="mt-2 text-muted small">
-              Тип файла: {fileTypeLabel}
-              {activeFileType && fileType !== activeFileType && (
-                <span className="text-warning"> (таблица: {activeFileType})</span>
-              )}
-            </div>
-          )}
         </div>
       </div>
 
@@ -270,14 +267,13 @@ export default function FileSourcesView() {
           <div className="card-body">
             {parsedRows.length === 0 && (
               <div className="text-muted small mb-2">
-                В таблице нет строк данных измерений. Выберите другую таблицу
-                файла (например, с данными TTS100/KH7700/W2200) или включите
-                «Все колонки файла», чтобы увидеть исходные строки.
+                Нет строк данных измерений — включите «Все колонки файла» или выберите
+                другую таблицу.
               </div>
             )}
             {parsedRows.length > 0 && !showRaw && (
               <div style={{ height: 420 }}>
-                <DataGrid columnDefs={MAIN_COLUMNS} rowData={parsedRows} readOnly />
+                <DataGrid columnDefs={columnDefs} rowData={parsedRows} readOnly />
               </div>
             )}
             {showRaw && rawColumns.length > 0 && (

@@ -33,12 +33,13 @@ W2200_REAL = Path("/home/z/my-project/upload/260815-1ch1.mdb")
 
 
 def _make_kh7700_dbf(path: Path) -> None:
-    """DBF-файл KH7700: XTALROW/TEMP/FS/FL/RS/C0/C1/Q/L + спуры DLD_RS1."""
+    """DBF-файл KH7700: XTALROW/TEMP/FS/FL/RS/C0/C1/Q/L + спуры DLD_RS1 + SSCAN."""
     table = dbf.Table(
         str(path),
         "XTALROW C(12); TEMP N(6,2); STATUS C(16); FS N(19,10); "
         "FL N(19,10); RS N(14,6); C0 N(12,6); C1 N(11,6); "
-        "Q N(14,6); L N(14,6); DLD_RS1 N(12,2); DLD_FS1 N(19,10)",
+        "Q N(14,6); L N(14,6); DLD_RS1 N(12,2); DLD_FS1 N(19,10); "
+        "SSCAN_FS1 N(19,10); SSCAN_RS1 N(12,2)",
         codepage="cp866",
     )
     table.open(mode=dbf.READ_WRITE)
@@ -57,6 +58,8 @@ def _make_kh7700_dbf(path: Path) -> None:
                 29.65,
                 104.62,
                 60100000.0,
+                60400000.0,
+                200.0,
             )
         )
         table.append(
@@ -65,7 +68,7 @@ def _make_kh7700_dbf(path: Path) -> None:
                 -40.0,
                 "Stable",
                 59993021.8,
-                0.0,
+                59988021.0,
                 57.28,
                 3.53,
                 0.236,
@@ -73,10 +76,12 @@ def _make_kh7700_dbf(path: Path) -> None:
                 29.76,
                 114.56,
                 60200000.0,
+                0.0,
+                0.0,
             )
         )
         table.append(
-            ("A1", 25.0, "Stable", 60000000.0, 0.0, 55.0, 3.5, 0.24, 200.0, 29.7, 110.0, 60300000.0)
+            ("A1", 25.0, "Stable", 60000000.0, 0.0, 55.0, 3.5, 0.24, 200.0, 29.7, 110.0, 60300000.0, 0.0, 0.0)
         )
     finally:
         table.close()
@@ -87,20 +92,22 @@ def _make_tts100_mdt(path: Path) -> None:
     table = dbf.Table(
         str(path),
         "SETUPNUM N(3,0); RINGID N(2,0); RINGPOS N(3,0); TEMP N(6,2); "
-        "SETPOINT N(6,2); F0_MHZ N(12,8); FL_MHZ N(12,8); Q_K N(9,3); "
-        "R_OHMS N(9,3); C0_PF N(9,5); C1_FF N(10,6); L1_MH N(10,5)",
+        "SETPOINT N(6,2); F0_MHZ N(12,8); FL_MHZ N(12,8); F0L_MHZ N(12,8); "
+        "Q_K N(9,3); R_OHMS N(9,3); C0_PF N(9,5); C1_FF N(10,6); L1_MH N(10,5)",
         codepage="cp866",
     )
     table.open(mode=dbf.READ_WRITE)
     try:
+        # F0L_MHZ/FL_MHZ нулевые (как в реальных 010211-1a4/2209253) -
+        # условные колонки не выводятся
         table.append(
-            (1, 0, 3, 49.98, 50.0, 9.99998509, 0.0, 246.016, 6.35, 1.93832, 10.183019, 24.87511)
+            (1, 0, 3, 49.98, 50.0, 9.99998509, 0.0, 0.0, 246.016, 6.35, 1.93832, 10.183019, 24.87511)
         )
         table.append(
-            (1, 0, 4, 49.98, 50.0, 9.99998388, 0.0, 251.692, 6.25, 1.920858, 10.1207, 25.028285)
+            (1, 0, 4, 49.98, 50.0, 9.99998388, 0.0, 0.0, 251.692, 6.25, 1.920858, 10.1207, 25.028285)
         )
         table.append(
-            (1, 0, 5, 49.97, 50.0, 9.99997748, 0.0, 298.509, 5.31, 1.939761, 10.045198, 25.216438)
+            (1, 0, 5, 49.97, 50.0, 9.99997748, 0.0, 0.0, 298.509, 5.31, 1.939761, 10.045198, 25.216438)
         )
     finally:
         table.close()
@@ -434,6 +441,65 @@ def test_data_without_table_picks_detectable_one(mixed_folder_env: dict) -> None
     data = resp.json()
     assert data["file_type"] in ("tts100", "kh7700")
     assert len(data["parsed"]) > 0
+
+
+def test_tts100_extra_columns_hidden_when_zero(tts100_env: dict) -> None:
+    """MDT: F0L_MHZ/FL_MHZ не выводятся, если все значения нулевые."""
+    client, conn_id = tts100_env["client"], tts100_env["conn_id"]
+    resp = client.get(f"/api/file-sources/{conn_id}/data")
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["extra_columns"] == []
+    for row in data["parsed"]:
+        assert row["extra"] == {}
+
+
+def test_tts100_extra_columns_shown_when_nonzero(tts100_env: dict) -> None:
+    """MDT: F0L_MHZ/FL_MHZ выводятся, если хотя бы в части строк не ноль."""
+    from app.services.file_sources import parse_tts100_rows, tts100_extra_columns
+
+    columns = ["RINGPOS", "SETPOINT", "F0_MHZ", "FL_MHZ", "F0L_MHZ", "R_OHMS", "Q_K"]
+    rows = [
+        {"RINGPOS": 3, "SETPOINT": 50.0, "F0_MHZ": 9.99998509, "FL_MHZ": 0.0, "F0L_MHZ": 0.0},
+        {"RINGPOS": 4, "SETPOINT": 50.0, "F0_MHZ": 9.99998388, "FL_MHZ": 9.99991007, "F0L_MHZ": 0.0},
+        {"RINGPOS": 5, "SETPOINT": 50.0, "F0_MHZ": 9.99997748, "FL_MHZ": 0.0, "F0L_MHZ": 9.99997001},
+    ]
+    extra = tts100_extra_columns(rows, columns)
+    assert set(extra) == {"FL_MHZ", "F0L_MHZ"}
+    parsed = parse_tts100_rows(rows, columns, extra_cols=extra)
+    # первая строка: обе условные колонки нулевые (показаны как 0)
+    assert parsed[0].extra == {"F0L_MHZ": 0.0, "FL_MHZ": 0.0}
+    assert parsed[1].extra["FL_MHZ"] == pytest.approx(9.99991007)
+    assert parsed[2].extra["F0L_MHZ"] == pytest.approx(9.99997001)
+
+
+def test_kh7700_extra_columns_fl_and_sscan(kh7700_env: dict) -> None:
+    """DBF: FL и SSCAN_FS1/SSCAN_RS1 выводятся при ненулевых значениях части строк."""
+    client, conn_id = kh7700_env["client"], kh7700_env["conn_id"]
+    resp = client.get(f"/api/file-sources/{conn_id}/data")
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert set(data["extra_columns"]) == {"FL", "SSCAN_FS1", "SSCAN_RS1"}
+    # A1(-40): SSCAN_FS1=60400000, SSCAN_RS1=200, FL=0 -> None
+    a1 = [row for row in data["parsed"] if row["position"] == "A1" and row["temp"] == -40.0][0]
+    assert a1["extra"]["SSCAN_FS1"] == pytest.approx(60400000.0)
+    assert a1["extra"]["SSCAN_RS1"] == pytest.approx(200.0)
+    assert a1["extra"]["FL"] == 0.0
+    # A2(-40): FL=59988021 ненулевой
+    a2 = [row for row in data["parsed"] if row["position"] == "A2"][0]
+    assert a2["extra"]["FL"] == pytest.approx(59988021.0)
+
+
+def test_kh7700_extra_columns_all_zero_hidden() -> None:
+    """DBF: условные колонки не выводятся, если все значения нулевые."""
+    from app.services.file_sources import kh7700_extra_columns
+
+    columns = ["XTALROW", "TEMP", "FS", "FL", "RS", "SSCAN_FS1", "SSCAN_RS1"]
+    rows = [
+        {"XTALROW": "A1", "TEMP": -40.0, "FS": 60000000.0, "FL": 0.0, "RS": 55.0},
+        {"XTALROW": "A2", "TEMP": -40.0, "FS": 60000000.0, "FL": 0.0, "RS": 55.0},
+    ]
+    assert kh7700_extra_columns(rows, columns) == []
 
 
 def test_api_kind_unsupported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
