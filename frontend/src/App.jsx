@@ -1,5 +1,6 @@
 import { Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import Layout from './components/Layout.jsx';
+import CreateTable from './pages/CreateTable.jsx';
 import CrossSync from './pages/CrossSync.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import DriverWrite from './pages/DriverWrite.jsx';
@@ -47,9 +48,10 @@ export default function App() {
               </RequireAuth>
             }
           >
-            <Route path="/" element={<Dashboard />} />
-            <Route path="/tables" element={<Tables />} />
-            <Route path="/queries" element={<Queries />} />
+                <Route path="/" element={<Dashboard />} />
+                <Route path="/tables" element={<Tables />} />
+                <Route path="/create-table" element={<CreateTable />} />
+                <Route path="/queries" element={<Queries />} />
             <Route path="/files" element={<Files />} />
             <Route path="/measure-files" element={<MeasurementFiles />} />
             <Route path="/file-sources" element={<FileSourcesView />} />

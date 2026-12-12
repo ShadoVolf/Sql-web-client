@@ -12,6 +12,7 @@ from fastapi.responses import Response
 
 from app.api.deps import require_editor, visible_connection
 from app.models.connections import ColumnItemResponse, IndexItemResponse
+from app.models.create_table import CreateTableRequest, CreateTableResponse
 from app.models.tables import (
     SortSpec,
     TableChangeRequest,
@@ -23,6 +24,7 @@ from app.models.tables import (
 )
 from app.services.audit import format_object_name, log_error, log_operation, resolve_request_user
 from app.services.connections import get_connection_config
+from app.services.create_table import create_table
 from app.services.metrics import measure_access
 from app.services.pool import ConnectionPoolManager
 from app.services.tables import apply_changes, describe_table, export_table_csv, read_table
@@ -259,6 +261,66 @@ async def api_table_structure(
                 user=actor,
                 connection_id=connection_id,
                 source="tables.structure",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"object": object_name},
+            )
+            raise
+
+    return await asyncio.to_thread(_run)
+
+
+@router.post(
+    "/{connection_id}/create-table",
+    response_model=CreateTableResponse,
+    dependencies=[Depends(require_editor)],
+)
+async def api_create_table(
+    connection_id: int,
+    payload: CreateTableRequest,
+    request: Request,
+) -> CreateTableResponse:
+    """Создает таблицу из визуального редактора колонок (Этап 23)."""
+    actor = resolve_request_user(request)
+    object_name = format_object_name(payload.table, payload.database)
+
+    def _run() -> CreateTableResponse:
+        pool_mgr = _get_pool_manager(request)
+        try:
+            config = get_connection_config(connection_id)
+            with measure_access(connection_id, "create_table"):
+                with pool_mgr.checkout(connection_id, config) as db:
+                    result = create_table(
+                        db,
+                        kind=config.kind,
+                        table=payload.table,
+                        columns=payload.columns,
+                        database=payload.database,
+                    )
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="table_create",
+                object_name=format_object_name(result.table, payload.database),
+                details={
+                    "columns": len(payload.columns),
+                    "ddl_length": len(result.ddl),
+                },
+                rows_affected=len(payload.columns),
+                duration_ms=result.duration_ms,
+            )
+            return CreateTableResponse(
+                table=result.table,
+                database=result.database,
+                ddl=result.ddl,
+                duration_ms=result.duration_ms,
+            )
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="tables.create_table",
                 message=str(exc),
                 error_code=getattr(exc, "code", None),
                 exc=exc,

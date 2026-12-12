@@ -8,6 +8,7 @@ import { TableSelectionProvider } from '../state/table-selection.jsx';
 const sections = [
   { to: '/', label: 'Дашборд', end: true },
   { to: '/tables', label: 'Таблицы' },
+  { to: '/create-table', label: 'Создание таблиц' },
   { to: '/queries', label: 'SQL-запросы' },
   { to: '/files', label: 'Файлы (.dbf / .mdb)' },
   { to: '/measure-files', label: 'Файлы измерений' },
