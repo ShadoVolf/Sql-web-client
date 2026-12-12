@@ -87,9 +87,7 @@ def _rebuild_table(
     ]
     if columns:
         column_list = ", ".join(columns)
-        conn.execute(
-            f"INSERT INTO {temp} ({column_list}) SELECT {column_list} FROM {table}"
-        )
+        conn.execute(f"INSERT INTO {temp} ({column_list}) SELECT {column_list} FROM {table}")
     conn.execute(f"DROP TABLE {table}")
     conn.execute(f"ALTER TABLE {temp} RENAME TO {table}")
 
@@ -209,9 +207,7 @@ def _repair_leftover_sync_runs_legacy(conn: sqlite3.Connection) -> None:
             "mode, status, message, stats FROM sync_runs_legacy"
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_sync_runs_task ON sync_runs (sync_task_id)")
-        logger.warning(
-            "Миграция служебной БД: данные sync_runs_legacy перенесены в sync_runs"
-        )
+        logger.warning("Миграция служебной БД: данные sync_runs_legacy перенесены в sync_runs")
     else:
         logger.warning(
             "Миграция служебной БД: удален остаток таблицы sync_runs_legacy "

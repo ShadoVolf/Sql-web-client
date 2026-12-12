@@ -27,30 +27,28 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import logging
 import re
+import zipfile
 from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 from time import monotonic
 from typing import Any
-from decimal import Decimal
-import hashlib
-import zipfile
-import io
 
 import dbf
 
-from app.core.config import get_settings
 from app.core.errors import AppError
 from app.db.service_db import service_db_session
 from app.services.audit import log_operation
 from app.services.connections import get_connection, get_connection_config
 from app.services.events import publish_event
 from app.services.pool import ConnectionPoolManager
-from app.services.sync_live_log import LIVE_LOG_STORE
 from app.services.sql_dialect import placeholder, quote_ident
-from app.db.adapters.base import ColumnInfo
+from app.services.sync_live_log import LIVE_LOG_STORE
 
 logger = logging.getLogger(__name__)
 
@@ -95,10 +93,10 @@ def _drivers_catalog() -> dict[str, dict[str, Any]]:
             "file_kinds": ("dbf",),
             "file_extensions": (".dbf",),
             "tables": {
-                "data": "KH7700",          # CopyDBF("KH7700")
-                "files": "files",           # FilesUpdate: WriteBD=1
-                "saunders": "saunders",     # dbWrite
-                "ms_files": "MS_Files",     # WriteToMSFiles
+                "data": "KH7700",  # CopyDBF("KH7700")
+                "files": "files",  # FilesUpdate: WriteBD=1
+                "saunders": "saunders",  # dbWrite
+                "ms_files": "MS_Files",  # WriteToMSFiles
             },
             "writes": ("data", "files", "saunders", "ms_files"),
             "description": (
@@ -111,7 +109,7 @@ def _drivers_catalog() -> dict[str, dict[str, Any]]:
             "file_kinds": ("dbf",),
             "file_extensions": (".mdt",),
             "tables": {
-                "data": "TTS100",           # MDTWrite_1: CopyDBF("TTS100")
+                "data": "TTS100",  # MDTWrite_1: CopyDBF("TTS100")
                 "files": "files",
                 "saunders": "saunders",
                 "ms_files": "MS_Files",
@@ -128,9 +126,11 @@ def _drivers_catalog() -> dict[str, dict[str, Any]]:
             "file_extensions": (".mdb", ".accdb", ".qcc", ".run"),
             "tables": {
                 # Runs_<таблица> для каждой из 7 таблиц (NPK2ServerConstants.W2200Tables)
-                **{f"runs_{name.lower().replace(' ', '_')}": f"Runs_{name}"
-                for name in W2200_SOURCE_TABLES},
-                "run_files": "Run_files",   # WriteRunsFiles.UpdateTable
+                **{
+                    f"runs_{name.lower().replace(' ', '_')}": f"Runs_{name}"
+                    for name in W2200_SOURCE_TABLES
+                },
+                "run_files": "Run_files",  # WriteRunsFiles.UpdateTable
                 "files": "files",
             },
             "writes": tuple(
@@ -180,6 +180,7 @@ DRIVERS = _drivers_catalog()
 
 
 # ----------------------------------------------------------------Журнал
+
 
 def try_start_driver_run(
     *,
@@ -292,6 +293,7 @@ def delete_driver_run(run_id: int) -> bool:
 
 # ----------------------------------------------------------------Живой лог
 
+
 def driver_log(
     run_id: int,
     message: str,
@@ -326,6 +328,7 @@ def driver_log(
 
 
 # ----------------------------------------------------------------Хелперы
+
 
 def _md5_of_file(path: Path) -> str:
     digest = hashlib.md5()
@@ -392,6 +395,7 @@ def _resolve_db_connection(connection_id: int):
 
 
 # ----------------------------------------------------------------Выполнение
+
 
 def run_driver_write(
     *,
@@ -475,18 +479,37 @@ def run_driver_write(
 
             if driver in ("kh7700", "tts100"):
                 _write_dbf_driver(
-                    run_id, driver, tables, file_meta, db_adapter, dst_kind, stats,
-                    stop_event, user,
+                    run_id,
+                    driver,
+                    tables,
+                    file_meta,
+                    db_adapter,
+                    dst_kind,
+                    stats,
+                    stop_event,
+                    user,
                 )
             elif driver == "w2200":
                 _write_w2200(
-                    run_id, tables, file_meta, db_adapter, dst_kind, stats,
-                    stop_event, user,
+                    run_id,
+                    tables,
+                    file_meta,
+                    db_adapter,
+                    dst_kind,
+                    stats,
+                    stop_event,
+                    user,
                 )
             elif driver == "saunders":
                 _write_saunders(
-                    run_id, tables, file_meta, db_adapter, dst_kind, stats,
-                    stop_event, user,
+                    run_id,
+                    tables,
+                    file_meta,
+                    db_adapter,
+                    dst_kind,
+                    stats,
+                    stop_event,
+                    user,
                 )
 
         stats["duration_ms"] = int((monotonic() - started) * 1000)
@@ -496,7 +519,13 @@ def run_driver_write(
             f"таблиц {stats['tables_written']}"
             f" (создано {len(stats['tables_created'])}) за {stats['duration_ms']} мс"
         )
-        driver_log(run_id, f"Прогон #{run_id} завершен: {message}", phase="finish", status="ok", stats=dict(stats))
+        driver_log(
+            run_id,
+            f"Прогон #{run_id} завершен: {message}",
+            phase="finish",
+            status="ok",
+            stats=dict(stats),
+        )
         finish_driver_run(run_id, status=status, message=message, stats=dict(stats))
         log_operation(
             user=user,
@@ -510,7 +539,13 @@ def run_driver_write(
         return {"run_id": run_id, "status": status, "stats": dict(stats), "message": message}
 
     except AppError as exc:
-        _finish_driver_error(run_id, stats, started, str(exc), "stopped" if exc.code == "bridge_cancelled" else "error")
+        _finish_driver_error(
+            run_id,
+            stats,
+            started,
+            str(exc),
+            "stopped" if exc.code == "bridge_cancelled" else "error",
+        )
         raise
     except Exception as exc:
         _finish_driver_error(run_id, stats, started, f"{type(exc).__name__}: {exc}", "error")
@@ -534,6 +569,7 @@ def _finish_driver_error(
 
 
 # ----------------------------------------------------------------Метаданные файла
+
 
 def _collect_file_meta(stored_file, file_config, file_table: str, driver: str) -> dict[str, Any]:
     """Имя, размер и MD5 файла источника (как filename-HashMap в Main)."""
@@ -576,6 +612,7 @@ def _collect_file_meta(stored_file, file_config, file_table: str, driver: str) -
 
 
 # ----------------------------------------------------------------Общие приемники
+
 
 def _ensure_table(
     db_adapter: Any,
@@ -649,6 +686,7 @@ def _param_value(value: Any) -> Any:
 
 # ----------------------------------------------------------------KH7700 / TTS100
 
+
 def _write_dbf_driver(
     run_id: int,
     driver: str,
@@ -683,10 +721,11 @@ def _write_dbf_driver(
         driver_log(
             run_id,
             f"Полей DBF: {len(field_names)} ({', '.join(field_names[:8])}"
-            + ("..." if len(field_names) > 8 else "") + ")",
+            + ("..." if len(field_names) > 8 else "")
+            + ")",
             phase="read",
         )
-        for idx, rec in enumerate(tbl):
+        for _idx, rec in enumerate(tbl):
             if stop_event is not None and stop_event.is_set():
                 raise AppError(
                     code="bridge_cancelled",
@@ -761,6 +800,7 @@ def _mysql_type_for(value: Any) -> str:
 
 # ----------------------------------------------------------------W2200
 
+
 def _write_w2200(
     run_id: int,
     tables: dict[str, str],
@@ -801,12 +841,12 @@ def _write_w2200(
                     phase="read",
                 )
                 continue
-            result = src_adapter.select(
-                f"SELECT * FROM {quote_ident('sqlite', source_name)}"
-            )
+            result = src_adapter.select(f"SELECT * FROM {quote_ident('sqlite', source_name)}")
             rows: list[dict[str, Any]] = []
             for values in result.rows:
-                row = {col.name: _param_value(v) for col, v in zip(src_columns, values)}
+                row = {
+                    col.name: _param_value(v) for col, v in zip(src_columns, values, strict=False)
+                }
                 row["Runs_ID"] = run_id  # Runs_ID, как в драйвере
                 rows.append(row)
             driver_log(
@@ -815,7 +855,10 @@ def _write_w2200(
                 phase="read",
             )
 
-            columns = [(c.name, _mysql_type_for(None if not rows else rows[0].get(c.name))) for c in src_columns]
+            columns = [
+                (c.name, _mysql_type_for(None if not rows else rows[0].get(c.name)))
+                for c in src_columns
+            ]
             columns.append(("Runs_ID", "BIGINT"))
             created = _ensure_table(db_adapter, dst_kind, target_table, columns)
             if created:
@@ -844,8 +887,7 @@ def pool_source_connection(file_meta: dict[str, Any], kind: str):
     Возвращает контекстный менеджер; в Main эту роль выполнял
     ConnectAccess.ConnectAccessFile.
     """
-    from app.db.adapters.base import create_adapter
-    from app.db.adapters.base import ConnectionConfig
+    from app.db.adapters.base import ConnectionConfig, create_adapter
 
     path = file_meta["path"]
     config = ConnectionConfig(
@@ -920,13 +962,11 @@ def _write_saunders(
                 )
                 continue
             src_columns = src_adapter.list_columns(source_name)
-            result = src_adapter.select(
-                f"SELECT * FROM {quote_ident('sqlite', source_name)}"
-            )
+            result = src_adapter.select(f"SELECT * FROM {quote_ident('sqlite', source_name)}")
             rows: list[dict[str, Any]] = []
             for values in result.rows:
                 row = {}
-                for col, value in zip(src_columns, values):
+                for col, value in zip(src_columns, values, strict=False):
                     row[_saunders_column(col.name)] = _param_value(value)
                 # метаданные файла в каждой строке (как в INSERT Saunders)
                 row["Name"] = file_meta["name"]
@@ -941,10 +981,14 @@ def _write_saunders(
                 f"«{source_name}»: {len(rows)} строк → {target_table}",
                 phase="read",
             )
-            columns = [
-                (name, _mysql_type_for(rows[0].get(name)) if rows else "TEXT")
-                for name in rows[0].keys()
-            ] if rows else [(c.name, "TEXT") for c in src_columns]
+            columns = (
+                [
+                    (name, _mysql_type_for(rows[0].get(name)) if rows else "TEXT")
+                    for name in rows[0].keys()
+                ]
+                if rows
+                else [(c.name, "TEXT") for c in src_columns]
+            )
             created = _ensure_table(db_adapter, dst_kind, target_table, columns)
             if created:
                 stats["tables_created"].append(target_table)
@@ -972,6 +1016,7 @@ def _saunders_column(name: str) -> str:
 
 
 # ----------------------------------------------------------------Служебные записи
+
 
 def _write_saunders_row(
     run_id: int,

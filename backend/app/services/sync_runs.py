@@ -303,9 +303,7 @@ def delete_sync_run(run_id: int, *, db_path: Any = None) -> bool:
     Выполняющийся прогон удалить нельзя - он еще пишет строки.
     """
     with service_db_session(db_path) as conn:
-        row = conn.execute(
-            "SELECT status FROM sync_runs WHERE id = ?", (run_id,)
-        ).fetchone()
+        row = conn.execute("SELECT status FROM sync_runs WHERE id = ?", (run_id,)).fetchone()
         if row is None:
             return False
         if str(row["status"]) == "running":

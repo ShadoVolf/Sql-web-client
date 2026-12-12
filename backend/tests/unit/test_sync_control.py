@@ -15,13 +15,14 @@ from pathlib import Path
 import pytest
 
 from app.core.config import get_settings
+from app.core.errors import AppError
 from app.db.init_db import apply_schema
 from app.services.connections import create_connection
 from app.services.pool import ConnectionPoolManager
 from app.services.sync_control import SYNC_RUN_REGISTRY
 from app.services.sync_engine import run_sync
 from app.services.sync_runs import get_sync_run, list_sync_runs
-from app.services.sync_tasks import SyncTaskRecord, create_sync_task, update_sync_task
+from app.services.sync_tasks import SyncTaskRecord, create_sync_task
 
 SRC_DDL = """
 CREATE TABLE users (
@@ -105,8 +106,6 @@ def test_registry_register_and_stop() -> None:
 
 
 def test_registry_get_missing_raises() -> None:
-    from app.core.errors import AppError
-
     with pytest.raises(AppError) as exc_info:
         SYNC_RUN_REGISTRY.get(424242)
     assert exc_info.value.code == "sync_run_not_running"
@@ -133,7 +132,7 @@ def test_run_sync_stop_between_rows(env: dict) -> None:
     assert run["status"] == "stopped"
     assert "остановлен" in (run["message"] or "").lower()
     # прогон снят с учета: кнопка «Остановить» больше его не находит
-    with pytest.raises(Exception):
+    with pytest.raises(AppError):
         SYNC_RUN_REGISTRY.get(stats["run_id"])
 
 

@@ -33,21 +33,19 @@ import dbf
 
 from app.core.config import get_settings
 from app.core.errors import AppError
+from app.db.adapters.base import ColumnInfo
 from app.db.service_db import service_db_session
 from app.services.audit import log_operation
 from app.services.connections import (
     create_connection,
     get_connection,
     get_connection_config,
-    list_connections,
 )
 from app.services.events import publish_event
 from app.services.pool import ConnectionPoolManager
-from app.services.sync_live_log import LIVE_LOG_STORE
 from app.services.sql_dialect import placeholder, quote_ident
 from app.services.sync_convert import map_type_for_create
-from app.db.adapters.base import ColumnInfo
-from app.db.adapters.dbf_adapter import _coerce_value_for_dbf
+from app.services.sync_live_log import LIVE_LOG_STORE
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +61,7 @@ DBF_TEXT_LIMIT = 254
 
 
 # ---------- Журнал прогонов (bridge_runs) ----------
+
 
 def try_start_bridge_run(
     *,
@@ -198,6 +197,7 @@ def _bridge_run_row_to_dict(row: Any) -> dict[str, Any]:
 
 # ---------- Живой лог моста ----------
 
+
 def bridge_log(
     run_id: int,
     message: str,
@@ -231,6 +231,7 @@ def bridge_log(
 
 
 # ---------- Общие проверки ----------
+
 
 def _get_stored(connection_id: int):
     stored = get_connection(connection_id)
@@ -296,6 +297,7 @@ def _safe_ident(name: str) -> str:
 
 
 # ---------- Запись файла в БД ----------
+
 
 def run_file_to_db(
     *,
@@ -566,6 +568,7 @@ def _row_params(row: list[Any]) -> list[Any]:
 
 # ---------- Преобразование таблицы БД в файл ----------
 
+
 def run_db_to_file(
     *,
     run_id: int,
@@ -663,7 +666,7 @@ def run_db_to_file(
                     for row in rows:
                         stats["processed"] += 1
                         record = {}
-                        for column, value in zip(columns, row):
+                        for column, value in zip(columns, row, strict=False):
                             record[column.name] = _mysql_to_dbf_value(value, column)
                         try:
                             tbl.append(record)

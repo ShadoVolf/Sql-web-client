@@ -67,9 +67,7 @@ def _defaults_from_config() -> dict[str, str]:
         "alerts.categories": getattr(settings, "alerts_categories", "all"),
         "alerts.channel": getattr(settings, "alerts_channel", ""),
         "alerts.dedup_seconds": str(getattr(settings, "alerts_dedup_seconds", 60)),
-        "alerts.rate_limit_per_minute": str(
-            getattr(settings, "alerts_rate_limit_per_minute", 30)
-        ),
+        "alerts.rate_limit_per_minute": str(getattr(settings, "alerts_rate_limit_per_minute", 30)),
         "alerts.timeout_seconds": str(getattr(settings, "alerts_timeout_seconds", 5)),
         "alerts.retries": str(getattr(settings, "alerts_retries", 2)),
     }
@@ -117,7 +115,11 @@ async def api_update_alert_settings(
         "alerts.url": payload.url.strip(),
         "alerts.channel": payload.channel.strip(),
         "alerts.source": payload.source.strip() or "sql-web-client",
-        "alerts.min_level": payload.min_level if payload.min_level in ("info", "warning", "error", "critical") else "error",
+        "alerts.min_level": (
+            payload.min_level
+            if payload.min_level in ("info", "warning", "error", "critical")
+            else "error"
+        ),
         "alerts.categories": payload.categories.strip() or "all",
         "alerts.dedup_seconds": str(payload.dedup_seconds),
         "alerts.rate_limit_per_minute": str(payload.rate_limit_per_minute),
@@ -146,7 +148,11 @@ async def api_test_alert(
 ) -> dict[str, Any]:
     """Синхронное тестовое сообщение в Rocket.Chat (кнопка «Проверить»)."""
     actor = resolve_request_user(request)
-    level = payload.level if payload is not None and payload.level in ("info", "warning", "error", "critical") else "info"
+    level = (
+        payload.level
+        if payload is not None and payload.level in ("info", "warning", "error", "critical")
+        else "info"
+    )
     result = await asyncio.to_thread(ALERT_CLIENT.send_test, level)
     log_operation(
         user=actor,

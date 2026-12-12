@@ -768,9 +768,7 @@ class MdbAdapter(ConnectionAdapter):
     def _parser_rows(table_obj: Any) -> tuple[list[str], list[list[Any]]]:
         """Читает все строки таблицы через access-parser."""
         data = table_obj.parse()
-        headers = [
-            str(col["col_name_str"]) for _idx, col in sorted(table_obj.columns.items())
-        ]
+        headers = [str(col["col_name_str"]) for _idx, col in sorted(table_obj.columns.items())]
         column_values: list[list[Any]] = []
         for name in headers:
             values = data.get(name)
@@ -1247,9 +1245,7 @@ class MdbAdapter(ConnectionAdapter):
                 if not pk_names:
                     return []
                 return [
-                    IndexInfo(
-                        name=f"pk_{canonical}", columns=pk_names, unique=True, primary=True
-                    )
+                    IndexInfo(name=f"pk_{canonical}", columns=pk_names, unique=True, primary=True)
                 ]
             schema = self._schema_cache_for_file(file)
             entry = schema.get(canonical.casefold())

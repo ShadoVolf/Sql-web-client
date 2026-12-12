@@ -16,8 +16,8 @@ from app.models.sync import (
     SyncCompareRequest,
     SyncDetailResponse,
     SyncDetailsPage,
-    SyncRunResponse,
     SyncRunningRunResponse,
+    SyncRunResponse,
     SyncRunStartRequest,
     SyncRunStartResponse,
     SyncRunStopResponse,
@@ -432,7 +432,8 @@ async def api_dry_run_sync_task(
 async def api_list_running_sync_runs() -> list[SyncRunningRunResponse]:
     """Активные прогоны этого воркера (для кнопки «Остановить»)."""
     return [
-        SyncRunningRunResponse(**item) for item in await asyncio.to_thread(SYNC_RUN_REGISTRY.list_running)
+        SyncRunningRunResponse(**item)
+        for item in await asyncio.to_thread(SYNC_RUN_REGISTRY.list_running)
     ]
 
 

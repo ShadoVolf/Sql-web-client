@@ -97,9 +97,7 @@ _TARGET_COLUMN_CANDIDATES = (
 
 def builtin_target_table(mysql_table: str) -> str | None:
     """MSSQL-имя таблицы из setTables() или None, если пары нет."""
-    return BUILTIN_TABLE_PAIRS.get(mysql_table) or BUILTIN_TABLE_PAIRS.get(
-        mysql_table.casefold()
-    )
+    return BUILTIN_TABLE_PAIRS.get(mysql_table) or BUILTIN_TABLE_PAIRS.get(mysql_table.casefold())
 
 
 def builtin_field_map(mysql_table: str) -> dict[str, str] | None:
@@ -147,8 +145,7 @@ def _detect_map_table_columns(adapter: Any, map_table: str, database: str | None
     """Фактические имена ролей колонок map-таблицы; пусто, если таблицы нет."""
     with contextlib.suppress(Exception):
         columns = {
-            c.name.casefold(): c.name
-            for c in adapter.list_columns(map_table, database=database)
+            c.name.casefold(): c.name for c in adapter.list_columns(map_table, database=database)
         }
         if not columns:
             return {}
@@ -186,9 +183,13 @@ def load_field_map_from_db(
 
     Возвращает {"map": {...}|None, "side": "...", "table": "...", "reason": str|None}.
     """
-    table_name = (map_table or "").strip() or (
-        get_setting("cross_sync.field_map_table", db_path=db_path) or DEFAULT_FIELD_MAP_TABLE
-    ).strip() or DEFAULT_FIELD_MAP_TABLE
+    table_name = (
+        (map_table or "").strip()
+        or (
+            get_setting("cross_sync.field_map_table", db_path=db_path) or DEFAULT_FIELD_MAP_TABLE
+        ).strip()
+        or DEFAULT_FIELD_MAP_TABLE
+    )
     sides = (
         ("target", target_adapter, target_kind, target_database),
         ("source", source_adapter, source_kind, source_database),
@@ -202,16 +203,28 @@ def load_field_map_from_db(
             continue
         roles = _detect_map_table_columns(adapter, table_name, database)
         if not roles:
-            return {"map": None, "side": side, "table": table_name, "reason": "нет ожидаемых колонок"}
+            return {
+                "map": None,
+                "side": side,
+                "table": table_name,
+                "reason": "нет ожидаемых колонок",
+            }
         # Является ли карта «mysql/mssql» (по типам подключений) или «source/target»
-        mysql_named = roles["source"].casefold() in {"mysql"} or roles["target"].casefold() in {"mssql"}
+        mysql_named = roles["source"].casefold() in {"mysql"} or roles["target"].casefold() in {
+            "mssql"
+        }
         rows: list[dict[str, Any]] = []
         try:
             qualified = qualify_table(kind, table_name, database=database)
             select_list = ", ".join(quote_ident(kind, name) for name in roles.values())
             rows = adapter.select(f"SELECT {select_list} FROM {qualified}").rows
         except Exception as exc:  # noqa: BLE001 - карта необязательна
-            return {"map": None, "side": side, "table": table_name, "reason": f"ошибка чтения: {exc}"}
+            return {
+                "map": None,
+                "side": side,
+                "table": table_name,
+                "reason": f"ошибка чтения: {exc}",
+            }
         result: dict[str, str] = {}
         for row in rows:
             record = dict(zip(roles.values(), row, strict=False))
@@ -298,7 +311,11 @@ def resolve_column_map(
         db_path=db_path,
     )
     if db_map["map"]:
-        return dict(db_map["map"]), "map_table", {"side": db_map["side"], "table": db_map["table"], "reason": None}
+        return (
+            dict(db_map["map"]),
+            "map_table",
+            {"side": db_map["side"], "table": db_map["table"], "reason": None},
+        )
 
     builtin = builtin_field_map(source_table) or builtin_field_map(target_table)
     if builtin:

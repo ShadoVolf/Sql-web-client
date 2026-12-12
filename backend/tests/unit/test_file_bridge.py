@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import get_settings
+from app.core.errors import AppError
 from app.main import create_app
 from app.services.file_bridge import (
     clear_bridge_runs,
@@ -90,6 +91,7 @@ def _create_sqlite_connection(client: TestClient, db_file: Path) -> int:
 
 
 # ---------- Журнал прогонов: старт/финиш/очистка ----------
+
 
 def test_bridge_run_journal_lifecycle(tmp_path: Path) -> None:
     service_db = tmp_path / "service.db"
@@ -175,7 +177,7 @@ def test_clear_bridge_runs_keeps_running(client: TestClient, tmp_path: Path) -> 
         assert get_bridge_run(running_id)["status"] == "running"
 
         # удаление одного: выполняющийся нельзя, завершенный - можно
-        with pytest.raises(Exception):
+        with pytest.raises(AppError):
             delete_bridge_run(running_id)
         assert delete_bridge_run(done_id) is False  # уже удален очисткой
         from app.services.file_bridge import finish_bridge_run as fin
@@ -189,6 +191,7 @@ def test_clear_bridge_runs_keeps_running(client: TestClient, tmp_path: Path) -> 
 
 
 # ---------- REST API: журнал и живой лог ----------
+
 
 def test_bridge_runs_api_and_clear(client: TestClient, tmp_path: Path) -> None:
     service_db = Path(get_settings().database_path)
@@ -283,6 +286,7 @@ def test_bridge_live_log_clear_endpoints(client: TestClient, tmp_path: Path) -> 
 
 
 # ---------- Полный прогон file_to_db: dbf -> sqlite (движок моста) ----------
+
 
 def test_file_to_db_run_creates_table_and_rows(client: TestClient, tmp_path: Path) -> None:
     import app.services.file_bridge as fb
@@ -382,7 +386,7 @@ def test_file_to_db_rejects_non_mysql_target(client: TestClient, tmp_path: Path)
         file_path=None,
         user="eve",
     )
-    with pytest.raises(Exception):
+    with pytest.raises(AppError):
         run_file_to_db(
             run_id=run_id,
             pool_manager=ConnectionPoolManager(),
@@ -399,6 +403,7 @@ def test_file_to_db_rejects_non_mysql_target(client: TestClient, tmp_path: Path)
 
 
 # ---------- REST-запуск: статус 202 и фоновый поток завершается ----------
+
 
 def test_file_to_db_api_background(client: TestClient, tmp_path: Path, monkeypatch) -> None:
     import sqlite3

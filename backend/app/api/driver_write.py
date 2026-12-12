@@ -19,7 +19,6 @@ from app.services.audit import log_operation, resolve_request_user
 from app.services.connections import get_connection
 from app.services.driver_write import (
     DRIVERS,
-    W2200_SOURCE_TABLES,
     clear_driver_runs,
     delete_driver_run,
     finish_driver_run,
@@ -125,8 +124,7 @@ async def api_run_driver_write(payload: DriverWriteRequest, request: Request) ->
         raise AppError(
             code="unknown_driver",
             message=(
-                f"Неизвестный драйвер: {payload.driver!r} "
-                f"(доступны: {', '.join(DRIVERS)})"
+                f"Неизвестный драйвер: {payload.driver!r} " f"(доступны: {', '.join(DRIVERS)})"
             ),
             http_status=400,
         )
@@ -200,6 +198,7 @@ async def api_running_driver_runs() -> list[dict[str, Any]]:
 
 # ---------- Журнал прогонов (с очисткой) ----------
 
+
 @router.get("/runs")
 async def api_list_driver_runs(
     limit: int = Query(default=100, ge=1, le=500),
@@ -253,6 +252,7 @@ async def api_clear_driver_runs(request: Request) -> dict[str, Any]:
 
 # ---------- Живой лог (с очисткой) ----------
 
+
 def _is_driver_task_name(task_name: Any) -> bool:
     return str(task_name or "").startswith("Драйверная запись")
 
@@ -280,8 +280,7 @@ async def api_get_live_log_entries(
         raise AppError(
             code="driver_live_log_not_found",
             message=(
-                f"Живой лог прогона id={run_id} не найден (буфер очищен или "
-                "сервер перезапущен)"
+                f"Живой лог прогона id={run_id} не найден (буфер очищен или " "сервер перезапущен)"
             ),
             http_status=404,
         ) from None
@@ -305,9 +304,7 @@ async def api_clear_live_log_run(run_id: int) -> dict[str, Any]:
 async def api_clear_all_live_logs() -> dict[str, Any]:
     """Очищает живые логи завершенных драйверных прогонов (running пишут дальше)."""
     runs = await asyncio.to_thread(LIVE_LOG_STORE.list_runs)
-    driver_runs = [
-        item for item in runs if _is_driver_task_name(item.get("task_name"))
-    ]
+    driver_runs = [item for item in runs if _is_driver_task_name(item.get("task_name"))]
     removed = 0
     for item in driver_runs:
         if item.get("status") == "running":

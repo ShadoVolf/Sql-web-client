@@ -5,17 +5,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request, status
 from pydantic import BaseModel, Field
 
 from app.api.deps import require_editor
-from app.services.audit import log_error, log_operation, resolve_request_user
+from app.core.errors import AppError
+from app.services.audit import log_operation, resolve_request_user
 from app.services.connections import get_connection
-from app.services.events import publish_event
 from app.services.file_bridge import (
-    BRIDGE_BATCH_SIZE,
     clear_bridge_runs,
     delete_bridge_run,
     get_bridge_run,
@@ -26,8 +26,6 @@ from app.services.file_bridge import (
 )
 from app.services.pool import ConnectionPoolManager
 from app.services.sync_live_log import DEFAULT_ENTRY_LIMIT, LIVE_LOG_STORE
-from app.core.errors import AppError
-import threading
 
 router = APIRouter(prefix="/api/file-bridge", tags=["file-bridge"])
 
@@ -51,7 +49,9 @@ class FileToDbRequest(BaseModel):
     file_table: str = Field(..., min_length=1, description="Таблица/файл источника")
     db_connection_id: int = Field(..., description="Подключение MySQL")
     db_table: str = Field(..., min_length=1, description="Таблица приемника в MySQL")
-    mode: str = Field(default="replace", description="replace - очистить таблицу, append - дописать")
+    mode: str = Field(
+        default="replace", description="replace - очистить таблицу, append - дописать"
+    )
     create_table: bool = Field(default=True, description="Создать таблицу, если ее нет")
 
 
@@ -205,6 +205,7 @@ async def api_db_to_file(payload: DbToFileRequest, request: Request) -> dict[str
 
 # ---------- Остановка в процессе ----------
 
+
 @router.post("/runs/{run_id}/stop", dependencies=[Depends(require_editor)])
 async def api_stop_bridge_run(run_id: int) -> dict[str, Any]:
     """Останавливает выполняющийся прогон моста (между пакетами)."""
@@ -232,6 +233,7 @@ async def api_running_bridge_runs() -> list[dict[str, Any]]:
 
 
 # ---------- Журнал прогонов (с очисткой) ----------
+
 
 @router.get("/runs")
 async def api_list_bridge_runs(
@@ -287,14 +289,13 @@ async def api_clear_bridge_runs(request: Request) -> dict[str, Any]:
 
 # ---------- Живой лог моста (с очисткой) ----------
 
+
 @router.get("/live-logs")
 async def api_list_live_log_runs() -> dict[str, Any]:
     """Сводки прогонов в живом буфере (только мост - фильтр по префиксу задачи)."""
     runs = await asyncio.to_thread(LIVE_LOG_STORE.list_runs)
     bridge_runs = [
-        item
-        for item in runs
-        if str(item.get("task_name", "")).startswith("Мост файл↔БД")
+        item for item in runs if str(item.get("task_name", "")).startswith("Мост файл↔БД")
     ]
     return {"items": bridge_runs}
 
@@ -314,8 +315,7 @@ async def api_get_live_log_entries(
         raise AppError(
             code="bridge_live_log_not_found",
             message=(
-                f"Живой лог прогона id={run_id} не найден (буфер очищен или "
-                "сервер перезапущен)"
+                f"Живой лог прогона id={run_id} не найден (буфер очищен или " "сервер перезапущен)"
             ),
             http_status=404,
         ) from None
@@ -340,9 +340,7 @@ async def api_clear_all_live_logs() -> dict[str, Any]:
     """Очищает живые логи всех прогонов моста (выполняющиеся прогоны сохраняются)."""
     runs = await asyncio.to_thread(LIVE_LOG_STORE.list_runs)
     bridge_run_ids = [
-        item["run_id"]
-        for item in runs
-        if str(item.get("task_name", "")).startswith("Мост файл↔БД")
+        item["run_id"] for item in runs if str(item.get("task_name", "")).startswith("Мост файл↔БД")
     ]
     removed = 0
     for run_id in bridge_run_ids:

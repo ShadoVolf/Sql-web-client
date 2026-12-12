@@ -110,8 +110,14 @@ def _validate_cross_sync_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 f"payload.{key}: требуется объект с connection_id перекрестной синхронизации"
             )
         connection_id = spec["connection_id"]
-        if isinstance(connection_id, bool) or not isinstance(connection_id, int) or connection_id <= 0:
-            raise _payload_error(f"payload.{key}.connection_id: требуется положительный идентификатор")
+        if (
+            isinstance(connection_id, bool)
+            or not isinstance(connection_id, int)
+            or connection_id <= 0
+        ):
+            raise _payload_error(
+                f"payload.{key}.connection_id: требуется положительный идентификатор"
+            )
         entry: dict[str, Any] = {"connection_id": connection_id}
         database = spec.get("database")
         if database is not None:
@@ -139,7 +145,9 @@ def _validate_cross_sync_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if mode == "lot_rk":
         names = {s.casefold() for s, _ in pairs} | {t.casefold() for _, t in pairs}
         options = payload.get("lot_rk_options") or {}
-        mysql_table = str(options.get("mysql_table") or "").strip() if isinstance(options, dict) else ""
+        mysql_table = (
+            str(options.get("mysql_table") or "").strip() if isinstance(options, dict) else ""
+        )
         if mysql_table:
             names = {mysql_table.casefold()}
         if "lotrk" not in names:
@@ -157,7 +165,9 @@ def _validate_cross_sync_payload(payload: dict[str, Any]) -> dict[str, Any]:
     column_map = payload.get("column_map")
     if column_map is not None:
         if not isinstance(column_map, dict):
-            raise _payload_error("payload.column_map: требуется объект {колонка источника: колонка приемника}")
+            raise _payload_error(
+                "payload.column_map: требуется объект {колонка источника: колонка приемника}"
+            )
         normalized["column_map"] = {str(k): str(v) for k, v in column_map.items() if k and v}
     lot_rk_options = payload.get("lot_rk_options")
     if lot_rk_options is not None:

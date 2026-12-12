@@ -274,7 +274,9 @@ async def _clear_journal(kind: str, before: str | None, actor: str) -> dict[str,
 @router.delete("/operations", dependencies=[Depends(require_admin)])
 async def api_clear_operation_log(
     request: Request,
-    before: str | None = Query(default=None, pattern=_DATE_PATTERN, description="Удалить записи старше даты YYYY-MM-DD"),
+    before: str | None = Query(
+        default=None, pattern=_DATE_PATTERN, description="Удалить записи старше даты YYYY-MM-DD"
+    ),
 ) -> dict[str, Any]:
     """Очищает журнал операций, опционально только записи старше даты (Этап 12)."""
     return await _clear_journal("operations", before, resolve_request_user(request))

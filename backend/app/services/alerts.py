@@ -77,18 +77,19 @@ class AlertSettings:
         if self.min_level not in LEVEL_RANK:
             self.min_level = "error"
         raw_categories = str(values.get("alerts.categories", "all")).strip()
-        self.categories: tuple[str, ...] = tuple(
-            part.strip().lower()
-            for part in raw_categories.split(",")
-            if part.strip()
-        ) or DEFAULT_CATEGORIES
+        self.categories: tuple[str, ...] = (
+            tuple(part.strip().lower() for part in raw_categories.split(",") if part.strip())
+            or DEFAULT_CATEGORIES
+        )
         self.channel = str(values.get("alerts.channel", "")).strip()
         try:
             self.dedup_seconds = max(0.0, float(values.get("alerts.dedup_seconds", 60) or 0))
         except (TypeError, ValueError):
             self.dedup_seconds = 60.0
         try:
-            self.rate_limit_per_minute = max(0, int(float(values.get("alerts.rate_limit_per_minute", 30) or 0)))
+            self.rate_limit_per_minute = max(
+                0, int(float(values.get("alerts.rate_limit_per_minute", 30) or 0))
+            )
         except (TypeError, ValueError):
             self.rate_limit_per_minute = 30
         try:
@@ -131,9 +132,7 @@ class AlertClient:
     def __init__(self, settings: AlertSettings | None = None) -> None:
         self._lock = threading.Lock()
         self._settings = settings or AlertSettings({})
-        self._queue: queue.Queue[tuple[str, str, str, str] | None] = queue.Queue(
-            maxsize=MAX_QUEUE
-        )
+        self._queue: queue.Queue[tuple[str, str, str, str] | None] = queue.Queue(maxsize=MAX_QUEUE)
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._dedup: dict[tuple[str, str], float] = {}
@@ -411,9 +410,7 @@ class AlertClient:
                 "error": "Интеграция отключена (alerts.enabled=false)",
                 "hint": "включите галочку «Отправлять уведомления в Rocket.Chat» и сохраните",
             }
-        body = (
-            "Тестовое сообщение Sql-web-client: интеграция с Rocket.Chat работает."
-        )
+        body = "Тестовое сообщение Sql-web-client: интеграция с Rocket.Chat работает."
         try:
             self._post(level, "test", s.source, body)
             self.sent += 1

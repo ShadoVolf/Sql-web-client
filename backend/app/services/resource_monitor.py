@@ -24,7 +24,7 @@ import socket
 import threading
 import time
 from collections import deque
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -37,14 +37,14 @@ logger = logging.getLogger(__name__)
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def _fallback_memory() -> dict[str, float]:
     """Оценка памяти без psutil (Linux /proc/meminfo; иначе нули)."""
     try:
         info: dict[str, float] = {}
-        with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+        with open("/proc/meminfo", encoding="utf-8") as fh:
             for line in fh:
                 key, _, value = line.partition(":")
                 parts = value.strip().split()
@@ -85,12 +85,12 @@ def collect_sample() -> dict[str, Any]:
                     "disk_percent": round(disk.percent, 1),
                     "disk_free_gb": round(disk.free / (1024**3), 1),
                     "disk_total_gb": round(disk.total / (1024**3), 1),
-                    "process_io_read_mb": round(io_counters().read_bytes / (1024**2), 1)
-                    if io_counters
-                    else None,
-                    "process_io_write_mb": round(io_counters().write_bytes / (1024**2), 1)
-                    if io_counters
-                    else None,
+                    "process_io_read_mb": (
+                        round(io_counters().read_bytes / (1024**2), 1) if io_counters else None
+                    ),
+                    "process_io_write_mb": (
+                        round(io_counters().write_bytes / (1024**2), 1) if io_counters else None
+                    ),
                 }
             )
         except Exception:  # noqa: BLE001 - частичная метрика лучше падения
@@ -154,9 +154,7 @@ class ResourceMonitor:
         self._stop_event.clear()
         # первая выборка сразу, чтобы графики не были пустыми
         self._history.append(collect_sample())
-        self._thread = threading.Thread(
-            target=self._loop, name="resource-monitor", daemon=True
-        )
+        self._thread = threading.Thread(target=self._loop, name="resource-monitor", daemon=True)
         self._thread.start()
         logger.info(
             "Монитор ресурсов запущен: интервал %s с, история %s точек, psutil=%s",

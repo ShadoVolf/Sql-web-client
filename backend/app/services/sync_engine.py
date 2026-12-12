@@ -40,17 +40,17 @@ from app.services.sql_dialect import (
     qualify_table,
     quote_ident,
 )
+from app.services.sync_control import (
+    SYNC_RUN_REGISTRY,
+    SyncCancelledError,
+    SyncStopOnError,
+)
 from app.services.sync_convert import (
     convert_value,
     family_of,
     map_type_for_create,
     mod_value_changed,
     row_checksum,
-)
-from app.services.sync_control import (
-    SYNC_RUN_REGISTRY,
-    SyncCancelledError,
-    SyncStopOnError,
 )
 from app.services.sync_live_log import LIVE_LOG_STORE
 from app.services.sync_runs import add_sync_details, finish_sync_run, try_start_sync_run
@@ -559,9 +559,7 @@ class _RunContext:
     def check_stop(self) -> None:
         """Бросает SyncCancelledError, если пользователь запросил остановку."""
         if self.stop_event is not None and self.stop_event.is_set():
-            raise SyncCancelledError(
-                f"Прогон #{self.run_id} остановлен пользователем"
-            )
+            raise SyncCancelledError(f"Прогон #{self.run_id} остановлен пользователем")
 
     def check_error_stop(self) -> None:
         """Прерывает прогон при включенной опции «остановка при ошибке».

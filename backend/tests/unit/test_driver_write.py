@@ -15,9 +15,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import get_settings
+from app.core.errors import AppError
 from app.main import create_app
 from app.services.driver_write import (
-    DRIVERS,
     clear_driver_runs,
     delete_driver_run,
     get_driver_run,
@@ -93,6 +93,7 @@ def _create_sqlite_connection(client: TestClient, db_file: Path, name: str = "ta
 
 # ---------- Каталог драйверов ----------
 
+
 def test_drivers_catalog(client: TestClient) -> None:
     resp = client.get("/api/driver-write/drivers")
     assert resp.status_code == 200
@@ -121,6 +122,7 @@ def test_driver_tables_endpoint(client: TestClient) -> None:
 
 
 # ---------- Журнал driver_runs ----------
+
 
 def test_driver_run_journal_and_clear(client: TestClient) -> None:
     service_db = Path(get_settings().database_path)
@@ -161,7 +163,7 @@ def test_driver_run_journal_and_clear(client: TestClient) -> None:
         assert get_driver_run(running_id)["status"] == "running"
 
         # Удаление выполняющегося - 409, завершенного - ок
-        with pytest.raises(Exception):
+        with pytest.raises(AppError):
             delete_driver_run(running_id)
         finish_driver_run(running_id, status="stopped", message="остановлен")
         assert delete_driver_run(running_id) is True
@@ -176,6 +178,7 @@ def test_driver_run_journal_and_clear(client: TestClient) -> None:
 
 
 # ---------- Полный прогон KH7700: dbf -> sqlite ----------
+
 
 def test_kh7700_run_creates_tables(client: TestClient, tmp_path: Path) -> None:
     import app.services.driver_write as dw
@@ -233,7 +236,9 @@ def test_kh7700_run_creates_tables(client: TestClient, tmp_path: Path) -> None:
         assert len(rows[0]["File_MD5"]) == 32  # md5 hex
 
         # saunders: строка метаданных файла
-        saunders = conn.execute("SELECT FileName, Size, Machine, File_ID FROM test_saunders").fetchall()
+        saunders = conn.execute(
+            "SELECT FileName, Size, Machine, File_ID FROM test_saunders"
+        ).fetchall()
         assert len(saunders) == 1
         assert saunders[0]["FileName"] == "people.dbf"
         assert saunders[0]["Size"] == Path(dbf_dir / "people.dbf").stat().st_size
@@ -269,6 +274,7 @@ def _sqlite_target_allow(connection_id: int):
 
 
 # ---------- REST запуск в фоне ----------
+
 
 def test_driver_write_api_background(client: TestClient, tmp_path: Path) -> None:
     import time
@@ -319,6 +325,7 @@ def test_driver_write_api_background(client: TestClient, tmp_path: Path) -> None
 
 # ---------- Неверные параметры ----------
 
+
 def test_driver_write_rejects_unknown_driver(client: TestClient, tmp_path: Path) -> None:
     resp = client.post(
         "/api/driver-write/run",
@@ -356,7 +363,7 @@ def test_kh7700_rejects_mdb_file_connection(client: TestClient, tmp_path: Path) 
         file_table="people",
         user="eve",
     )
-    with pytest.raises(Exception):
+    with pytest.raises(AppError):
         run_driver_write(
             run_id=run_id,
             pool_manager=ConnectionPoolManager(),

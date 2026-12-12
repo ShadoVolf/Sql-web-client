@@ -13,7 +13,6 @@ SQLite, читаются при каждом обращении (изменен�
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any
 
@@ -92,7 +91,9 @@ def load_alert_settings(
     if defaults:
         merged.update({k: v for k, v in defaults.items() if k in ALERT_SETTING_KEYS})
     with service_db_session(db_path) as conn:
-        rows = conn.execute("SELECT key, value FROM app_settings WHERE key LIKE 'alerts.%'").fetchall()
+        rows = conn.execute(
+            "SELECT key, value FROM app_settings WHERE key LIKE 'alerts.%'"
+        ).fetchall()
     for row in rows:
         merged[str(row["key"])] = str(row["value"])
     return merged
