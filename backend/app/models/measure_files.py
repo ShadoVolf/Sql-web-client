@@ -102,20 +102,25 @@ class MeasureFileExportRequest(BaseModel):
 
 
 class MeasureFileNativeExportRequest(BaseModel):
-    """Параметры экспорта одного выбранного файла в формат его установки (Этап 25).
+    """Параметры экспорта одного выбранного файла в желаемый формат (Этап 28).
 
-    Файл выбирается жестко по file_id из пути: KH7700 -> .dbf, TTS100 (CNA-300)
-    -> .mdt, W2200/Saunders -> .mdb, ТЧХ2200 -> .db (SQLite); поля, добавленные
-    при записи в БД, в экспорт не попадают. format (задача 6.5): native - файл
-    формата установки (по умолчанию), csv/xlsx - те же данные выбранного
-    файла в CSV/XLSX (XLSX - по листу на таблицу, CSV у нескольких таблиц -
-    с колонкой Table).
+    Файл выбирается жестко по file_id из пути; поля, добавленные при
+    записи в БД, в экспорт не попадают. format:
+
+    - native (по умолчанию) - файл формата его установки (Этап 25):
+      KH7700 -> .dbf, TTS100 (CNA-300) -> .mdt, W2200/Saunders -> .mdb,
+      ТЧХ2200 -> .db (SQLite);
+    - dbf/mdt/mdb/sqlite/csv/xlsx/json - файл ЛЮБОЙ установки (включая
+      ТЧХ2200) сохраняется в выбранном формате (Этап 28): DBF/MDT -
+      основная таблица данных файла, MDB/SQLite - все таблицы, CSV/XLSX/
+      JSON - все таблицы (формат JSON совпадает с форматом конвертера
+      файлов services/file_convert.py).
     """
 
     database: str | None = None
     tables: dict[str, str] = Field(default_factory=dict)
     data_table: str | None = None
-    format: Literal["native", "csv", "xlsx"] = "native"
+    format: Literal["native", "csv", "xlsx", "dbf", "mdt", "mdb", "sqlite", "json"] = "native"
 
 
 class MeasureFileDeleteResponse(BaseModel):

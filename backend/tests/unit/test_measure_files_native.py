@@ -14,6 +14,7 @@ saunders / files + таблицы данных установок (KH7700, trans
   привязка жесткая, по File_ID.
 """
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -812,3 +813,137 @@ def test_delete_read_only_connection(native_env: dict) -> None:
     resp = client.delete(f"/api/measure-files/{ro_id}/files/201")
     assert resp.status_code == 403
     assert resp.json()["error"]["code"] == "read_only_violation"
+
+
+# -------------------------------------------------Этап 28: желаемый формат
+
+
+def test_native_export_bad_output_format_stage28(native_env: dict) -> None:
+    """Этап 28: список форматов расширен (dbf/mdt/mdb/sqlite/json), но
+    неизвестный формат по-прежнему отклоняется Literal pydantic."""
+    client, conn_id = native_env["client"], native_env["conn_id"]
+    resp = client.post(
+        f"/api/measure-files/{conn_id}/files/201/export-native",
+        json={"format": "pdf"},
+    )
+    assert resp.status_code == 422
+
+
+def test_native_export_tch2200_json_desired_format(native_env: dict) -> None:
+    """Этап 28: файл ТЧХ2200 (native - SQLite .db) сохраняется из БД в
+    желаемом формате JSON - формат конвертера файлов services/file_convert.py:
+    {"table_count", "tables": [{"name", "columns", "rows"}]}. Служебные
+    поля переноса (msk_name, File_ID) не попадают в выгрузку."""
+    client, conn_id = native_env["client"], native_env["conn_id"]
+    resp = client.post(
+        f"/api/measure-files/{conn_id}/files/204/export-native",
+        json={"format": "json"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["content-type"].startswith("application/json")
+    assert 'filename="MSK_204.json"' in resp.headers["content-disposition"]
+
+    payload = json.loads(resp.content)
+    tables = {item["name"]: item for item in payload["tables"]}
+    assert {"Measurement", "ItemRun"} <= set(tables)
+    measurement = tables["Measurement"]
+    assert "msk_name" not in measurement["columns"]
+    assert "File_ID" not in measurement["columns"]
+    assert len(measurement["rows"]) == 2
+    columns = {name: idx for idx, name in enumerate(measurement["columns"])}
+    temps = [row[columns["TemperatureSetPoint"]] for row in measurement["rows"]]
+    assert temps == [25.0, 85.0]
+
+
+def test_native_export_tch2200_xlsx_desired_format(native_env: dict) -> None:
+    """Этап 28: ТЧХ2200 -> XLSX по листу на таблицу (Measurement, ItemRun)."""
+    import io
+
+    from openpyxl import load_workbook
+
+    client, conn_id = native_env["client"], native_env["conn_id"]
+    resp = client.post(
+        f"/api/measure-files/{conn_id}/files/204/export-native",
+        json={"format": "xlsx"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert 'filename="MSK_204.xlsx"' in resp.headers["content-disposition"]
+    wb = load_workbook(io.BytesIO(resp.content))
+    assert {"Measurement", "ItemRun"} <= set(wb.sheetnames)
+    rows = list(wb["Measurement"].iter_rows(min_row=2, values_only=True))
+    assert len(rows) == 2
+
+
+def test_native_export_tch2200_dbf_desired_format(native_env: dict) -> None:
+    """Этап 28: ТЧХ2200 -> .dbf - однофайловый формат, записывается
+    основная таблица данных файла (Measurement)."""
+    client, conn_id = native_env["client"], native_env["conn_id"]
+    resp = client.post(
+        f"/api/measure-files/{conn_id}/files/204/export-native",
+        json={"format": "dbf"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["content-type"].startswith("application/x-dbf")
+    assert 'filename="MSK_204.dbf"' in resp.headers["content-disposition"]
+
+    data = _read_dbf(resp.content, ".dbf")
+    assert len(data["rows"]) == 2
+
+
+def test_native_export_transat_explicit_dbf_differs_from_native(native_env: dict) -> None:
+    """Этап 28: файл TTS-100 (нативный формат .mdt) по явному format=dbf
+    сохраняется в .dbf - желаемый формат не зависит от формата установки."""
+    client, conn_id = native_env["client"], native_env["conn_id"]
+    resp = client.post(
+        f"/api/measure-files/{conn_id}/files/202/export-native",
+        json={"format": "dbf"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert 'filename="A100.dbf"' in resp.headers["content-disposition"]
+
+    data = _read_dbf(resp.content, ".dbf")
+    fields = {field.upper() for field in data["fields"]}
+    assert {"POSITION", "T", "F"} <= fields
+    assert len(data["rows"]) == 2
+
+
+def test_native_export_w2200_sqlite_desired_format(native_env: dict) -> None:
+    """Этап 28: W2200/Saunders (нативный формат .mdb) сохраняется из БД
+    в SQLite - все 6 таблиц файла с именами исходного файла Access."""
+    import io
+
+    client, conn_id = native_env["client"], native_env["conn_id"]
+    resp = client.post(
+        f"/api/measure-files/{conn_id}/files/203/export-native",
+        json={"format": "sqlite"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["content-type"].startswith("application/x-sqlite3")
+    assert 'filename="W300.db"' in resp.headers["content-disposition"]
+
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.deserialize(io.BytesIO(resp.content).read())
+        tables = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        assert {"Crystal Data", "Configuration", "Setup Data"} <= tables
+        rows = conn.execute('SELECT strCrystalID, fFrequencyPPM FROM "Crystal Data"').fetchall()
+        assert len(rows) == 2
+    finally:
+        conn.close()
+
+
+def test_native_export_unknown_type_explicit_format_needs_known_type(native_env: dict) -> None:
+    """Этап 28: явный формат выгрузки не отменяет выборку данных по типу
+    установки: для неизвестного типа таблицы данных не найти - ошибка
+    measure_files_type_unknown (выгрузка доступна файлам известных
+    установок: kh7700/transat/saunders/тчх2200)."""
+    client, conn_id = native_env["client"], native_env["conn_id"]
+    resp = client.post(
+        f"/api/measure-files/{conn_id}/files/208/export-native",
+        json={"format": "json"},
+    )
+    assert resp.status_code == 400
+    assert resp.json()["error"]["code"] == "measure_files_type_unknown"

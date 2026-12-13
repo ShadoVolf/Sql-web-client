@@ -5,6 +5,7 @@ import CrossSync from './pages/CrossSync.jsx';
 import Dashboard from './pages/Dashboard.jsx';
 import DriverWrite from './pages/DriverWrite.jsx';
 import FileBridge from './pages/FileBridge.jsx';
+import FileConverter from './pages/FileConverter.jsx';
 import Files from './pages/Files.jsx';
 import FileSourcesView from './pages/FileSourcesView.jsx';
 import Jobs from './pages/Jobs.jsx';
@@ -56,6 +57,7 @@ export default function App() {
             <Route path="/measure-files" element={<MeasurementFiles />} />
             <Route path="/file-sources" element={<FileSourcesView />} />
             <Route path="/file-bridge" element={<FileBridge />} />
+            <Route path="/file-convert" element={<FileConverter />} />
             <Route path="/driver-write" element={<DriverWrite />} />
             <Route path="/jobs" element={<Jobs />} />
             <Route path="/sync" element={<Syncs />} />

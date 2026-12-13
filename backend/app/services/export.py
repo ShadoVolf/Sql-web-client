@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import re
 from typing import Any
 
@@ -149,3 +150,28 @@ def export_tables_to_xlsx(
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()
+
+
+def export_tables_to_json(
+    tables: list[tuple[str, list[str], list[list[Any]]]],
+) -> bytes:
+    """JSON по нескольким таблицам данных одного файла измерений (Этап 28).
+
+    Формат конвертера файлов (services/file_convert.py):
+    {"table_count": N, "tables": [{"name", "columns", "rows"}, ...]} -
+    файл читается конвертером и страницей «Конвертер файлов» обратно.
+    Значения приводятся к JSON-виду json_safe (даты ISO, Decimal строкой,
+    байты hex).
+    """
+    payload = {
+        "table_count": len(tables),
+        "tables": [
+            {
+                "name": name,
+                "columns": list(columns),
+                "rows": [[json_safe(cell) for cell in row] for row in rows],
+            }
+            for name, columns, rows in tables
+        ],
+    }
+    return json.dumps(payload, ensure_ascii=False).encode("utf-8")

@@ -14,6 +14,7 @@ const sections = [
   { to: '/measure-files', label: 'Файлы измерений' },
   { to: '/file-sources', label: 'Файлы просмотр' },
   { to: '/file-bridge', label: 'Файл ↔ БД' },
+  { to: '/file-convert', label: 'Конвертер файлов' },
   { to: '/driver-write', label: 'Запись файлов' },
   { to: '/jobs', label: 'Задания' },
   { to: '/sync', label: 'Синхронизации' },
