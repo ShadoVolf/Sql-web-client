@@ -11,8 +11,12 @@ function dbKey(connectionId, database) {
 // Быстрый фильтр: ввод части имени таблицы (например, "log") одним запросом
 // по каждому подключению подгружает все его таблицы и показывает совпадения
 // по всем базам сразу.
+//
+// Этап 31: выбор таблицы открывает её вкладкой на странице «Таблицы» -
+// можно открыть несколько таблиц сразу, в том числе из разных подключений;
+// уже открытые таблицы помечаются точкой, повторный клик активирует вкладку.
 export default function ConnectionTree() {
-  const { selection, selectTable } = useTableSelection();
+  const { selection, tabs, openTable } = useTableSelection();
   const [connections, setConnections] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -112,7 +116,7 @@ export default function ConnectionTree() {
   }
 
   function onTable(conn, database, table) {
-    selectTable({
+    openTable({
       connectionId: conn.id,
       connectionName: conn.name,
       kind: conn.kind,
@@ -127,6 +131,9 @@ export default function ConnectionTree() {
   const selectedKey = selection
     ? `${selection.connectionId}:${selection.database}:${selection.table}`
     : '';
+  const openKeys = new Set(
+    tabs.map((tab) => `${tab.connectionId}:${tab.database}:${tab.table}`)
+  );
 
   // Совпадения фильтра в одном подключении, сгруппированные по базам.
   function filteredGroups(tree, wanted) {
@@ -204,6 +211,9 @@ export default function ConnectionTree() {
                           const active =
                             selectedKey ===
                             `${conn.id}:${group.database}:${table.name}`;
+                          const isOpen = openKeys.has(
+                            `${conn.id}:${group.database}:${table.name}`
+                          );
                           return (
                             <button
                               type="button"
@@ -215,6 +225,9 @@ export default function ConnectionTree() {
                                 {table.table_type === 'view' ? 'вид' : 'таб'}
                               </span>
                               <span className="text-truncate">{table.name}</span>
+                              {isOpen && !active && (
+                                <span className="open-dot" title="Таблица открыта вкладкой на странице «Таблицы»" />
+                              )}
                             </button>
                           );
                         })}
@@ -270,6 +283,7 @@ export default function ConnectionTree() {
                             {Array.isArray(tableList) &&
                               tableList.map((table) => {
                                 const active = selectedKey === `${conn.id}:${database}:${table.name}`;
+                                const isOpen = openKeys.has(`${conn.id}:${database}:${table.name}`);
                                 return (
                                   <button
                                     type="button"
@@ -279,6 +293,9 @@ export default function ConnectionTree() {
                                   >
                                     <span className="caret">{table.table_type === 'view' ? 'вид' : 'таб'}</span>
                                     <span className="text-truncate">{table.name}</span>
+                                    {isOpen && !active && (
+                                      <span className="open-dot" title="Таблица открыта вкладкой на странице «Таблицы»" />
+                                    )}
                                   </button>
                                 );
                               })}
