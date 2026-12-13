@@ -10,12 +10,14 @@ from __future__ import annotations
 import pytest
 
 from app.services.sql_dialect import (
+    RawOrder,
     build_count_sql,
     build_filter_clause,
     build_limit,
     build_order_by,
     escape_like,
     like_escape_clause,
+    numeric_order_expr,
     placeholder,
     qualify_table,
     quote_ident,
@@ -199,6 +201,28 @@ def test_build_order_by_multi_column_with_direction() -> None:
     sql = build_order_by("sqlite", [("id", "desc"), ("name", "asc")])
     assert sql == ' ORDER BY "id" DESC, "name" ASC'
     assert build_order_by("sqlite", []) == ""
+
+
+# ---------- числовая сортировка строковой колонки (задача 7.1) ----------
+
+
+def test_numeric_order_expr_per_dialect() -> None:
+    """Приведение строковой колонки к числу для ORDER BY по диалекту."""
+    assert numeric_order_expr("sqlite", '"File_ID"') == 'CAST("File_ID" AS INTEGER)'
+    assert numeric_order_expr("mysql", "`File_ID`") == "CAST(`File_ID` AS SIGNED)"
+    assert numeric_order_expr("mssql", "[File_ID]") == "TRY_CAST([File_ID] AS BIGINT)"
+    # неподдерживаемые диалекты остаются на сортировке по колонке
+    for kind in ("db2", "dbf", "mdb"):
+        assert numeric_order_expr(kind, '"File_ID"') is None
+
+
+def test_build_order_by_accepts_raw_order_expression() -> None:
+    """RawOrder вставляется как готовое выражение, колонки экранируются."""
+    sql = build_order_by(
+        "sqlite",
+        [(RawOrder('CAST("File_ID" AS INTEGER)'), "desc"), ("File_ID", "desc")],
+    )
+    assert sql == ' ORDER BY CAST("File_ID" AS INTEGER) DESC, "File_ID" DESC'
 
 
 def test_build_limit_sqlite_mysql_uses_limit_offset() -> None:

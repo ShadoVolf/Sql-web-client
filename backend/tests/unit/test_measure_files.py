@@ -213,6 +213,153 @@ def test_file_list_sort_order(measure_env: dict) -> None:
     assert resp.status_code == 422
 
 
+# Задача 7.1: журнал с строковой колонкой File_ID (TEXT/VARCHAR, как в
+# исходной базе Saunders после переноса в приемник). Разреженные номера
+# воспроизводят базу пользователя: 27/37/40 в начале, серия 112224-112226.
+TEXT_FILE_IDS = [1, 5, 27, 37, 40, 101, 205, 333, 777, 1201, 5040, 112224, 112225, 112226]
+
+SCHEMA_TEXT_FILE_ID = """
+CREATE TABLE machines (
+    ID INTEGER PRIMARY KEY,
+    Name TEXT NOT NULL,
+    Function TEXT,
+    IP TEXT,
+    Type TEXT,
+    Serial_N TEXT,
+    M_Type TEXT,
+    PoverKa INTEGER,
+    Call_Date TEXT
+);
+-- File_ID строкой: ORDER BY без приведения сортирует лексикографически
+CREATE TABLE saunders (
+    File_ID TEXT,
+    FileName TEXT,
+    Date TEXT,
+    Machine TEXT,
+    Archive INTEGER
+);
+CREATE TABLE files (
+    ID TEXT PRIMARY KEY,
+    Name TEXT,
+    Machine_Type TEXT,
+    Archive INTEGER,
+    Size INTEGER
+);
+CREATE TABLE KH7700 (
+    ID INTEGER PRIMARY KEY,
+    File_ID TEXT,
+    XTALROW TEXT,
+    Temp REAL
+);
+"""
+
+
+@pytest.fixture()
+def measure_text_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    measure_db = tmp_path / "coordinator_text.db"
+    conn = sqlite3.connect(measure_db)
+    try:
+        conn.executescript(SCHEMA_TEXT_FILE_ID)
+        conn.execute(
+            "INSERT INTO machines VALUES (1, 'Установка KH-1', 'Measure', "
+            "'192.168.1.10', 'KH7700', 'SN001', 'A', 365, '2026-06-01')"
+        )
+        for i in TEXT_FILE_IDS:
+            conn.execute(
+                "INSERT INTO saunders VALUES (?, ?, '2026-01-10', '192.168.1.10', 0)",
+                (str(i), f"file_{i}.db"),
+            )
+            conn.execute(
+                "INSERT INTO files VALUES (?, ?, 'KH7700', 0, 1000)",
+                (str(i), f"file_{i}.db"),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+    monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "service.db"))
+    monkeypatch.setenv("MONITOR_ENABLED", "false")
+    get_settings.cache_clear()
+    app = create_app()
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/connections",
+            json={"name": "measure-text", "kind": "sqlite", "params": {"file_path": str(measure_db)}},
+        )
+        assert resp.status_code == 201, resp.text
+        yield {"client": client, "conn_id": resp.json()["id"]}
+    get_settings.cache_clear()
+
+
+def test_file_list_sort_text_file_id(measure_text_env: dict) -> None:
+    """Задача 7.1: числовой порядок File_ID, даже если колонка строковая.
+
+    Без приведения к числу обратная сортировка лексикографическая: в начале
+    журнала оказываются короткие номера из начала БД (27/37/40), а новые
+    файлы (112225/112226) уходят ниже - «строки-артефакты».
+    """
+    base = f"/api/measure-files/{measure_text_env['conn_id']}/files"
+    client = measure_text_env["client"]
+    expected_desc = sorted(TEXT_FILE_IDS, reverse=True)
+
+    # обратная сортировка: новые файлы первыми, низкие номера - в конце
+    resp = client.get(base, params={"sort_order": "desc", "page_size": 50})
+    assert resp.status_code == 200, resp.text
+    ids = [int(item["file_id"]) for item in resp.json()["items"]]
+    assert ids == expected_desc
+
+    # прямая сортировка: по возрастанию чисел, а не строк
+    resp = client.get(base, params={"sort_order": "asc", "page_size": 50})
+    ids = [int(item["file_id"]) for item in resp.json()["items"]]
+    assert ids == sorted(TEXT_FILE_IDS)
+
+    # артефактов нет: страница убывания начинается с новых файлов
+    resp = client.get(base, params={"sort_order": "desc", "page_size": 5})
+    ids = [int(item["file_id"]) for item in resp.json()["items"]]
+    assert ids == [112226, 112225, 112224, 5040, 1201]
+
+    # пагинация: страницы не пересекаются и не теряют строки (все 14 файлов)
+    seen: list[int] = []
+    page = 1
+    while True:
+        resp = client.get(
+            base, params={"sort_order": "desc", "page_size": 5, "page": page}
+        )
+        items = [int(item["file_id"]) for item in resp.json()["items"]]
+        if not items:
+            break
+        seen.extend(items)
+        page += 1
+    assert seen == expected_desc
+
+    # прямая + пагинация: зеркальный порядок
+    resp = client.get(base, params={"sort_order": "asc", "page_size": 5, "page": 3})
+    ids = [int(item["file_id"]) for item in resp.json()["items"]]
+    assert ids == sorted(TEXT_FILE_IDS)[10:15]
+
+    # повторное переключение туда-обратно дает стабильный результат
+    for order in ("desc", "asc", "desc", "asc"):
+        resp = client.get(base, params={"sort_order": order, "page_size": 50})
+        ids = [int(item["file_id"]) for item in resp.json()["items"]]
+        expected = sorted(TEXT_FILE_IDS, reverse=(order == "desc"))
+        assert ids == expected, f"sort_order={order}"
+
+
+def test_file_list_text_file_id_filter_and_detail(measure_text_env: dict) -> None:
+    """Фильтр по File_ID и карточка файла работают при строковой колонке."""
+    base = f"/api/measure-files/{measure_text_env['conn_id']}/files"
+    client = measure_text_env["client"]
+
+    resp = client.get(base, params={"file_id": "112226"})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["total"] == 1
+    assert [str(item["file_id"]) for item in body["items"]] == ["112226"]
+
+    resp = client.get(f"{base}/112226")
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["filename"] == "file_112226.db"
+
+
 def test_file_list_filters(measure_env: dict) -> None:
     base = f"/api/measure-files/{measure_env['conn_id']}/files"
     client = measure_env["client"]

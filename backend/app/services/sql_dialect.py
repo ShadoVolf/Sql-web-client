@@ -25,6 +25,19 @@ class SqlStatement:
     params: list[Any]
 
 
+@dataclass(slots=True, frozen=True)
+class RawOrder:
+    """Готовое выражение ORDER BY (например, CAST колонки к числу).
+
+    Используется в списке sorts вместо имени колонки, когда сортировать
+    нужно по выражению, а не по самой колонке (задача 7.1: числовой
+    порядок File_ID, даже если колонка в БД строковая). Значение уже
+    собрано по диалекту и экранированием не оборачивается.
+    """
+
+    sql: str
+
+
 def quote_ident(kind: str, name: str) -> str:
     """Экранирует идентификатор в синтаксисе конкретной СУБД.
 
@@ -114,6 +127,33 @@ def qualify_table(
     return quoted_table
 
 
+def numeric_order_expr(kind: str, quoted_column: str) -> str | None:
+    """Выражение числовой сортировки строковой колонки по диалекту СУБД.
+
+    Задача 7.1: колонка File_ID в базе может быть строковой (TEXT/VARCHAR/
+    NVARCHAR - как в исходной базе Saunders после переноса). ORDER BY по
+    такой колонке сортирует лексикографически: при убывании первыми идут
+    короткие номера ("40", "37", "27"), а длинные ("112225", "112226")
+    оказываются после них - в журнале появляются «строки-артефакты» из
+    начала БД. Приведение к числу восстанавливает настоящий порядок.
+
+    Нечисловые значения при приведении: SQLite -> 0, MySQL -> 0,
+    MSSQL TRY_CAST -> NULL; для стабильной пагинации сортировку по
+    выражению дополняют сортировкой по самой колонке (см. build_order_by).
+
+    Возвращает None, если диалект не поддерживает безопасного приведения
+    (db2, dbf, mdb): сортировка остается по колонке как есть.
+    """
+    if kind == "sqlite":
+        return f"CAST({quoted_column} AS INTEGER)"
+    if kind == "mysql":
+        return f"CAST({quoted_column} AS SIGNED)"
+    if kind == "mssql":
+        # TRY_CAST: нечисловое значение -> NULL (без ошибки запроса)
+        return f"TRY_CAST({quoted_column} AS BIGINT)"
+    return None
+
+
 def text_expr(kind: str, quoted_column: str) -> str:
     """Выражение приведения колонки к тексту для полнотекстового поиска."""
     if kind == "mssql":
@@ -171,14 +211,18 @@ def build_filter_clause(
     raise ValueError(f"Неизвестный оператор фильтра: {op}")
 
 
-def build_order_by(kind: str, sorts: list[tuple[str, str]]) -> str:
-    """ORDER BY из уже проверенных пар (колонка, asc|desc)."""
+def build_order_by(kind: str, sorts: list[tuple[Any, str]]) -> str:
+    """ORDER BY из пар (колонка|RawOrder, asc|desc).
+
+    Колонка экранируется по диалекту; RawOrder - уже готовое выражение
+    (например, CAST к числу для числовой сортировки строковой колонки).
+    """
     if not sorts:
         return ""
-    parts = [
-        f"{quote_ident(kind, column)} {'DESC' if direction == 'desc' else 'ASC'}"
-        for column, direction in sorts
-    ]
+    parts: list[str] = []
+    for column, direction in sorts:
+        expr = column.sql if isinstance(column, RawOrder) else quote_ident(kind, column)
+        parts.append(f"{expr} {'DESC' if direction == 'desc' else 'ASC'}")
     return " ORDER BY " + ", ".join(parts)
 
 

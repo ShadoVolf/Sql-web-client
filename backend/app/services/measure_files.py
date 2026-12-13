@@ -7,7 +7,10 @@ DashBoard_New/Temperature_Measure (ветка Main_current_work):
   фильтр Function='Measure', сортировка по Name;
 - журнал файлов установок: ``SELECT File_ID, FileName, Date FROM saunders
   [WHERE Machine=<IP>] ORDER BY File_ID DESC`` - фильтр по установке
-  через machines.Name -> machines.IP;
+  через machines.Name -> machines.IP; направление переключается
+  sort_order (задача 7), а для строковой колонки File_ID сортировка
+  идет по приведению к числу - иначе порядок лексикографический
+  (задача 7.1);
 - карточка файла: files (Name, Machine_Type, Archive, Size) + machines
   (Serial_N, Type, PoverKa, Call_Date) + saunders.Archive
   (Analyze_Data.load_measure_file_data);
@@ -50,16 +53,19 @@ from app.services.native_export import (
     export_tables_to_sqlite_bytes,
 )
 from app.services.sql_dialect import (
+    RawOrder,
     build_count_sql,
     build_select_sql,
     escape_like,
     like_escape_clause,
+    numeric_order_expr,
     placeholder,
     qualify_table,
     quote_ident,
     text_expr,
 )
 from app.services.tables import json_safe
+from app.services.values import family_of
 
 # Типы подключений, в которых могут лежать таблицы измерений
 MEASURE_FILE_KINDS: tuple[str, ...] = ("mysql", "mssql", "sqlite")
@@ -206,6 +212,49 @@ def _columns_map(
 ) -> dict[str, str]:
     """Словарь fold(имя) -> каноническое имя колонок таблицы."""
     return {c.name.casefold(): c.name for c in adapter.list_columns(table, database=database)}
+
+
+def _column_families(
+    adapter: ConnectionAdapter,
+    table: str,
+    database: str | None,
+) -> dict[str, str]:
+    """Словарь fold(имя) -> семейство типа колонки (integer/text/...).
+
+    Нужно, чтобы отличать числовые колонки от строковых: ORDER BY по
+    строковой колонке с числами сортирует лексикографически (задача 7.1).
+    """
+    return {
+        c.name.casefold(): family_of(c.data_type)
+        for c in adapter.list_columns(table, database=database)
+    }
+
+
+def _file_id_sorts(
+    kind: str,
+    file_id_col: str | None,
+    family: str | None,
+    direction: str,
+) -> list[tuple[RawOrder | str, str]]:
+    """Ключи ORDER BY по File_ID с числовым порядком для строковой колонки.
+
+    Задача 7.1: если File_ID в БД строковый (TEXT/VARCHAR/NVARCHAR), сортировка
+    по колонке лексикографическая - при убывании в начале списка оказываются
+    короткие номера из начала БД (27/37/40), а новые файлы (112225/112226)
+    уходят ниже - «строки-артефакты» в журнале. Для строковой колонки первым
+    ключом становится приведение к числу (CAST/TRY_CAST по диалекту), сама
+    колонка остается вторым ключом - детерминированная пагинация при
+    нечисловых или равных значениях.
+    """
+    if not file_id_col:
+        return []
+    sorts: list[tuple[RawOrder | str, str]] = []
+    if family == "text":
+        expr = numeric_order_expr(kind, quote_ident(kind, file_id_col))
+        if expr:
+            sorts.append((RawOrder(expr), direction))
+    sorts.append((file_id_col, direction))
+    return sorts
 
 
 def _pick(columns: dict[str, str], *wanted: str) -> str | None:
@@ -481,6 +530,11 @@ def list_files(
     select_cols = [
         col for col in (file_id_col, name_col, date_col, machine_col, archive_col) if col
     ]
+    # Семейство типа File_ID: строковая колонка сортируется с приведением
+    # к числу, иначе порядок лексикографический (задача 7.1)
+    file_id_family = _column_families(adapter, table, database).get(
+        file_id_col.casefold()
+    )
 
     where_parts, where_params = _file_log_where(kind, columns, table, machines, filters)
     qualified = qualify_table(kind, table, database=database)
@@ -489,7 +543,10 @@ def list_files(
     total = int(count_result.rows[0][0]) if count_result.rows else 0
 
     # Задача 7: направление сортировки журнала по File_ID - прямое (asc)
-    # или обратное (desc, по умолчанию - новые файлы первыми)
+    # или обратное (desc, по умолчанию - новые файлы первыми).
+    # Задача 7.1: для строковой колонки File_ID первым ключом идет числовое
+    # приведение - без него при убывании в журнале первыми оказываются
+    # короткие номера из начала БД (27/37/40), а не новые файлы.
     order = "asc" if str(sort_order).strip().lower() == "asc" else "desc"
     select_stmt = build_select_sql(
         kind,
@@ -497,7 +554,7 @@ def list_files(
         select_cols,
         where_parts,
         where_params,
-        [(file_id_col, order)],
+        _file_id_sorts(kind, file_id_col, file_id_family, order),
         limit=page_size,
         offset=(page - 1) * page_size,
     )
@@ -785,6 +842,7 @@ def list_file_rows(
     for candidate_table in candidates:
         columns = _columns_map(adapter, candidate_table, database)
         file_id_col = _pick(columns, "File_ID")
+        file_id_families = _column_families(adapter, candidate_table, database)
         qualified = qualify_table(kind, candidate_table, database=database)
 
         def page_result(
@@ -798,11 +856,16 @@ def list_file_rows(
             count_stmt = build_count_sql(kind, qualified, where_parts, where_params)
             count_res = adapter.select(count_stmt.sql, count_stmt.params)
             total_local = int(count_res.rows[0][0]) if count_res.rows else 0
-            sorts = (
-                [(order, "asc")]
-                if order and order.casefold() in columns
-                else ([(file_id_col, "asc")] if file_id_col else [])
-            )
+            if order and order.casefold() in columns:
+                sorts: list[tuple[RawOrder | str, str]] = [(order, "asc")]
+            else:
+                # Числовой порядок File_ID и для строковой колонки (задача 7.1)
+                sorts = _file_id_sorts(
+                    kind,
+                    file_id_col,
+                    file_id_families.get(file_id_col.casefold()) if file_id_col else None,
+                    "asc",
+                )
             select_stmt = build_select_sql(
                 kind,
                 qualified,
