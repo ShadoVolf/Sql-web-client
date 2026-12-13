@@ -39,6 +39,7 @@ from app.services.export import (
     export_rows_to_csv,
     export_rows_to_xlsx,
     export_tables_to_csv,
+    export_tables_to_json,
     export_tables_to_xlsx,
 )
 from app.services.native_export import (
@@ -1105,6 +1106,28 @@ SAUNDERS_NATIVE_TABLES: tuple[tuple[str, str], ...] = (
 # Предохранитель выгрузки строк одной таблицы (как max_rows в фильтрах)
 NATIVE_EXPORT_MAX_ROWS = 200_000
 
+# Явные форматы выгрузки файла из БД (Этап 28): файл ЛЮБОЙ установки
+# (включая ТЧХ2200) сохраняется в желаемом формате - не только в формате
+# своей установки. "native" оставляет файлу формат его установки
+# (NATIVE_FORMATS): KH7700 -> .dbf, TTS-100/CNA-300 -> .mdt,
+# W2200/Saunders -> .mdb, ТЧХ2200 -> .db (SQLite).
+EXPORT_FILE_FORMATS: dict[str, dict[str, str]] = {
+    "dbf": {"extension": ".dbf", "media_type": "application/x-dbf", "label": "DBF (dBase III/IV)"},
+    "mdt": {"extension": ".mdt", "media_type": "application/x-dbf", "label": "MDT (аналог dBase IV)"},
+    "mdb": {"extension": ".mdb", "media_type": "application/x-msaccess", "label": "Access .mdb"},
+    "sqlite": {"extension": ".db", "media_type": "application/x-sqlite3", "label": "SQLite .db"},
+    "csv": {"extension": ".csv", "media_type": "text/csv; charset=utf-8", "label": "CSV (UTF-8)"},
+    "xlsx": {
+        "extension": ".xlsx",
+        "media_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "label": "XLSX (Excel)",
+    },
+    "json": {"extension": ".json", "media_type": "application/json; charset=utf-8", "label": "JSON"},
+}
+
+# Полный список форматов выгрузки export_file_native: "native" + явные
+SUPPORTED_EXPORT_FORMATS: tuple[str, ...] = ("native", *EXPORT_FILE_FORMATS)
+
 
 def native_format(machine_type: str | None) -> dict[str, str] | None:
     """Нативный формат файла установки: dbf (KH7700), mdt (TTS100), mdb (W2200)."""
@@ -1552,25 +1575,32 @@ def export_file_native(
     data_table: str | None = None,
     output_format: str = "native",
 ) -> NativeExportResult:
-    """Собирает файл в формате установки по данным БД для одного файла.
+    """Собирает файл в желаемом формате по данным БД для одного файла.
 
     Строки выбираются жестко по File_ID выбранного файла из таблиц его
     типа установки (kh7700 -> KH7700, tts100/cna-300 -> transat либо
     TTS100, w2200 -> 6 таблиц Saunders, тчх2200 -> tch2200_measurement_data
     по File_ID или msk_name/RunId); поля, добавленные при записи в БД,
-    отбрасываются. output_format: "native" - файл формата установки
-    (.dbf/.mdt/.mdb/.db), "csv"/"xlsx" - те же данные выбранного файла
-    в CSV/XLSX (задача 6.5; XLSX - по листу на таблицу, CSV у нескольких
-    таблиц - с колонкой Table).
+    отбрасываются.
+
+    output_format (Этап 28 - файл любой установки сохраняется в желаемом
+    формате):
+    - "native" - файл формата установки (.dbf/.mdt/.mdb/.db по типу);
+    - "dbf"/"mdt" - однофайловый (однотабличный) формат: записывается
+      основная (первая) таблица данных файла;
+    - "mdb"/"sqlite" - все таблицы файла (Access - через Jackcess);
+    - "csv"/"xlsx"/"json" - все таблицы файла (CSV у нескольких таблиц -
+      с колонкой Table, XLSX - по листу на таблицу, JSON - формат
+      конвертера файлов services/file_convert.py).
     """
     ensure_measure_kind(kind)
     started = monotonic()
-    if output_format not in ("native", "csv", "xlsx"):
+    if output_format not in SUPPORTED_EXPORT_FORMATS:
         raise AppError(
             code="native_export_bad_format",
             message=(
                 f"Неизвестный формат выгрузки '{output_format}'; поддерживаются "
-                "native (формат установки), csv, xlsx"
+                f"{', '.join(SUPPORTED_EXPORT_FORMATS)}"
             ),
             http_status=400,
         )
@@ -1578,7 +1608,10 @@ def export_file_native(
     machine_type = detail["machine_type"]
     type_key = _fold_type(machine_type)
     fmt = NATIVE_FORMATS.get(type_key)
-    if fmt is None:
+    # Нативный формат обязателен только для output_format="native" (Этап 28):
+    # явный формат выгрузки (dbf/mdt/mdb/sqlite/csv/xlsx/json) доступен
+    # файлу любой установки, даже если у ее типа нет "родного" формата.
+    if fmt is None and output_format == "native":
         supported = ", ".join(
             f"{key} ({spec['extension']})" for key, spec in NATIVE_FORMATS.items()
         )
@@ -1687,37 +1720,34 @@ def export_file_native(
             http_status=404,
         )
 
-    if output_format == "xlsx":
-        content = export_tables_to_xlsx(
-            [
-                (chunk.native_name or chunk.table, [col.name for col in chunk.columns], chunk.rows)
-                for chunk in chunks
-            ]
-        )
-        out_format = "xlsx"
-        extension = ".xlsx"
-        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    elif output_format == "csv":
-        content = export_tables_to_csv(
-            [
-                (chunk.native_name or chunk.table, [col.name for col in chunk.columns], chunk.rows)
-                for chunk in chunks
-            ]
-        )
-        out_format = "csv"
-        extension = ".csv"
-        media_type = "text/csv; charset=utf-8"
-    elif fmt["format"] in ("dbf", "mdt"):
-        content = export_table_to_dbf_bytes(
-            chunks[0].columns,
-            chunks[0].rows,
-            suffix=fmt["extension"],
-        )
+    # Запись в файл (Этап 28): "native" - формат установки по ее типу
+    # (KH7700 -> dbf, TTS-100/CNA-300 -> mdt, W2200/Saunders -> mdb,
+    # ТЧХ2200 -> sqlite); явный формат выгрузки доступен файлу ЛЮБОЙ
+    # установки - данные файла сохраняются в желаемом формате.
+    if output_format == "native":
+        assert fmt is not None  # проверено выше для "native"
+        target = fmt["format"]
         out_format = fmt["format"]
         extension = fmt["extension"]
         media_type = fmt["media_type"]
-    elif fmt["format"] == "sqlite":
-        # ТЧХ2200: единый файл SQLite .db в структуре файла установки (6.4)
+    else:
+        spec = EXPORT_FILE_FORMATS[output_format]
+        target = output_format
+        out_format = output_format
+        extension = spec["extension"]
+        media_type = spec["media_type"]
+
+    if target in ("dbf", "mdt"):
+        # DBF/MDT - однофайловый (однотабличный) формат: записывается
+        # основная (первая) таблица данных файла (у Saunders это Crystal
+        # Data, у ТЧХ2200 - Measurement).
+        content = export_table_to_dbf_bytes(
+            chunks[0].columns,
+            chunks[0].rows,
+            suffix=extension,
+        )
+    elif target == "sqlite":
+        # ТЧХ2200 native (6.4) и явный sqlite: все таблицы файла - единый файл
         content = export_tables_to_sqlite_bytes(
             [
                 {
@@ -1728,10 +1758,7 @@ def export_file_native(
                 for chunk in chunks
             ]
         )
-        out_format = fmt["format"]
-        extension = fmt["extension"]
-        media_type = fmt["media_type"]
-    else:
+    elif target == "mdb":
         # .mdb: временный файл собирает Jackcess (Java), затем читаем байты
         work_dir = Path(tempfile.mkdtemp(prefix="native_export_mdb_"))
         out_path = work_dir / "export.mdb"
@@ -1750,9 +1777,29 @@ def export_file_native(
             content = out_path.read_bytes()
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
-        out_format = fmt["format"]
-        extension = fmt["extension"]
-        media_type = fmt["media_type"]
+    elif target == "xlsx":
+        content = export_tables_to_xlsx(
+            [
+                (chunk.native_name or chunk.table, [col.name for col in chunk.columns], chunk.rows)
+                for chunk in chunks
+            ]
+        )
+    elif target == "csv":
+        content = export_tables_to_csv(
+            [
+                (chunk.native_name or chunk.table, [col.name for col in chunk.columns], chunk.rows)
+                for chunk in chunks
+            ]
+        )
+    else:
+        # json: формат конвертера файлов (services/file_convert.py) -
+        # файл читается конвертером и страницей «Конвертер файлов» обратно
+        content = export_tables_to_json(
+            [
+                (chunk.native_name or chunk.table, [col.name for col in chunk.columns], chunk.rows)
+                for chunk in chunks
+            ]
+        )
 
     return NativeExportResult(
         filename=_native_export_filename(detail["filename"], extension),

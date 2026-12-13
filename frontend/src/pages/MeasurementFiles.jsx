@@ -22,9 +22,25 @@ import {
 // этого файла (как нативный экспорт, без служебных полей) в CSV/XLSX.
 // Задача 7: журнал файлов сортируется по File_ID в прямом (asc) и
 // обратном (desc) порядке - клик по заголовку «File_ID».
+// Этап 28: «Сформировать файл» при выбранном файле сохраняет его в
+// ЛЮБОМ желаемом формате (csv/xlsx/dbf/mdt/mdb/sqlite/json) - файл
+// любой установки, включая ТЧХ2200; конвертер отдельных файлов -
+// страница «Конвертер файлов» (/file-convert).
 
 const PAGE_SIZE = 50;
 const ROWS_PAGE_SIZE = 200;
+
+// Расширение файла результата по формату выгрузки (Этап 28):
+// sqlite - файл .db (остальные - одноименные)
+const FORMAT_EXTENSIONS = {
+  csv: 'csv',
+  xlsx: 'xlsx',
+  dbf: 'dbf',
+  mdt: 'mdt',
+  mdb: 'mdb',
+  sqlite: 'db',
+  json: 'json',
+};
 
 // Канонический ключ типа установки - как _fold_type бэкенда: без
 // регистра, пробелов, дефисов и подчеркиваний + псевдонимы
@@ -333,14 +349,18 @@ export default function MeasurementFiles() {
     setNotice('');
     try {
       if (detail) {
-        // Задача 6.5: при выбранном файле кнопка выгружает данные именно
-        // этого файла - как «Экспорт в формат установки» (только его
-        // строки, без служебных полей БД), но в выбранном формате CSV/XLSX.
+        // Задача 6.5 + Этап 28: при выбранном файле кнопка выгружает
+        // данные именно этого файла (только его строки, без служебных
+        // полей БД) в любом желаемом формате - csv/xlsx/dbf/mdt/mdb/
+        // sqlite/json; файл любой установки, включая ТЧХ2200.
         const response = await exportFileNative(connectionId, detail.file_id, {
           database: database || undefined,
           format: exportFormat,
         });
-        downloadBlob(response, `file_${detail.file_id}.${exportFormat}`);
+        downloadBlob(
+          response,
+          `file_${detail.file_id}.${FORMAT_EXTENSIONS[exportFormat] || exportFormat}`
+        );
         setNotice(
           `Файл ${detail.filename}: данные файла выгружены в ${exportFormat.toUpperCase()}` +
             ' (только строки этого файла, без служебных полей БД)'
@@ -831,8 +851,8 @@ export default function MeasurementFiles() {
         <div className="card-body">
           <p className="text-muted small">
             {detail
-              ? `Выбран файл «${detail.filename}» (File_ID ${detail.file_id}): кнопка выгружает данные этого файла - как «Экспорт в формат установки» (только его строки, без служебных полей БД), но в выбранном формате CSV/XLSX.`
-              : 'Файл не выбран: выгружается текущая выборка журнала по фильтрам (имя файла, File ID, установка, тип установки). Со строками данных - строки таблиц данных каждого файла; без строк - только список файлов. Выберите файл в журнале, чтобы выгрузить данные одного файла.'}
+              ? `Выбран файл «${detail.filename}» (File_ID ${detail.file_id}): кнопка выгружает данные этого файла в выбранном формате - файл любой установки (включая ТЧХ2200) сохраняется в желаемом формате (Этап 28). DBF/MDT - основная таблица данных файла, MDB/SQLite - все таблицы, CSV/XLSX/JSON - все таблицы. Только строки этого файла, без служебных полей БД.`
+              : 'Файл не выбран: выгружается текущая выборка журнала по фильтрам (имя файла, File ID, установка, тип установки). Со строками данных - строки таблиц данных каждого файла; без строк - только список файлов. Выберите файл в журнале, чтобы выгрузить данные одного файла в желаемом формате.'}
           </p>
           <div className="row g-2 align-items-end">
             <div className="col-md-3">
@@ -844,6 +864,11 @@ export default function MeasurementFiles() {
               >
                 <option value="csv">CSV (UTF-8)</option>
                 <option value="xlsx">XLSX (Excel)</option>
+                <option value="dbf">DBF (dBase III/IV, KH7700)</option>
+                <option value="mdt">MDT (аналог dBase IV, TTS-100)</option>
+                <option value="mdb">MDB (Access, W2200/Saunders)</option>
+                <option value="sqlite">SQLite (.db, ТЧХ2200)</option>
+                <option value="json">JSON</option>
               </select>
             </div>
             {!detail && (
