@@ -25,7 +25,7 @@ from __future__ import annotations
 import re
 import shutil
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -1159,6 +1159,19 @@ def _column_info_map(
     return {c.name.casefold(): c for c in adapter.list_columns(table, database=database)}
 
 
+def _strip_pk(column: Any) -> Any:
+    """ColumnInfo без флага primary_key (копия).
+
+    В файле установки ТЧХ2200 ключ таблицы - суррогатный Id, который чанк
+    добавляет сам; флаги PK колонок БД (например составного ключа MySQL
+    tch2200_measurement_data) переносить нельзя - иначе в файле SQLite
+    оказывается несколько PRIMARY KEY (фикс Этапа 27).
+    """
+    if column is None or not getattr(column, "primary_key", False):
+        return column
+    return replace(column, primary_key=False)
+
+
 def _tch2200_native_chunks(
     adapter: ConnectionAdapter,
     *,
@@ -1261,7 +1274,9 @@ def _tch2200_native_chunks(
         and name.casefold() not in TCH2200_ITEMRUN_COLUMNS
     ]
     meas_columns = [
-        col_infos[name.casefold()] for name in meas_keep if name.casefold() in col_infos
+        _strip_pk(col_infos[name.casefold()])
+        for name in meas_keep
+        if name.casefold() in col_infos
     ]
     measurement_chunk = _NativeTableChunk(
         table=resolved,
@@ -1321,14 +1336,16 @@ def _tch2200_native_chunks(
     for folded, info in run_infos.items():
         if folded in {"id", "msk_name", "batch_id", "msk_id"}:
             continue
-        itemrun_columns.append(info)
+        itemrun_columns.append(_strip_pk(info))
     used_folds = {column.name.casefold() for column in itemrun_columns}
     for name, default_type in _TCH_ITEMRUN_DEFAULT_COLUMNS:
         folded = name.casefold()
         if folded in used_folds:
             continue
         info = run_infos.get(folded) or col_infos.get(folded)
-        itemrun_columns.append(info or ColumnInfo(name=name, data_type=default_type))
+        itemrun_columns.append(
+            _strip_pk(info) if info else ColumnInfo(name=name, data_type=default_type)
+        )
         used_folds.add(folded)
 
     def itemrun_value(column: Any) -> Any:
@@ -1364,7 +1381,7 @@ def _tch2200_native_chunks(
                     table=resolved,
                     native_name="Item",
                     columns=[
-                        col_infos[serial_col.casefold()]
+                        _strip_pk(col_infos[serial_col.casefold()])
                         or ColumnInfo(name="Serial", data_type="TEXT")
                     ],
                     rows=[[value] for value in serials],

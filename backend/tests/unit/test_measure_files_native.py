@@ -493,6 +493,124 @@ def test_native_export_tch2200_sqlite(native_env: dict) -> None:
         conn.close()
 
 
+# Составной PRIMARY KEY в таблице данных - как в рабочей MySQL
+# (фикс Этапа 27: «table "Measurement" has more than one primary key»).
+TCH_COMPOSITE_PK_SCHEMA = SCHEMA.replace(
+    "CREATE TABLE tch2200_measurement_data (\n"
+    "    ID INTEGER PRIMARY KEY,\n"
+    "    msk_name TEXT,\n"
+    "    RunId INTEGER,\n"
+    "    File_ID INTEGER,\n"
+    "    Position INTEGER,\n"
+    "    TemperatureSetPoint REAL\n"
+    ");",
+    "CREATE TABLE tch2200_measurement_data (\n"
+    "    ID INTEGER,\n"
+    "    msk_name TEXT,\n"
+    "    RunId INTEGER,\n"
+    "    File_ID INTEGER,\n"
+    "    Position INTEGER,\n"
+    "    TemperatureSetPoint REAL,\n"
+    "    PRIMARY KEY (ID, RunId)\n"
+    ");",
+)
+assert "PRIMARY KEY (ID, RunId)" in TCH_COMPOSITE_PK_SCHEMA
+
+
+@pytest.fixture()
+def native_composite_pk_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    """Вариант native_env, где tch2200_measurement_data имеет составной
+    PRIMARY KEY (ID, RunId) - как в рабочей MySQL координатора."""
+    native_db = tmp_path / "measure_composite.db"
+    conn = sqlite3.connect(native_db)
+    try:
+        conn.executescript(TCH_COMPOSITE_PK_SCHEMA)
+        conn.commit()
+    finally:
+        conn.close()
+    monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "service.db"))
+    monkeypatch.setenv("MONITOR_ENABLED", "false")
+    get_settings.cache_clear()
+    app = create_app()
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/connections",
+            json={
+                "name": "native-composite",
+                "kind": "sqlite",
+                "params": {"file_path": str(native_db)},
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        yield {"client": client, "conn_id": resp.json()["id"], "db": native_db}
+    get_settings.cache_clear()
+
+
+def test_native_export_tch2200_composite_pk(native_composite_pk_env: dict) -> None:
+    """Этап 27: экспорт ТЧХ2200 при составном PRIMARY KEY (ID, RunId) в
+    таблице данных. Раньше сборка SQLite падала ошибкой «table
+    "Measurement" has more than one primary key»; теперь флаги PK колонок
+    БД не переносятся в файл установки - ключ Measurement только
+    суррогатный Id."""
+    import io
+
+    client, conn_id = (
+        native_composite_pk_env["client"],
+        native_composite_pk_env["conn_id"],
+    )
+    resp = client.post(f"/api/measure-files/{conn_id}/files/204/export-native")
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["content-type"].startswith("application/x-sqlite3")
+
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.deserialize(io.BytesIO(resp.content).read())
+        meas = conn.execute("PRAGMA table_info('Measurement')").fetchall()
+        # ключ файла установки - только суррогатный Id
+        assert [row[1] for row in meas if row[5]] == ["Id"]
+        assert "RunId" in [row[1] for row in meas]
+        rows = conn.execute(
+            "SELECT Id, RunId, TemperatureSetPoint FROM Measurement"
+        ).fetchall()
+        assert len(rows) == 2
+        assert [row[0] for row in rows] == [1, 2]
+        assert [row[2] for row in rows] == [25.0, 85.0]
+    finally:
+        conn.close()
+
+
+def test_sqlite_export_composite_primary_key() -> None:
+    """Этап 27: несколько primary_key=True колонок собираются в табличное
+    ограничение PRIMARY KEY ("a", "b") - SQLite не допускает больше одного
+    PRIMARY KEY на уровне колонок."""
+    import io
+
+    from app.db.adapters.base import ColumnInfo
+    from app.services.native_export import export_tables_to_sqlite_bytes
+
+    content = export_tables_to_sqlite_bytes(
+        [
+            {
+                "name": "Composite",
+                "columns": [
+                    ColumnInfo(name="a", data_type="INT", primary_key=True),
+                    ColumnInfo(name="b", data_type="INT", primary_key=True),
+                    ColumnInfo(name="v", data_type="TEXT"),
+                ],
+                "rows": [(1, 2, "x"), (1, 3, "y")],
+            }
+        ]
+    )
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.deserialize(io.BytesIO(content).read())
+        info = conn.execute("PRAGMA table_info('Composite')").fetchall()
+        assert [row[1] for row in info if row[5]] == ["a", "b"]
+        assert conn.execute("SELECT COUNT(*) FROM Composite").fetchone()[0] == 2
+    finally:
+        conn.close()
+
+
 # -------------------------------Данные выбранного файла в CSV/XLSX (задача 6.5)
 
 

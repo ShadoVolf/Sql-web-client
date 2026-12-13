@@ -308,7 +308,11 @@ def export_tables_to_sqlite_bytes(tables: list[dict[str, Any]]) -> bytes:
 
     tables - [{"name": str, "columns": list[ColumnInfo], "rows": [values]}]
     в структуре файла установки ТЧХ2200 (Item / ItemRun / Measurement /
-    Batch). Колонка с primary_key=True становится INTEGER PRIMARY KEY.
+    Batch). Колонка с primary_key=True становится ключевой: единственная
+    - инлайн PRIMARY KEY (для INTEGER это rowid-алиас), несколько - ключ
+    выносится в табличное ограничение PRIMARY KEY ("a", "b"), потому что
+    SQLite не допускает больше одного PRIMARY KEY на уровне колонок
+    (фикс ошибки «table "..." has more than one primary key», Этап 27).
     """
     if not tables:
         raise AppError(
@@ -324,13 +328,24 @@ def export_tables_to_sqlite_bytes(tables: list[dict[str, Any]]) -> bytes:
             name = str(table["name"])
             if not table["columns"]:
                 continue
+            pk_names = [
+                str(column.name)
+                for column in table["columns"]
+                if getattr(column, "primary_key", False)
+            ]
             col_defs: list[str] = []
             for column in table["columns"]:
                 col_type = _sqlite_column_type(column.data_type)
-                if getattr(column, "primary_key", False):
-                    col_defs.append(f'"{column.name}" INTEGER PRIMARY KEY')
+                if len(pk_names) == 1 and str(column.name) == pk_names[0]:
+                    col_defs.append(f'"{column.name}" {col_type} PRIMARY KEY')
                 else:
                     col_defs.append(f'"{column.name}" {col_type}')
+            if len(pk_names) > 1:
+                col_defs.append(
+                    "PRIMARY KEY ("
+                    + ", ".join(f'"{pk_name}"' for pk_name in pk_names)
+                    + ")"
+                )
             conn.execute(f'CREATE TABLE "{name}" ({", ".join(col_defs)})')
             names = [column.name for column in table["columns"]]
             placeholders = ", ".join("?" for _ in names)
