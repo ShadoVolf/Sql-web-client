@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import {
+  checkAlertServer,
   fetchAlertSettings,
   fetchAlertStats,
   testAlert,
@@ -14,6 +15,9 @@ import { useAuth } from '../state/auth.jsx';
 // или через alert-сервер RoketBot. Отключается галочкой «Включить» -
 // по умолчанию выключена. Настройки хранятся в служебной БД и действуют
 // сразу во всех воркерах, без перезапуска сервера.
+// Задача 9: поля редактирует администратор (user.role === 'admin');
+// кнопка «Проверить доступность» пингует сервер чата без отправки
+// сообщения.
 
 const EMPTY_FORM = {
   enabled: false,
@@ -34,10 +38,16 @@ const EMPTY_FORM = {
 const LEVELS = ['info', 'warning', 'error', 'critical'];
 
 export default function RocketChatPanel() {
-  const { isAdmin } = useAuth();
+  // Задача 9: раньше здесь читалось несуществующее поле isAdmin из
+  // контекста (всегда undefined) - из-за этого ВСЕ поля формы были
+  // заблокированы даже для администратора. Роль вычисляется так же,
+  // как на странице «Настройки».
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'admin';
   const [form, setForm] = useState(EMPTY_FORM);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [error, setError] = useState(null);
   const [message, setMessage] = useState(null);
   const [stats, setStats] = useState(null);
@@ -127,6 +137,36 @@ export default function RocketChatPanel() {
       setError((err && (err.message || err.code)) || 'Не удалось отправить тест');
     } finally {
       setBusy(false);
+    }
+  }
+
+  // Задача 9: проверка доступности сервера чата по адресу из формы
+  // (или сохраненным настройкам, если поле пустое) - без отправки
+  // сообщения в чат
+  async function handleCheckServer() {
+    setChecking(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const result = await checkAlertServer({
+        mode: form.mode,
+        url: form.url.trim(),
+        timeout_seconds: Number(form.timeout_seconds) || 5,
+      });
+      if (result.reachable) {
+        setMessage(
+          (result.detail || `Сервер доступен (HTTP ${result.status ?? 200})`) +
+            ` · режим: ${result.mode === 'alert_server' ? 'alert-сервер RoketBot' : 'webhook Rocket.Chat'}`
+        );
+      } else {
+        setError(
+          (result.error || 'Сервер недоступен') + (result.hint ? ' · ' + result.hint : '')
+        );
+      }
+    } catch (err) {
+      setError((err && (err.message || err.code)) || 'Не удалось проверить доступность сервера');
+    } finally {
+      setChecking(false);
     }
   }
 
@@ -300,6 +340,18 @@ export default function RocketChatPanel() {
                     onClick={handleTest}
                   >
                     Проверить
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline-secondary"
+                    disabled={busy || checking || loading}
+                    onClick={handleCheckServer}
+                    title={
+                      'Проверяет, отвечает ли сервер чата по указанному адресу ' +
+                      '(любой HTTP-ответ считается доступностью; сообщение в чат не отправляется)'
+                    }
+                  >
+                    {checking ? 'Проверка...' : 'Проверить доступность'}
                   </button>
                   <button
                     type="button"

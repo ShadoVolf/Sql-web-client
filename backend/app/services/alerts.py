@@ -38,6 +38,7 @@ import urllib.error
 import urllib.request
 from collections import deque
 from typing import Any
+from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +125,93 @@ class AlertDeliveryError(RuntimeError):
     def __init__(self, message: str, hint: str = "") -> None:
         super().__init__(message)
         self.hint = hint
+
+
+def check_server_availability(
+    url: str,
+    *,
+    mode: str = "webhook",
+    timeout: float = 5.0,
+    token: str = "",
+) -> dict[str, Any]:
+    """Проверка доступности сервера чата (задача 9, «Проверить доступность»).
+
+    Отправляет GET на адрес вебхука / alert-сервера и смотрит, ответил ли
+    хост. Доступность = любой HTTP-ответ (включая 4xx/5xx): GET на адрес
+    вебхука Rocket.Chat обычно отвечает 405/404 - это значит, что сервер
+    жив и слушает указанный порт. Недоступность = ошибка соединения
+    (DNS, отказ, таймаут). Сообщение в чат при этом не отправляется.
+    """
+    checked_url = str(url or "").strip()
+    base: dict[str, Any] = {
+        "ok": False,
+        "reachable": False,
+        "status": None,
+        "latency_ms": None,
+        "mode": mode,
+    }
+    if not checked_url:
+        return {
+            **base,
+            "error": "URL не задан",
+            "hint": "укажите URL сервера чата в настройках",
+        }
+    parsed = urlparse(checked_url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return {
+            **base,
+            "error": f"Некорректный URL: {checked_url}",
+            "hint": "URL должен начинаться с http:// или https:// и содержать хост",
+        }
+    headers = {"User-Agent": "sql-web-client/availability-check"}
+    # alert-сервер RoketBot может отвечать только с X-Alert-Token
+    clean_token = str(token or "").strip()
+    if mode == "alert_server" and clean_token and clean_token.isascii() and clean_token != "******":
+        headers["X-Alert-Token"] = clean_token
+    request = urllib.request.Request(checked_url, headers=headers, method="GET")
+    started = time.perf_counter()
+    try:
+        with urllib.request.urlopen(request, timeout=max(1.0, timeout)) as response:
+            try:
+                response.read(256)
+            except Exception:  # noqa: BLE001 - тело ответа не важно
+                pass
+            status = int(getattr(response, "status", None) or 200)
+    except urllib.error.HTTPError as exc:
+        # HTTP-ответ есть - сервер доступен (например, GET не поддерживается)
+        status = int(exc.code)
+        try:
+            exc.read(256)
+        except Exception:  # noqa: BLE001 - тело ответа не важно
+            pass
+    except urllib.error.URLError as exc:
+        reason = exc.reason
+        if isinstance(reason, TimeoutError):
+            return {
+                **base,
+                "error": f"Сервер не ответил за {timeout:g} с",
+                "hint": "проверьте загрузку хоста или увеличьте таймаут в настройках",
+            }
+        return {
+            **base,
+            "error": f"Сервер недоступен (соединение не установлено): {reason}",
+            "hint": "проверьте адрес и доступность хоста с сервера Sql-web-client",
+        }
+    except TimeoutError:
+        return {
+            **base,
+            "error": f"Сервер не ответил за {timeout:g} с",
+            "hint": "проверьте загрузку хоста или увеличьте таймаут в настройках",
+        }
+    latency_ms = int((time.perf_counter() - started) * 1000)
+    return {
+        **base,
+        "ok": True,
+        "reachable": True,
+        "status": status,
+        "latency_ms": latency_ms,
+        "detail": f"Сервер ответил HTTP {status} за {latency_ms} мс",
+    }
 
 
 class AlertClient:

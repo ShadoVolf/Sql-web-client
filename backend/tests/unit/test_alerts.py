@@ -8,6 +8,7 @@ AlertClient: фильтрация по enabled/min_level/категориям, �
 from __future__ import annotations
 
 import time
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,11 @@ from fastapi.testclient import TestClient
 
 from app.core.config import get_settings
 from app.main import create_app
-from app.services.alerts import AlertClient, AlertSettings
+from app.services.alerts import (
+    AlertClient,
+    AlertSettings,
+    check_server_availability,
+)
 from app.services.app_settings import load_alert_settings, set_setting
 
 
@@ -159,6 +164,98 @@ def test_test_disabled_message() -> None:
     assert "отключена" in result["error"]
 
 
+# ---------- проверка доступности сервера (задача 9) ----------
+
+
+class _FakeResponse:
+    """Ответ сервера для monkeypatch urlopen."""
+
+    status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self, n=-1):
+        return b"ok"
+
+
+def test_check_availability_reachable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Сервер ответил 200 - доступен, есть статус и время отклика."""
+    monkeypatch.setattr(
+        "app.services.alerts.urllib.request.urlopen",
+        lambda request, timeout=None: _FakeResponse(),
+    )
+    result = check_server_availability("https://chat.example.com/hooks/token")
+    assert result["ok"] is True
+    assert result["reachable"] is True
+    assert result["status"] == 200
+    assert result["latency_ms"] >= 0
+
+
+def test_check_availability_http_error_is_reachable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GET на адрес вебхука обычно дает 405/404 - сервер жив, доступен."""
+
+    def _raise(request, timeout=None):  # noqa: ANN001
+        raise urllib.error.HTTPError(request.full_url, 405, "Method Not Allowed", {}, None)
+
+    monkeypatch.setattr("app.services.alerts.urllib.request.urlopen", _raise)
+    result = check_server_availability("https://chat.example.com/hooks/token")
+    assert result["ok"] is True
+    assert result["reachable"] is True
+    assert result["status"] == 405
+
+
+def test_check_availability_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ошибка соединения (DNS/отказ) - сервер недоступен, есть подсказка."""
+
+    def _raise(request, timeout=None):  # noqa: ANN001
+        raise urllib.error.URLError(OSError("connection refused"))
+
+    monkeypatch.setattr("app.services.alerts.urllib.request.urlopen", _raise)
+    result = check_server_availability("https://chat.example.com/hooks/token")
+    assert result["ok"] is False
+    assert result["reachable"] is False
+    assert result["status"] is None
+    assert "connection refused" in result["error"]
+    assert result["hint"]
+
+
+def test_check_availability_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Таймаут ответа - недоступен с сообщением о таймауте."""
+
+    def _raise(request, timeout=None):  # noqa: ANN001
+        raise urllib.error.URLError(TimeoutError("timed out"))
+
+    monkeypatch.setattr("app.services.alerts.urllib.request.urlopen", _raise)
+    result = check_server_availability("https://chat.example.com/hooks/token", timeout=2)
+    assert result["reachable"] is False
+    assert "не ответил" in result["error"]
+
+
+def test_check_availability_bad_urls() -> None:
+    """Пустой и не-HTTP адрес - понятная ошибка без запроса."""
+    empty = check_server_availability("")
+    assert empty["reachable"] is False
+    assert empty["error"] == "URL не задан"
+
+    bad = check_server_availability("ftp://chat.example.com/alert")
+    assert bad["reachable"] is False
+    assert "Некорректный URL" in bad["error"]
+
+
+def test_check_availability_refused_real_request() -> None:
+    """Реальный отказ соединения на локальном порту без слушателя."""
+    result = check_server_availability("http://127.0.0.1:9/alert", timeout=2)
+    assert result["ok"] is False
+    assert result["reachable"] is False
+    assert result["status"] is None
+
+
 # ---------- app_settings ----------
 
 
@@ -212,6 +309,27 @@ def test_alerts_settings_api(client: TestClient) -> None:
 def test_alerts_test_api_disabled(client: TestClient) -> None:
     result = client.post("/api/alerts/test", json={"level": "info"}).json()
     assert result["ok"] is False
+
+
+def test_alerts_check_api(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """POST /api/alerts/check: адрес из формы проверяется до сохранения."""
+    monkeypatch.setattr(
+        "app.services.alerts.urllib.request.urlopen",
+        lambda request, timeout=None: _FakeResponse(),
+    )
+    result = client.post(
+        "/api/alerts/check",
+        json={"mode": "webhook", "url": "https://chat.example.com/hooks/x"},
+    ).json()
+    assert result["reachable"] is True
+    assert result["status"] == 200
+    assert result["mode"] == "webhook"
+    assert result["latency_ms"] >= 0
+
+    # без URL в форме и без сохраненных настроек - понятная ошибка
+    result = client.post("/api/alerts/check", json={}).json()
+    assert result["reachable"] is False
+    assert result["error"] == "URL не задан"
 
 
 def test_alerts_stats_api(client: TestClient) -> None:

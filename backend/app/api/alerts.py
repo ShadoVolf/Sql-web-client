@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from app.api.deps import require_admin
 from app.core.config import get_settings
-from app.services.alerts import ALERT_CLIENT, AlertSettings
+from app.services.alerts import ALERT_CLIENT, AlertSettings, check_server_availability
 from app.services.app_settings import (
     ALERT_SETTING_KEYS,
     load_alert_settings,
@@ -52,6 +52,20 @@ class AlertTestRequest(BaseModel):
     """Параметры тестового сообщения."""
 
     level: str = Field(default="info", description="info | warning | error | critical")
+
+
+class AlertCheckRequest(BaseModel):
+    """Параметры проверки доступности сервера чата (задача 9).
+
+    Пустые поля берутся из сохраненных настроек - так можно проверить
+    уже настроенный сервер; заполненные (из формы, до сохранения) -
+    проверяют новый адрес.
+    """
+
+    mode: str = Field(default="", description="webhook | alert_server; пусто - из настроек")
+    url: str = Field(default="", max_length=1000, description="пусто - URL из настроек")
+    token: str = Field(default="", max_length=500)
+    timeout_seconds: float = Field(default=5.0, ge=1.0, le=60.0)
 
 
 def _defaults_from_config() -> dict[str, str]:
@@ -160,6 +174,49 @@ async def api_test_alert(
         action="alert_test",
         object_name="rocket.chat",
         details={"level": level, "ok": result.get("ok")},
+    )
+    return result
+
+
+@router.post("/check", dependencies=[Depends(require_admin)])
+async def api_check_alert_server(
+    request: Request, payload: AlertCheckRequest | None = None
+) -> dict[str, Any]:
+    """Проверка доступности сервера чата (задача 9, «Проверить доступность»).
+
+    Проверяет адрес из формы (до сохранения) либо сохраненные настройки.
+    Доступность = любой HTTP-ответ (включая 4xx/5xx); сообщение в чат
+    не отправляется.
+    """
+    actor = resolve_request_user(request)
+    payload = payload or AlertCheckRequest()
+    values = load_alert_settings(_defaults_from_config())
+    mode = (
+        payload.mode
+        if payload.mode in ("webhook", "alert_server")
+        else str(values.get("alerts.mode", "webhook"))
+    )
+    url = payload.url.strip() or str(values.get("alerts.url", "")).strip()
+    token = payload.token.strip()
+    if not token or token == "******":
+        token = str(values.get("alerts.token", "")).strip()
+    result = await asyncio.to_thread(
+        check_server_availability,
+        url,
+        mode=mode,
+        timeout=payload.timeout_seconds,
+        token=token,
+    )
+    log_operation(
+        user=actor,
+        connection_id=None,
+        action="alert_server_check",
+        object_name="rocket.chat",
+        details={
+            "mode": mode,
+            "reachable": result.get("reachable"),
+            "status": result.get("status"),
+        },
     )
     return result
 
