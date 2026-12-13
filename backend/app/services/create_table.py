@@ -198,8 +198,17 @@ def _as_dict(item: Any) -> dict[str, Any]:
     return dict(item)
 
 
-def validate_columns(columns: list[Any]) -> list[dict[str, Any]]:
-    """Проверяет набор колонок из редактора: имена, типы, флаги, DEFAULT."""
+def validate_columns(
+    columns: list[Any],
+    *,
+    require_primary_key: bool = True,
+) -> list[dict[str, Any]]:
+    """Проверяет набор колонок из редактора: имена, типы, флаги, DEFAULT.
+
+    require_primary_key=False используется при изменении существующей таблицы
+    без первичного ключа (Этап 29): требовать ключ нельзя, ведь добавить его
+    к существующей таблице дизайнер всё равно не может.
+    """
     if not columns:
         raise AppError(
             code="empty_columns",
@@ -255,7 +264,7 @@ def validate_columns(columns: list[Any]) -> list[dict[str, Any]]:
             )
         if item.get("primary_key"):
             primary_count += 1
-    if primary_count == 0:
+    if primary_count == 0 and require_primary_key:
         raise AppError(
             code="missing_primary_key",
             message="Хотя бы одна колонка должна быть первичным ключом",

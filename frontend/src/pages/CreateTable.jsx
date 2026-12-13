@@ -1,16 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { COLUMN_TYPES, createTable } from '../api/tableDesigner.js';
+import {
+  COLUMN_TYPES,
+  alterTable,
+  baseTypeFromSqlType,
+  copyTextToClipboard,
+  createTable,
+  downloadTextFile,
+  fetchExistingTables,
+  fetchTableStructure,
+  previewCreateDdl,
+  selectElementText,
+  stripDefaultQuotes,
+} from '../api/tableDesigner.js';
 import { fetchConnections, fetchDatabases } from '../api/queries.js';
 
-// Вкладка «Создание таблиц» (Этап 23): визуальный редактор колонок.
+// Вкладка «Создание таблиц» (Этап 23 + Этап 29): визуальный редактор колонок.
 //
-// Оператор выбирает подключение и базу, задает имя таблицы и описывает
-// колонки (имя, тип, длина/точность, PK, NOT NULL, UNIQUE, автоинкремент,
-// DEFAULT). Бэкенд превращает описание в CREATE TABLE под диалект выбранной
-// СУБД и выполняет его; сгенерированный DDL показывается для проверки
-// до отправки (предпросмотр строится тем же сервисом на сервере при
-// попытке создать; поле «выполненный DDL» отображается по ответу).
+// Два режима:
+// - «Создать»: оператор задает имя таблицы и описывает колонки (имя, тип,
+//   длина/точность, PK, NOT NULL, UNIQUE, автоинкремент, DEFAULT). Бэкенд
+//   превращает описание в CREATE TABLE под диалект выбранной СУБД; DDL можно
+//   посмотреть заранее (предпросмотр) и выполнить.
+// - «Изменить»: выбирается существующая таблица, её структура загружается в
+//   тот же редактор. После правок сервер сравнивает структуру с текущей и
+//   выполняет только нужные ALTER-операторы (добавление/удаление/изменение
+//   колонок, переименование таблицы); операторы можно посмотреть заранее.
+//
+// В обоих режимах доступен SQL-скрипт: скопировать в буфер обмена или
+// скачать текстовым файлом .sql (скрипт CREATE TABLE текущей/проектируемой
+// таблицы).
 
 const DIALECT_HINTS = {
   sqlite: 'SQLite',
@@ -50,13 +69,96 @@ function errorMessage(err, fallback) {
   return err?.response?.data?.error?.message || err?.message || fallback;
 }
 
-// Подсказка типа в терминах выбранной СУБД (краткая, только для ориентра).
-function typeHint(baseType) {
-  const item = COLUMN_TYPES.find((entry) => entry.value === baseType);
-  return item ? item.label : baseType;
+// Структура таблицы с сервера -> колонки редактора (режим «Изменить»).
+function structureToColumns(structure) {
+  const pkNames = new Set((structure.primary_key || []).map((name) => name.toLowerCase()));
+  const ddlText = String(structure.ddl || '');
+  const autoincrementHint = /auto_increment|\bidentity\b|autoincrement/i.test(ddlText);
+  const uniqueColumns = new Set();
+  for (const index of structure.indexes || []) {
+    if (index.unique && !index.primary && (index.columns || []).length === 1) {
+      uniqueColumns.add(String(index.columns[0]).toLowerCase());
+    }
+  }
+  return (structure.columns || []).map((column) => {
+    const lower = String(column.name).toLowerCase();
+    const mapped = baseTypeFromSqlType(column.data_type);
+    const isPk = pkNames.has(lower);
+    return {
+      uid: uid(),
+      name: column.name,
+      base_type: mapped.base_type,
+      length: mapped.length || (column.max_length || 255),
+      precision: mapped.precision || 10,
+      scale: mapped.scale === null || mapped.scale === undefined ? 0 : mapped.scale,
+      primary_key: isPk,
+      nullable: isPk ? false : Boolean(column.nullable),
+      unique: uniqueColumns.has(lower),
+      autoincrement: isPk && autoincrementHint && ['int', 'bigint'].includes(mapped.base_type),
+      default: stripDefaultQuotes(column.default),
+    };
+  });
+}
+
+// Блок SQL-скрипта: текст DDL + копирование в буфер + скачивание .sql.
+// Если браузер запретил доступ к буферу (например, http-страница без https),
+// текст выделяется - остается нажать Ctrl+C.
+function DdlBlock({ title, ddl, fileName }) {
+  const [copied, setCopied] = useState(null);
+  const preRef = useRef(null);
+
+  async function handleCopy() {
+    const ok = await copyTextToClipboard(ddl);
+    if (ok) {
+      setCopied('Скопировано');
+    } else if (preRef.current && selectElementText(preRef.current)) {
+      setCopied('Буфер недоступен: текст выделен - нажмите Ctrl+C');
+    } else {
+      setCopied('Не удалось скопировать');
+    }
+    setTimeout(() => setCopied(null), 3000);
+  }
+
+  function handleDownload() {
+    downloadTextFile(ddl, fileName, 'application/sql;charset=utf-8');
+  }
+
+  if (!ddl) return null;
+
+  return (
+    <div className="mb-3">
+      <div className="d-flex align-items-center gap-2 mb-1">
+        <span className="fw-semibold">{title}</span>
+        <button
+          type="button"
+          className="btn btn-sm btn-outline-secondary py-0 px-2"
+          onClick={handleCopy}
+          title="Скопировать SQL-скрипт в буфер обмена"
+        >
+          {copied || 'В буфер'}
+        </button>
+        <button
+          type="button"
+          className="btn btn-sm btn-outline-secondary py-0 px-2"
+          onClick={handleDownload}
+          title="Скачать SQL-скрипт текстовым файлом .sql"
+        >
+          Скачать .sql
+        </button>
+      </div>
+      <pre
+        ref={preRef}
+        className="border rounded p-2 mb-0 bg-body-tertiary"
+        style={{ whiteSpace: 'pre-wrap' }}
+      >
+        {ddl}
+      </pre>
+    </div>
+  );
 }
 
 export default function CreateTable() {
+  const [mode, setMode] = useState('create'); // 'create' | 'edit'
   const [connections, setConnections] = useState([]);
   const [connectionId, setConnectionId] = useState('');
   const [databases, setDatabases] = useState([]);
@@ -66,6 +168,17 @@ export default function CreateTable() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState(null);
   const [created, setCreated] = useState(null);
+  const [previewDdl, setPreviewDdl] = useState(null);
+  const [previewing, setPreviewing] = useState(false);
+
+  // Режим «Изменить существующую таблицу»
+  const [existingTables, setExistingTables] = useState([]);
+  const [editingTable, setEditingTable] = useState('');
+  const [structureDdl, setStructureDdl] = useState(null);
+  const [structureHasPk, setStructureHasPk] = useState(true);
+  const [loadingStructure, setLoadingStructure] = useState(false);
+  const [altering, setAltering] = useState(false);
+  const [alterResult, setAlterResult] = useState(null);
   const loadDatabasesIdRef = useRef(0);
 
   const selectedConnection = useMemo(
@@ -112,6 +225,26 @@ export default function CreateTable() {
       });
   }, [connectionId]);
 
+  // Список существующих таблиц выбранной базы (для режима изменения).
+  const refreshExistingTables = useCallback(async () => {
+    if (!connectionId) {
+      setExistingTables([]);
+      return;
+    }
+    try {
+      const items = await fetchExistingTables(Number(connectionId), database || null);
+      setExistingTables(
+        (Array.isArray(items) ? items : []).filter((item) => item.table_type !== 'view')
+      );
+    } catch (err) {
+      setExistingTables([]);
+    }
+  }, [connectionId, database]);
+
+  useEffect(() => {
+    refreshExistingTables();
+  }, [refreshExistingTables]);
+
   const updateColumn = useCallback((columnUid, patch) => {
     setColumns((prev) =>
       prev.map((column) => (column.uid === columnUid ? { ...column, ...patch } : column))
@@ -146,9 +279,11 @@ export default function CreateTable() {
     ? KINDS_WITH_AI.has(selectedConnection.kind)
     : false;
 
+  // Локальная валидация перед отправкой: пустые имена, дубли, PK.
+  // В режиме изменения таблицы без первичного ключа требование PK снимается.
+  const requirePk = mode === 'create' || structureHasPk;
   const hasPrimaryKey = columns.some((column) => column.primary_key);
 
-  // Локальная валидация перед отправкой: пустые имена, дубли, PK.
   const localProblems = useMemo(() => {
     const problems = [];
     const seen = new Set();
@@ -156,7 +291,7 @@ export default function CreateTable() {
       const name = (column.name || '').trim();
       if (!name) {
         problems.push(`Колонка №${index + 1}: имя не заполнено`);
-      } else if (seen.has(name.casefold ? name.toLowerCase() : name)) {
+      } else if (seen.has(name.toLowerCase())) {
         problems.push(`Колонка «${name}» встречается дважды`);
       } else {
         seen.add(name.toLowerCase());
@@ -173,16 +308,16 @@ export default function CreateTable() {
     if (columns.length === 0) {
       problems.push('Нужна хотя бы одна колонка');
     }
-    if (!hasPrimaryKey) {
+    if (requirePk && !hasPrimaryKey) {
       problems.push('Хотя бы одна колонка должна быть первичным ключом');
     }
     return problems;
-  }, [columns, hasPrimaryKey]);
+  }, [columns, hasPrimaryKey, requirePk]);
 
   const payload = useMemo(
     () => ({
       database: database || null,
-      table: table.trim(),
+      table: (mode === 'edit' ? editingTable : table).trim(),
       columns: columns.map((column) => ({
         name: (column.name || '').trim(),
         base_type: column.base_type,
@@ -196,48 +331,170 @@ export default function CreateTable() {
         default: (column.default || '').trim() === '' ? null : column.default.trim(),
       })),
     }),
-    [database, table, columns]
+    [database, table, editingTable, mode, columns]
   );
 
   const canSubmit =
-    !creating &&
-    payload.table !== '' &&
-    localProblems.length === 0 &&
-    Boolean(connectionId) &&
-    (selectedConnection ? selectedConnection.kind !== 'dbf' : true);
+    mode === 'create'
+      ? !creating &&
+        payload.table !== '' &&
+        localProblems.length === 0 &&
+        Boolean(connectionId) &&
+        (selectedConnection ? selectedConnection.kind !== 'dbf' : true)
+      : !altering &&
+        editingTable !== '' &&
+        localProblems.length === 0 &&
+        Boolean(connectionId);
+
+  // Загрузка структуры выбранной таблицы в редактор (режим «Изменить»).
+  const loadStructure = useCallback(
+    async (name) => {
+      if (!connectionId || !name) {
+        setStructureDdl(null);
+        setStructureHasPk(true);
+        return;
+      }
+      setLoadingStructure(true);
+      setError(null);
+      try {
+        const structure = await fetchTableStructure(Number(connectionId), {
+          database,
+          table: name,
+        });
+        setColumns(structureToColumns(structure));
+        setStructureDdl(structure.ddl || null);
+        setStructureHasPk((structure.primary_key || []).length > 0);
+        setAlterResult(null);
+      } catch (err) {
+        setColumns([emptyColumn()]);
+        setStructureDdl(null);
+        setStructureHasPk(true);
+        setError(errorMessage(err, 'Не удалось загрузить структуру таблицы'));
+      } finally {
+        setLoadingStructure(false);
+      }
+    },
+    [connectionId, database]
+  );
+
+  const onEditingTableChange = useCallback(
+    (name) => {
+      setEditingTable(name);
+      setCreated(null);
+      setPreviewDdl(null);
+      if (name) {
+        loadStructure(name);
+      } else {
+        setColumns([emptyColumn()]);
+        setStructureDdl(null);
+        setStructureHasPk(true);
+      }
+    },
+    [loadStructure]
+  );
 
   const submit = useCallback(async () => {
-    if (!canSubmit) return;
+    if (mode !== 'create' || !canSubmit) return;
     setCreating(true);
     setError(null);
     setCreated(null);
     try {
       const result = await createTable(Number(connectionId), payload);
       setCreated(result);
+      refreshExistingTables();
     } catch (err) {
       setError(errorMessage(err, 'Не удалось создать таблицу'));
     } finally {
       setCreating(false);
     }
-  }, [canSubmit, connectionId, payload]);
+  }, [canSubmit, connectionId, payload, mode, refreshExistingTables]);
+
+  // Предпросмотр CREATE TABLE без выполнения (режим «Создать»).
+  const submitPreview = useCallback(async () => {
+    if (mode !== 'create' || localProblems.length > 0 || !connectionId) return;
+    setPreviewing(true);
+    setError(null);
+    setPreviewDdl(null);
+    try {
+      const result = await previewCreateDdl(Number(connectionId), payload);
+      setPreviewDdl(result.ddl);
+    } catch (err) {
+      setError(errorMessage(err, 'Не удалось собрать DDL'));
+    } finally {
+      setPreviewing(false);
+    }
+  }, [mode, connectionId, payload, localProblems]);
+
+  // Применение изменений структуры (режим «Изменить»).
+  const submitAlter = useCallback(
+    async (dryRun) => {
+      if (mode !== 'edit' || !canSubmit) return;
+      setAltering(true);
+      setError(null);
+      setAlterResult(null);
+      try {
+        const newName = table.trim() !== '' && table.trim() !== editingTable ? table.trim() : null;
+        const result = await alterTable(Number(connectionId), {
+          database,
+          table: editingTable,
+          new_name: newName,
+          columns: payload.columns,
+          dry_run: dryRun,
+        });
+        if (!dryRun) {
+          // после применения: обновляем выбор и DDL (таблица могла переименоваться);
+          // итог применения показываем ПОСЛЕ перезагрузки структуры
+          const newNameFinal = result.new_table || editingTable;
+          setEditingTable(newNameFinal);
+          refreshExistingTables();
+          await loadStructure(newNameFinal);
+        }
+        setAlterResult(result);
+      } catch (err) {
+        setError(errorMessage(err, 'Не удалось изменить структуру таблицы'));
+      } finally {
+        setAltering(false);
+      }
+    },
+    [mode, canSubmit, connectionId, database, editingTable, table, payload, refreshExistingTables, loadStructure]
+  );
 
   const reset = useCallback(() => {
     setTable('');
     setColumns([emptyColumn()]);
     setError(null);
     setCreated(null);
+    setPreviewDdl(null);
+    setAlterResult(null);
   }, []);
+
+  const switchMode = useCallback((nextMode) => {
+    setMode(nextMode);
+    setError(null);
+    setCreated(null);
+    setPreviewDdl(null);
+    setAlterResult(null);
+    setTable('');
+    setColumns([emptyColumn()]);
+    setEditingTable('');
+    setStructureDdl(null);
+    setStructureHasPk(true);
+  }, []);
+
+  const currentDdl = mode === 'edit' ? structureDdl : previewDdl;
+  const currentDdlFile = mode === 'edit'
+    ? ((editingTable || 'table') + '_create.sql')
+    : ((table || 'table') + '_create.sql');
 
   return (
     <div>
-      <div className="d-flex justify-content-between align-items-center mb-3">
-        <div>
-          <h1 className="h4 mb-1">Создание таблиц</h1>
-          <p className="text-muted mb-0">
-            Визуальный редактор колонок: опишите структуру, сервер соберет CREATE TABLE
-            под диалект выбранной СУБД и выполнит его.
-          </p>
-        </div>
+      <div className="mb-3">
+        <h1 className="h4 mb-1">Создание таблиц</h1>
+        <p className="text-muted mb-0">
+          Визуальный редактор колонок: создайте новую таблицу или измените структуру
+          существующей. SQL-скрипт создания можно скопировать в буфер или скачать
+          файлом .sql.
+        </p>
       </div>
 
       {writableConnections.length === 0 && (
@@ -246,6 +503,31 @@ export default function CreateTable() {
           на странице «Настройки».
         </div>
       )}
+
+      <ul className="nav nav-tabs mb-3" role="tablist">
+        <li className="nav-item" role="presentation">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'create'}
+            className={'nav-link py-1' + (mode === 'create' ? ' active' : '')}
+            onClick={() => switchMode('create')}
+          >
+            Создать таблицу
+          </button>
+        </li>
+        <li className="nav-item" role="presentation">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'edit'}
+            className={'nav-link py-1' + (mode === 'edit' ? ' active' : '')}
+            onClick={() => switchMode('edit')}
+          >
+            Изменить существующую
+          </button>
+        </li>
+      </ul>
 
       <div className="row g-3 mb-3">
         <div className="col-md-4">
@@ -280,24 +562,63 @@ export default function CreateTable() {
             ))}
           </select>
         </div>
-        <div className="col-md-4">
-          <label className="form-label" htmlFor="td-table">Имя таблицы</label>
-          <input
-            id="td-table"
-            className="form-control"
-            value={table}
-            onChange={(e) => setTable(e.target.value)}
-            placeholder="например, orders"
-            maxLength={128}
-          />
-        </div>
+        {mode === 'create' ? (
+          <div className="col-md-4">
+            <label className="form-label" htmlFor="td-table">Имя таблицы</label>
+            <input
+              id="td-table"
+              className="form-control"
+              value={table}
+              onChange={(e) => setTable(e.target.value)}
+              placeholder="например, orders"
+              maxLength={128}
+            />
+          </div>
+        ) : (
+          <div className="col-md-2">
+            <label className="form-label" htmlFor="td-existing">Таблица</label>
+            <select
+              id="td-existing"
+              className="form-select"
+              value={editingTable}
+              onChange={(e) => onEditingTableChange(e.target.value)}
+            >
+              <option value="">— выберите таблицу —</option>
+              {existingTables.map((item) => (
+                <option key={(item.schema || '') + '.' + item.name} value={item.name}>
+                  {item.name}
+                </option>
+              ))}}
+            </select>
+          </div>
+        )}
+        {mode === 'edit' && (
+          <div className="col-md-2">
+            <label className="form-label" htmlFor="td-newname">
+              Новое имя (переименование)
+            </label>
+            <input
+              id="td-newname"
+              className="form-control"
+              value={table}
+              onChange={(e) => setTable(e.target.value)}
+              placeholder={editingTable || 'не менять'}
+              maxLength={128}
+              title="Заполните, чтобы переименовать таблицу"
+            />
+          </div>
+        )}
       </div>
 
-      {selectedConnection && selectedConnection.kind === 'dbf' && (
+      {selectedConnection && selectedConnection.kind === 'dbf' && mode === 'create' && (
         <div className="alert alert-warning py-2">
           Подключение DBF хранит файлы как зеркало SQLite: создавать таблицы в нем
           не поддерживается. Выберите SQLite/MySQL/MSSQL/Db2 подключение.
         </div>
+      )}
+
+      {mode === 'edit' && loadingStructure && (
+        <div className="text-muted mb-2">Загрузка структуры...</div>
       )}
 
       <div className="table-responsive">
@@ -503,21 +824,56 @@ export default function CreateTable() {
         <button type="button" className="btn btn-sm btn-outline-secondary" onClick={reset}>
           Очистить
         </button>
-        <button
-          type="button"
-          className="btn btn-sm btn-primary ms-auto"
-          onClick={submit}
-          disabled={!canSubmit}
-          title={
-            localProblems.length > 0
-              ? localProblems[0]
-              : payload.table === ''
-                  ? 'Задайте имя таблицы'
-                  : 'Создать таблицу'
-          }
-        >
-          {creating ? 'Создание...' : 'Создать таблицу'}
-        </button>
+        {mode === 'create' && (
+          <>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-secondary"
+              onClick={submitPreview}
+              disabled={previewing || localProblems.length > 0 || !connectionId || table.trim() === ''}
+              title="Собрать CREATE TABLE под диалект СУБД без выполнения"
+            >
+              {previewing ? 'Сборка...' : 'Предпросмотр DDL'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary ms-auto"
+              onClick={submit}
+              disabled={!canSubmit}
+              title={
+                localProblems.length > 0
+                  ? localProblems[0]
+                  : payload.table === ''
+                      ? 'Задайте имя таблицы'
+                      : 'Создать таблицу'
+              }
+            >
+              {creating ? 'Создание...' : 'Создать таблицу'}
+            </button>
+          </>
+        )}
+        {mode === 'edit' && editingTable !== '' && (
+          <>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-secondary"
+              onClick={() => submitAlter(true)}
+              disabled={!canSubmit}
+              title="Показать ALTER-операторы без выполнения"
+            >
+              Предпросмотр операторов
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-primary ms-auto"
+              onClick={() => submitAlter(false)}
+              disabled={!canSubmit}
+              title="Сравнить структуру с текущей и применить только нужные ALTER-операторы"
+            >
+              {altering ? 'Применение...' : 'Применить изменения'}
+            </button>
+          </>
+        )}
       </div>
 
       {localProblems.length > 0 && (
@@ -535,6 +891,40 @@ export default function CreateTable() {
           Таблица «{created.table}» создана ({created.duration_ms} мс). Откройте вкладку
           «Таблицы» и выберите её в дереве слева.
         </div>
+      )}
+
+      {alterResult && (
+        <div className="alert alert-success py-2 mb-3">
+          <div>
+            {alterResult.dry_run
+              ? 'Предпросмотр операторов (ничего не выполнено).'
+              : 'Изменения применены (' + alterResult.duration_ms + ' мс)' +
+                (alterResult.new_table ? ', таблица переименована в «' + alterResult.new_table + '»' : '') +
+                '.'}
+            {alterResult.statements.length === 0 && ' Структура не отличается от текущей.'}
+          </div>
+          {alterResult.statements.length > 0 && (
+            <pre className="mb-0 mt-2 border rounded p-2 bg-body-tertiary" style={{ whiteSpace: 'pre-wrap' }}>
+              {alterResult.statements.join('\n')}
+            </pre>
+          )}
+        </div>
+      )}
+
+      {mode === 'edit' && structureDdl && (
+        <DdlBlock
+          title="SQL-скрипт таблицы (CREATE TABLE):"
+          ddl={structureDdl}
+          fileName={currentDdlFile}
+        />
+      )}
+
+      {mode === 'create' && previewDdl && (
+        <DdlBlock
+          title="Предпросмотр CREATE TABLE (диалект выбранной СУБД):"
+          ddl={previewDdl}
+          fileName={currentDdlFile}
+        />
       )}
 
       {created && (
