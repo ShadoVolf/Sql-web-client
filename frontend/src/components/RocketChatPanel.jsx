@@ -147,13 +147,6 @@ export default function RocketChatPanel() {
           <div className="small text-muted">Загрузка настроек...</div>
         ) : (
           <form className="row g-3" onSubmit={handleSave}>
-            <div className="col-12 small text-muted">
-              Сообщения об ошибках по типам (sync, cross_sync, job, query, connection, system)
-              уходят в чат: режим «webhook» - напрямую через Incoming Webhook Rocket.Chat
-              (URL вида https://&lt;host&gt;/hooks/&lt;token&gt;); режим «alert_server» - через
-              alert-сервер RoketBot (URL вида http://&lt;host&gt;:8085/alert, токен X-Alert-Token).
-              Интеграция по умолчанию выключена.
-            </div>
             <div className="col-md-3">
               <div className="form-check form-switch">
                 <input
