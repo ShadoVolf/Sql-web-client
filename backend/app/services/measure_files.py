@@ -31,15 +31,23 @@ from time import monotonic
 from typing import Any
 
 from app.core.errors import AppError
-from app.db.adapters.base import ConnectionAdapter, ReadOnlyViolationError
-from app.services.export import export_rows_to_csv, export_rows_to_xlsx
+from app.db.adapters.base import ColumnInfo, ConnectionAdapter, ReadOnlyViolationError
+from app.services.export import (
+    export_rows_to_csv,
+    export_rows_to_xlsx,
+    export_tables_to_csv,
+    export_tables_to_xlsx,
+)
 from app.services.native_export import (
     DBF_SERVICE_COLUMNS,
     NATIVE_FORMATS,
     SAUNDERS_SERVICE_COLUMNS,
+    TCH2200_ITEMRUN_COLUMNS,
+    TCH2200_SERVICE_COLUMNS,
     build_mdb_table_spec,
     create_mdb_file,
     export_table_to_dbf_bytes,
+    export_tables_to_sqlite_bytes,
 )
 from app.services.sql_dialect import (
     build_count_sql,
@@ -86,16 +94,25 @@ TYPE_DATA_TABLES: dict[str, dict[str, str]] = {
     },
 }
 
-# Псевдонимы типов установок (в psidata Saunders пишется как W2200,
-# Transat - как CNA-300): сворачиваем к каноническому ключу TYPE_DATA_TABLES
+# Псевдонимы типов установок в сложенном виде (без регистра, пробелов,
+# дефисов и подчеркиваний - см. _fold_type): сворачиваем к каноническому
+# ключу TYPE_DATA_TABLES. В psidata Saunders пишется как W2200, Transat -
+# как CNA-300 или TTS-100; латинское TCH2200/TCHX2200 - это ТЧХ2200.
 TYPE_ALIASES: dict[str, str] = {
     "w2200": "saunders",
-    "cna-300": "transat",
+    "saunders": "saunders",
+    "cna300": "transat",
     "tts100": "transat",
-    "tts-100": "transat",
-    "тчх 2200": "тчх2200",
+    "transat": "transat",
     "tchx2200": "тчх2200",
     "tch2200": "тчх2200",
+}
+
+# Альтернативные таблицы данных драйверов записи (Этап 19): у TTS100
+# (MDTWrite_1) данные пишутся в TTS100/TTS100_archive, а не в классическую
+# transat; если в базе только таблица драйвера, строки читаются из нее.
+TYPE_DRIVER_TABLES: dict[str, tuple[str, ...]] = {
+    "transat": ("TTS100_archive", "TTS100"),
 }
 
 # ТЧХ2200 ищет данные по имени файла "msk_name_RunId.db" (Analyze_Data.py)
@@ -105,10 +122,10 @@ MAX_MACHINE_IN_FILTER = 5000
 
 
 def _fold_type(value: str | None) -> str:
-    """Ключ типа установки: без регистра, пробелов и дефисов."""
+    """Ключ типа установки: без регистра, пробелов, дефисов и подчеркиваний."""
     folded = (value or "").strip().casefold()
     folded = re.sub(r"[\s\-_]+", "", folded)
-    return TYPE_ALIASES.get(folded, TYPE_ALIASES.get(value or "", folded))
+    return TYPE_ALIASES.get(folded, folded)
 
 
 @dataclass(slots=True)
@@ -553,6 +570,15 @@ def _resolve_data_table(
         archive_table = _resolve_table(adapter, spec["archive"], database)
         if archive_table:
             return archive_table, spec["order"]
+    resolved = _resolve_table(adapter, wanted, database)
+    if resolved is None:
+        # Таблица драйвера записи вместо классической (задача 6.3): у
+        # TTS-100 данные MDTWrite_1 лежат в TTS100/TTS100_archive, а
+        # таблицы transat в такой базе может не быть вовсе.
+        for candidate in TYPE_DRIVER_TABLES.get(type_key, ()):
+            alt = _resolve_table(adapter, candidate, database)
+            if alt is not None:
+                return alt, spec["order"]
     resolved = _require_table(adapter, wanted, database, role="данных файла")
     return resolved, spec["order"]
 
@@ -711,7 +737,9 @@ def list_file_rows(
 
     ТЧХ2200 - исключение из паттерна: данные выбираются по имени файла
     msk_name_RunId.db (Analyze_Data.get_file_inf_TCH2200), поэтому при
-    пустой выборке по File_ID выполняется второй запрос.
+    пустой выборке по File_ID выполняется второй запрос. У TTS-100 строки
+    могут лежать в таблице драйвера MDTWrite_1 (TTS100), а не в классической
+    transat - пустая выборка в основной таблице переключает на нее (6.3).
     """
     ensure_measure_kind(kind)
     detail = get_file_detail(adapter, kind=kind, database=database, file_id=file_id, tables=tables)
@@ -729,54 +757,87 @@ def list_file_rows(
         detail["archive"],
         data_table_override=data_table or detail["data_table"],
     )
-    columns = _columns_map(adapter, table_name, database)
-    file_id_col = _pick(columns, "File_ID")
-    qualified = qualify_table(kind, table_name, database=database)
+    type_key = _fold_type(machine_type)
 
-    def page_result(
-        where_parts: list[str], where_params: list[Any]
-    ) -> tuple[list[str], list[tuple], int]:
-        count_stmt = build_count_sql(kind, qualified, where_parts, where_params)
-        count_res = adapter.select(count_stmt.sql, count_stmt.params)
-        total = int(count_res.rows[0][0]) if count_res.rows else 0
-        sorts = (
-            [(order, "asc")]
-            if order and order.casefold() in columns
-            else ([(file_id_col, "asc")] if file_id_col else [])
-        )
-        select_stmt = build_select_sql(
-            kind,
-            qualified,
-            [],
-            where_parts,
-            where_params,
-            sorts,
-            limit=page_size,
-            offset=(page - 1) * page_size,
-        )
-        res = adapter.select(select_stmt.sql, select_stmt.params)
-        return [str(n) for n in (res.columns or list(columns.values()))], list(res.rows), total
+    # Кандидаты: основная таблица типа + таблицы драйверов записи (6.3),
+    # того же вида (основная/архивная), что и разрешенная таблица.
+    candidates = [table_name]
+    if not data_table:
+        for candidate in TYPE_DRIVER_TABLES.get(type_key, ()):
+            alt = _resolve_table(adapter, candidate, database)
+            if (
+                alt
+                and alt not in candidates
+                and _is_archive_table(alt) == _is_archive_table(table_name)
+            ):
+                candidates.append(alt)
 
     ph = placeholder(kind)
-    where_parts: list[str] = []
-    where_params: list[Any] = []
-    if file_id_col:
-        where_parts = [f"{quote_ident(kind, file_id_col)} = {ph}"]
-        where_params = [_normalize_file_id(file_id)]
-    names, rows, total = page_result(where_parts, where_params)
+    names: list[str] = []
+    rows: list[tuple] = []
+    total = 0
 
-    # ТЧХ2200: данные по msk_name + RunId из имени файла
-    if total == 0 and _fold_type(machine_type) == "тчх2200":
-        msk_run = _tch_filename_params(str(detail["filename"] or ""))
-        msk_col = _pick(columns, "msk_name")
-        run_col = _pick(columns, "RunId")
-        if msk_run and msk_col and run_col:
-            where_parts = [
-                f"{quote_ident(kind, msk_col)} = {ph}",
-                f"{quote_ident(kind, run_col)} = {ph}",
-            ]
-            where_params = [msk_run[0], int(msk_run[1])]
-            names, rows, total = page_result(where_parts, where_params)
+    for candidate_table in candidates:
+        columns = _columns_map(adapter, candidate_table, database)
+        file_id_col = _pick(columns, "File_ID")
+        qualified = qualify_table(kind, candidate_table, database=database)
+
+        def page_result(
+            where_parts: list[str],
+            where_params: list[Any],
+            *,
+            columns=columns,
+            file_id_col=file_id_col,
+            qualified=qualified,
+        ) -> tuple[list[str], list[tuple], int]:
+            count_stmt = build_count_sql(kind, qualified, where_parts, where_params)
+            count_res = adapter.select(count_stmt.sql, count_stmt.params)
+            total_local = int(count_res.rows[0][0]) if count_res.rows else 0
+            sorts = (
+                [(order, "asc")]
+                if order and order.casefold() in columns
+                else ([(file_id_col, "asc")] if file_id_col else [])
+            )
+            select_stmt = build_select_sql(
+                kind,
+                qualified,
+                [],
+                where_parts,
+                where_params,
+                sorts,
+                limit=page_size,
+                offset=(page - 1) * page_size,
+            )
+            res = adapter.select(select_stmt.sql, select_stmt.params)
+            return (
+                [str(n) for n in (res.columns or list(columns.values()))],
+                list(res.rows),
+                total_local,
+            )
+
+        where_parts: list[str] = []
+        where_params: list[Any] = []
+        if file_id_col:
+            where_parts = [f"{quote_ident(kind, file_id_col)} = {ph}"]
+            where_params = [_normalize_file_id(file_id)]
+        names, rows, total = page_result(where_parts, where_params)
+
+        # ТЧХ2200: данные по msk_name + RunId из имени файла
+        if total == 0 and type_key == "тчх2200":
+            msk_run = _tch_filename_params(str(detail["filename"] or ""))
+            msk_col = _pick(columns, "msk_name")
+            run_col = _pick(columns, "RunId")
+            if msk_run and msk_col and run_col:
+                where_parts = [
+                    f"{quote_ident(kind, msk_col)} = {ph}",
+                    f"{quote_ident(kind, run_col)} = {ph}",
+                ]
+                where_params = [msk_run[0], int(msk_run[1])]
+                names, rows, total = page_result(where_parts, where_params)
+
+        if total > 0:
+            table_name = candidate_table
+            break
 
     safe_rows = [{names[i]: json_safe(value) for i, value in enumerate(row)} for row in rows]
     return {
@@ -1007,6 +1068,372 @@ class NativeExportResult:
     duration_ms: int = 0
 
 
+def _collect_file_chunk(
+    adapter: ConnectionAdapter,
+    *,
+    kind: str,
+    database: str | None,
+    resolved: str,
+    native_name: str,
+    service_columns: frozenset[str],
+    order_hint: str | None,
+    file_id_value: Any,
+) -> _NativeTableChunk | None:
+    """Строки одной таблицы данных по File_ID без служебных колонок.
+
+    Возвращает None, если таблица не подходит: нет колонки File_ID, не
+    осталось колонок после отбрасывания служебных или строк файла в ней
+    нет (кандидат-таблица драйвера может быть пустой, 6.3).
+    """
+    ph = placeholder(kind)
+    columns_map = _columns_map(adapter, resolved, database)
+    file_id_col = _pick(columns_map, "File_ID")
+    if not file_id_col:
+        return None
+    keep_columns = [name for name in columns_map.values() if name.casefold() not in service_columns]
+    if not keep_columns:
+        return None
+    qualified = qualify_table(kind, resolved, database=database)
+    order_col = _native_order_column(columns_map, order_hint)
+    sorts = [(order_col, "asc")] if order_col else []
+    select_stmt = build_select_sql(
+        kind,
+        qualified,
+        keep_columns,
+        [f"{quote_ident(kind, file_id_col)} = {ph}"],
+        [file_id_value],
+        sorts,
+        limit=NATIVE_EXPORT_MAX_ROWS,
+        offset=0,
+    )
+    result = adapter.select(select_stmt.sql, select_stmt.params)
+    rows = [list(row) for row in result.rows]
+    if not rows:
+        return None
+    column_infos = [
+        column
+        for column in adapter.list_columns(resolved, database=database)
+        if column.name in keep_columns
+    ]
+    # порядок колонок как в таблице БД, а не как в keep_columns
+    column_infos.sort(key=lambda col: keep_columns.index(col.name))
+    return _NativeTableChunk(
+        table=resolved,
+        native_name=native_name,
+        columns=column_infos,
+        rows=rows,
+    )
+
+
+# Колонки ItemRun файла ТЧХ2200 и их типы по умолчанию (если таблица
+# tch2200_item_run в базе нет и заголовок запуска собирается из строк
+# измерений): как в установке TCH2200 (To_msql.py, TCH2200).
+_TCH_ITEMRUN_DEFAULT_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("StartDate", "TEXT"),
+    ("StopDate", "TEXT"),
+    ("Duration", "INTEGER"),
+    ("State", "TEXT"),
+    ("ToleranceId", "INTEGER"),
+    ("Tolerance", "REAL"),
+    ("FileName", "TEXT"),
+    ("ReferenceFrequency", "REAL"),
+    ("Mode", "TEXT"),
+    ("ReferenceCL", "REAL"),
+    ("Power", "REAL"),
+    ("Resistance", "REAL"),
+    ("ActiveNetwork", "TEXT"),
+    ("PL", "TEXT"),
+    ("Position", "INTEGER"),
+    ("ThermalProfileId", "TEXT"),
+    ("ThermalProfileName", "TEXT"),
+    ("PalletName", "TEXT"),
+)
+
+
+def _column_info_map(
+    adapter: ConnectionAdapter,
+    table: str,
+    database: str | None,
+) -> dict[str, Any]:
+    """Словарь fold(имя колонки) -> ColumnInfo таблицы БД."""
+    return {c.name.casefold(): c for c in adapter.list_columns(table, database=database)}
+
+
+def _tch2200_native_chunks(
+    adapter: ConnectionAdapter,
+    *,
+    kind: str,
+    database: str | None,
+    detail: dict[str, Any],
+    data_table: str | None = None,
+) -> tuple[list[_NativeTableChunk], list[str]]:
+    """Таблицы файла ТЧХ2200 в структуре файла установки (задача 6.4).
+
+    Обратное преобразование переноса To_msql.py (репозиторий TCH2200):
+    строки tch2200_measurement_data раскладываются обратно по таблицам
+    файла установки - Measurement (данные измерений), ItemRun (заголовок
+    запуска: из tch2200_item_run, а при ее отсутствии - из полей строк),
+    Item (Serial) и Batch (из tch2200_msk_id). Колонки, добавленные при
+    переносе в MySQL (serial, msk_name, batch_id, msk_id, File_ID,
+    суррогатный ID), отбрасываются; поля, взятые из ItemRun (Position,
+    ThermalProfileId, ...), возвращаются в ItemRun.
+    """
+    ph = placeholder(kind)
+    machine_type = detail["machine_type"]
+
+    # Таблица измерений: сначала по File_ID, затем по msk_name + RunId
+    # из имени файла (как при просмотре строк, Analyze_Data.py).
+    resolved, order_hint = _resolve_data_table(
+        adapter,
+        kind,
+        database,
+        machine_type,
+        detail["archive"],
+        data_table_override=data_table or detail.get("data_table"),
+    )
+    columns_map = _columns_map(adapter, resolved, database)
+    col_infos = _column_info_map(adapter, resolved, database)
+    file_id_col = _pick(columns_map, "File_ID")
+    msk_col = _pick(columns_map, "msk_name")
+    run_col = _pick(columns_map, "RunId")
+    msk_run = _tch_filename_params(str(detail["filename"] or ""))
+
+    qualified = qualify_table(kind, resolved, database=database)
+
+    def select_rows(
+        where_parts: list[str], where_params: list[Any], *, limit: int
+    ) -> tuple[list[str], list[tuple]]:
+        order_col = _native_order_column(columns_map, order_hint)
+        sorts = [(order_col, "asc")] if order_col else []
+        stmt = build_select_sql(
+            kind, qualified, [], where_parts, where_params, sorts, limit=limit, offset=0
+        )
+        res = adapter.select(stmt.sql, stmt.params)
+        return [str(n) for n in (res.columns or list(columns_map.values()))], list(res.rows)
+
+    names: list[str] = []
+    raw_rows: list[tuple] = []
+    if file_id_col:
+        names, raw_rows = select_rows(
+            [f"{quote_ident(kind, file_id_col)} = {ph}"],
+            [_normalize_file_id(detail["file_id"])],
+            limit=NATIVE_EXPORT_MAX_ROWS,
+        )
+    if not raw_rows and msk_run and msk_col and run_col:
+        names, raw_rows = select_rows(
+            [
+                f"{quote_ident(kind, msk_col)} = {ph}",
+                f"{quote_ident(kind, run_col)} = {ph}",
+            ],
+            [msk_run[0], int(msk_run[1])],
+            limit=NATIVE_EXPORT_MAX_ROWS,
+        )
+    if not raw_rows:
+        raise AppError(
+            code="native_export_no_data",
+            message=(
+                f"Данные файла File_ID={detail['file_id']} не найдены в таблице "
+                f"'{resolved}' ни по File_ID, ни по msk_name/RunId из имени файла"
+            ),
+            http_status=404,
+        )
+    dict_rows = [{names[i]: value for i, value in enumerate(row)} for row in raw_rows]
+
+    excluded = [name for name in columns_map.values() if name.casefold() in TCH2200_SERVICE_COLUMNS]
+
+    # Ключи запуска: из имени файла, иначе из первых строк данных
+    first = dict_rows[0]
+    msk_value = msk_run[0] if msk_run else first.get(msk_col or "")
+    run_value: Any = None
+    if msk_run:
+        run_value = int(msk_run[1])
+    elif run_col:
+        run_value = first.get(run_col)
+    batch_col = _pick(columns_map, "batch_id")
+    batch_value = first.get(batch_col) if batch_col else None
+
+    # 1. Measurement: колонки измерений без служебных и ItemRun-полей,
+    #    порядок как в таблице БД; Id нумеруется заново (в MySQL его нет).
+    meas_keep = [
+        name
+        for name in columns_map.values()
+        if name.casefold() not in TCH2200_SERVICE_COLUMNS
+        and name.casefold() not in TCH2200_ITEMRUN_COLUMNS
+    ]
+    meas_columns = [
+        col_infos[name.casefold()] for name in meas_keep if name.casefold() in col_infos
+    ]
+    measurement_chunk = _NativeTableChunk(
+        table=resolved,
+        native_name="Measurement",
+        columns=[
+            ColumnInfo(name="Id", data_type="INTEGER", primary_key=True),
+            *meas_columns,
+        ],
+        rows=[
+            [index + 1] + [row.get(name) for name in meas_keep]
+            for index, row in enumerate(dict_rows)
+        ],
+    )
+    chunks: list[_NativeTableChunk] = [measurement_chunk]
+
+    # 2. ItemRun: заголовок запуска из tch2200_item_run (если есть) либо
+    #    из полей строк измерений; колонки ItemRun-полей - как в файле
+    #    установки. BatchUid в MySQL не хранится - заполняется batch_id.
+    first_fold = {str(key).casefold(): value for key, value in first.items()}
+    run_row: dict[str, Any] = {}
+    run_row_fold: dict[str, Any] = {}
+    run_infos: dict[str, Any] = {}
+    run_table_resolved = _resolve_table(adapter, "tch2200_item_run", database)
+    if run_table_resolved and msk_value is not None and run_value is not None:
+        run_columns_map = _columns_map(adapter, run_table_resolved, database)
+        run_msk_col = _pick(run_columns_map, "msk_name")
+        run_run_col = _pick(run_columns_map, "RunId")
+        if run_msk_col and run_run_col:
+            run_infos = _column_info_map(adapter, run_table_resolved, database)
+            run_qualified = qualify_table(kind, run_table_resolved, database=database)
+            run_stmt = build_select_sql(
+                kind,
+                run_qualified,
+                [],
+                [
+                    f"{quote_ident(kind, run_msk_col)} = {ph}",
+                    f"{quote_ident(kind, run_run_col)} = {ph}",
+                ],
+                [msk_value, run_value],
+                [],
+                limit=1,
+                offset=0,
+            )
+            run_result = adapter.select(run_stmt.sql, run_stmt.params)
+            if run_result.rows:
+                run_names = [str(n) for n in (run_result.columns or list(run_columns_map.values()))]
+                run_row = {run_names[i]: value for i, value in enumerate(run_result.rows[0])}
+                run_row_fold = {str(k).casefold(): v for k, v in run_row.items()}
+
+    # колонки ItemRun: Id, BatchUid, затем натуральные колонки
+    # tch2200_item_run (без привязок переноса), затем недостающие поля
+    # файла установки (типы - из БД, иначе по умолчанию).
+    itemrun_columns: list[Any] = [
+        ColumnInfo(name="Id", data_type="INTEGER", primary_key=True),
+        ColumnInfo(name="BatchUid", data_type="INTEGER"),
+    ]
+    for folded, info in run_infos.items():
+        if folded in {"id", "msk_name", "batch_id", "msk_id"}:
+            continue
+        itemrun_columns.append(info)
+    used_folds = {column.name.casefold() for column in itemrun_columns}
+    for name, default_type in _TCH_ITEMRUN_DEFAULT_COLUMNS:
+        folded = name.casefold()
+        if folded in used_folds:
+            continue
+        info = run_infos.get(folded) or col_infos.get(folded)
+        itemrun_columns.append(info or ColumnInfo(name=name, data_type=default_type))
+        used_folds.add(folded)
+
+    def itemrun_value(column: Any) -> Any:
+        folded = column.name.casefold()
+        if folded == "id":
+            return run_value
+        if folded == "batchuid":
+            return batch_value
+        if folded in run_row_fold:
+            return run_row_fold[folded]
+        return first_fold.get(folded)
+
+    chunks.append(
+        _NativeTableChunk(
+            table=run_table_resolved or "ItemRun",
+            native_name="ItemRun",
+            columns=itemrun_columns,
+            rows=[[itemrun_value(column) for column in itemrun_columns]],
+        )
+    )
+
+    # 3. Item: Serial из строк измерений (в установке - по строке на файл item)
+    serial_col = _pick(columns_map, "serial")
+    if serial_col:
+        serials: list[Any] = []
+        for row in dict_rows:
+            value = row.get(serial_col)
+            if value is not None and value not in serials:
+                serials.append(value)
+        if serials:
+            chunks.append(
+                _NativeTableChunk(
+                    table=resolved,
+                    native_name="Item",
+                    columns=[
+                        col_infos[serial_col.casefold()]
+                        or ColumnInfo(name="Serial", data_type="TEXT")
+                    ],
+                    rows=[[value] for value in serials],
+                )
+            )
+
+    # 4. Batch: сводка МСК из tch2200_msk_id (Uid в MySQL не хранится -
+    #    заполняется Batch_ID; FileName <- SPC_NAME, Resistance <- POWER_R)
+    msk_table_resolved = _resolve_table(adapter, "tch2200_msk_id", database)
+    if msk_table_resolved:
+        msk_columns_map = _columns_map(adapter, msk_table_resolved, database)
+        msk_name_col = _pick(msk_columns_map, "MSK_NAME")
+        if msk_name_col:
+            msk_infos = _column_info_map(adapter, msk_table_resolved, database)
+            msk_qualified = qualify_table(kind, msk_table_resolved, database=database)
+            where_parts = [f"{quote_ident(kind, msk_name_col)} = {ph}"]
+            where_params: list[Any] = [msk_value]
+            batch_id_col = _pick(msk_columns_map, "Batch_ID")
+            if batch_id_col and batch_value is not None:
+                where_parts.append(f"{quote_ident(kind, batch_id_col)} = {ph}")
+                where_params.append(batch_value)
+            msk_stmt = build_select_sql(
+                kind, msk_qualified, [], where_parts, where_params, [], limit=1, offset=0
+            )
+            msk_result = adapter.select(msk_stmt.sql, msk_stmt.params)
+            if msk_result.rows:
+                msk_names = [str(n) for n in (msk_result.columns or list(msk_columns_map.values()))]
+                msk_row = {msk_names[i]: v for i, v in enumerate(msk_result.rows[0])}
+
+                def msk_cell(*wanted: str) -> tuple[str, Any]:
+                    for name in wanted:
+                        canonical = msk_columns_map.get(name.casefold())
+                        if canonical and canonical in msk_row:
+                            return canonical, msk_row.get(canonical)
+                    return "", None
+
+                batch_map = (
+                    ("Uid", msk_cell("Batch_ID")),
+                    ("FileName", msk_cell("SPC_NAME")),
+                    ("ReferenceFrequency", msk_cell("REF_F")),
+                    ("Power", msk_cell("POWER")),
+                    ("ReferenceCL", msk_cell("REF_CL")),
+                    ("Resistance", msk_cell("POWER_R")),
+                )
+                batch_columns: list[Any] = []
+                batch_row: list[Any] = []
+                for name, (source, _value) in batch_map:
+                    if not source:
+                        continue
+                    info = msk_infos.get(source.casefold())
+                    batch_columns.append(
+                        ColumnInfo(
+                            name=name,
+                            data_type=info.data_type if info else "TEXT",
+                        )
+                    )
+                    batch_row.append(msk_row.get(source))
+                chunks.append(
+                    _NativeTableChunk(
+                        table=msk_table_resolved,
+                        native_name="Batch",
+                        columns=batch_columns,
+                        rows=[batch_row],
+                    )
+                )
+
+    return chunks, excluded
+
+
 def export_file_native(
     adapter: ConnectionAdapter,
     *,
@@ -1015,16 +1442,30 @@ def export_file_native(
     file_id: Any,
     tables: dict[str, str] | None = None,
     data_table: str | None = None,
+    output_format: str = "native",
 ) -> NativeExportResult:
     """Собирает файл в формате установки по данным БД для одного файла.
 
     Строки выбираются жестко по File_ID выбранного файла из таблиц его
-    типа установки (kh7700 -> KH7700, tts100/cna-300 -> transat, w2200 ->
-    6 таблиц Saunders); поля, добавленные при записи в БД, отбрасываются.
-    Формат файла - как у исходного файла установки: .dbf / .mdt / .mdb.
+    типа установки (kh7700 -> KH7700, tts100/cna-300 -> transat либо
+    TTS100, w2200 -> 6 таблиц Saunders, тчх2200 -> tch2200_measurement_data
+    по File_ID или msk_name/RunId); поля, добавленные при записи в БД,
+    отбрасываются. output_format: "native" - файл формата установки
+    (.dbf/.mdt/.mdb/.db), "csv"/"xlsx" - те же данные выбранного файла
+    в CSV/XLSX (задача 6.5; XLSX - по листу на таблицу, CSV у нескольких
+    таблиц - с колонкой Table).
     """
     ensure_measure_kind(kind)
     started = monotonic()
+    if output_format not in ("native", "csv", "xlsx"):
+        raise AppError(
+            code="native_export_bad_format",
+            message=(
+                f"Неизвестный формат выгрузки '{output_format}'; поддерживаются "
+                "native (формат установки), csv, xlsx"
+            ),
+            http_status=400,
+        )
     detail = get_file_detail(adapter, kind=kind, database=database, file_id=file_id, tables=tables)
     machine_type = detail["machine_type"]
     type_key = _fold_type(machine_type)
@@ -1042,7 +1483,12 @@ def export_file_native(
             http_status=400,
         )
 
-    service_columns = SAUNDERS_SERVICE_COLUMNS if type_key == "saunders" else DBF_SERVICE_COLUMNS
+    if type_key == "saunders":
+        service_columns: frozenset[str] = SAUNDERS_SERVICE_COLUMNS
+    elif type_key == "тчх2200":
+        service_columns = TCH2200_SERVICE_COLUMNS
+    else:
+        service_columns = DBF_SERVICE_COLUMNS
     archive_flag = detail["archive"]
     file_id_value = _normalize_file_id(detail["file_id"])
 
@@ -1053,14 +1499,36 @@ def export_file_native(
         archived = int(archive_flag or 0) != 0
     except (TypeError, ValueError):
         archived = bool(archive_flag)
-    if type_key == "saunders":
-        specs: list[tuple[str, str]] = []
+    chunks: list[_NativeTableChunk] = []
+    excluded: list[str] = []
+    if type_key == "тчх2200":
+        # ТЧХ2200: единый файл SQLite в структуре файла установки (6.4)
+        chunks, excluded = _tch2200_native_chunks(
+            adapter, kind=kind, database=database, detail=detail, data_table=data_table
+        )
+    elif type_key == "saunders":
+        order_hint: str | None = None
         for db_name, file_name in SAUNDERS_NATIVE_TABLES:
             chosen = _resolve_table(adapter, f"{db_name}_archive", database) if archived else None
             chosen = chosen or _resolve_table(adapter, db_name, database)
-            if chosen:
-                specs.append((chosen, file_name))
-        order_hint = None
+            if not chosen:
+                continue
+            chunk = _collect_file_chunk(
+                adapter,
+                kind=kind,
+                database=database,
+                resolved=chosen,
+                native_name=file_name,
+                service_columns=service_columns,
+                order_hint=order_hint,
+                file_id_value=file_id_value,
+            )
+            if chunk is None:
+                continue
+            for column in _columns_map(adapter, chosen, database).values():
+                if column.casefold() in service_columns and column not in excluded:
+                    excluded.append(column)
+            chunks.append(chunk)
     else:
         main_table, order_hint = _resolve_data_table(
             adapter,
@@ -1070,59 +1538,35 @@ def export_file_native(
             archive_flag,
             data_table_override=data_table,
         )
-        specs = [(main_table, main_table)]
-    ph = placeholder(kind)
-
-    chunks: list[_NativeTableChunk] = []
-    excluded: list[str] = []
-    for db_table, native_name in specs:
-        resolved = _resolve_table(adapter, db_table, database)
-        if resolved is None:
-            continue
-        columns_map = _columns_map(adapter, resolved, database)
-        file_id_col = _pick(columns_map, "File_ID")
-        if not file_id_col:
-            continue
-        keep_columns = [
-            name for name in columns_map.values() if name.casefold() not in service_columns
-        ]
-        for name in columns_map.values():
-            if name.casefold() in service_columns and name not in excluded:
-                excluded.append(name)
-        if not keep_columns:
-            continue
-        qualified = qualify_table(kind, resolved, database=database)
-        order_col = _native_order_column(columns_map, order_hint)
-        sorts = [(order_col, "asc")] if order_col else []
-        select_stmt = build_select_sql(
-            kind,
-            qualified,
-            keep_columns,
-            [f"{quote_ident(kind, file_id_col)} = {ph}"],
-            [file_id_value],
-            sorts,
-            limit=NATIVE_EXPORT_MAX_ROWS,
-            offset=0,
-        )
-        result = adapter.select(select_stmt.sql, select_stmt.params)
-        rows = [list(row) for row in result.rows]
-        if not rows:
-            continue
-        column_infos = [
-            column
-            for column in adapter.list_columns(resolved, database=database)
-            if column.name in keep_columns
-        ]
-        # порядок колонок как в таблице БД, а не как в keep_columns
-        column_infos.sort(key=lambda col: keep_columns.index(col.name))
-        chunks.append(
-            _NativeTableChunk(
-                table=resolved,
-                native_name=native_name,
-                columns=column_infos,
-                rows=rows,
+        # Основная таблица типа + таблицы драйвера записи (6.3): у TTS-100
+        # строки могли быть записаны MDTWrite_1 в TTS100/TTS100_archive.
+        candidates = [main_table]
+        for candidate in TYPE_DRIVER_TABLES.get(type_key, ()):
+            alt = _resolve_table(adapter, candidate, database)
+            if (
+                alt
+                and alt not in candidates
+                and _is_archive_table(alt) == _is_archive_table(main_table)
+            ):
+                candidates.append(alt)
+        for candidate_table in candidates:
+            chunk = _collect_file_chunk(
+                adapter,
+                kind=kind,
+                database=database,
+                resolved=candidate_table,
+                native_name=candidate_table,
+                service_columns=service_columns,
+                order_hint=order_hint,
+                file_id_value=file_id_value,
             )
-        )
+            if chunk is None:
+                continue
+            for column in _columns_map(adapter, candidate_table, database).values():
+                if column.casefold() in service_columns and column not in excluded:
+                    excluded.append(column)
+            chunks.append(chunk)
+            break
 
     if not chunks:
         raise AppError(
@@ -1135,12 +1579,50 @@ def export_file_native(
             http_status=404,
         )
 
-    if fmt["format"] in ("dbf", "mdt"):
+    if output_format == "xlsx":
+        content = export_tables_to_xlsx(
+            [
+                (chunk.native_name or chunk.table, [col.name for col in chunk.columns], chunk.rows)
+                for chunk in chunks
+            ]
+        )
+        out_format = "xlsx"
+        extension = ".xlsx"
+        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    elif output_format == "csv":
+        content = export_tables_to_csv(
+            [
+                (chunk.native_name or chunk.table, [col.name for col in chunk.columns], chunk.rows)
+                for chunk in chunks
+            ]
+        )
+        out_format = "csv"
+        extension = ".csv"
+        media_type = "text/csv; charset=utf-8"
+    elif fmt["format"] in ("dbf", "mdt"):
         content = export_table_to_dbf_bytes(
             chunks[0].columns,
             chunks[0].rows,
             suffix=fmt["extension"],
         )
+        out_format = fmt["format"]
+        extension = fmt["extension"]
+        media_type = fmt["media_type"]
+    elif fmt["format"] == "sqlite":
+        # ТЧХ2200: единый файл SQLite .db в структуре файла установки (6.4)
+        content = export_tables_to_sqlite_bytes(
+            [
+                {
+                    "name": chunk.native_name or chunk.table,
+                    "columns": chunk.columns,
+                    "rows": chunk.rows,
+                }
+                for chunk in chunks
+            ]
+        )
+        out_format = fmt["format"]
+        extension = fmt["extension"]
+        media_type = fmt["media_type"]
     else:
         # .mdb: временный файл собирает Jackcess (Java), затем читаем байты
         work_dir = Path(tempfile.mkdtemp(prefix="native_export_mdb_"))
@@ -1160,12 +1642,15 @@ def export_file_native(
             content = out_path.read_bytes()
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
+        out_format = fmt["format"]
+        extension = fmt["extension"]
+        media_type = fmt["media_type"]
 
     return NativeExportResult(
-        filename=_native_export_filename(detail["filename"], fmt["extension"]),
+        filename=_native_export_filename(detail["filename"], extension),
         content=content,
-        media_type=fmt["media_type"],
-        fmt=fmt["format"],
+        media_type=media_type,
+        fmt=out_format,
         machine_type=machine_type,
         file_id=detail["file_id"],
         tables=[chunk.table for chunk in chunks],

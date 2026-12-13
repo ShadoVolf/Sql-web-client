@@ -23,9 +23,14 @@ export async function fetchDatabases(connectionId) {
   return response.data;
 }
 
-export async function fetchConnectionTree(connectionId) {
+// Дерево подключения: базы -> таблицы -> колонки. includeColumns=false -
+// легкий вариант без колонок (1 запрос на базу): мастеру синхронизации
+// колонки не нужны (их дает «Сравнить структуры»), а полное дерево на
+// MSSQL грузится дольше таймаута запроса (задача 6.2).
+export async function fetchConnectionTree(connectionId, { includeColumns = true, timeout } = {}) {
   const response = await api.get('/connections/' + connectionId + '/tree', {
-    params: { include_columns: true },
+    params: { include_columns: includeColumns !== false },
+    ...(timeout ? { timeout } : {}),
   });
   return response.data;
 }

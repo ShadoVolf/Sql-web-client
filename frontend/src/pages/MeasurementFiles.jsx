@@ -15,25 +15,46 @@ import {
 // паттерну Temperature_Measure (DashBoard_New) - выбор файла, карточка
 // установки, строки данных файла и формирование файла по данным БД с
 // выборкой по filename / file_id / machine_name / machine_type.
-// Этап 25: экспорт выбранного файла в формат его установки (.dbf/.mdt/.mdb)
-// и удаление всех данных файла из БД строго по File_ID.
+// Этап 25: экспорт выбранного файла в формат его установки (.dbf/.mdt/.mdb,
+// ТЧХ2200 - единый .db SQLite, задача 6.4) и удаление всех данных файла
+// из БД строго по File_ID.
+// Задача 6.5: при выбранном файле «Сформировать файл» выгружает данные
+// этого файла (как нативный экспорт, без служебных полей) в CSV/XLSX.
 
 const PAGE_SIZE = 50;
 const ROWS_PAGE_SIZE = 200;
 
-// Нативные форматы файлов установок (как в native_export.py бэкенда)
-const NATIVE_FORMATS = {
-  kh7700: { ext: '.dbf', label: 'KH7700' },
-  'tts-100': { ext: '.mdt', label: 'TTS-100' },
-  tts100: { ext: '.mdt', label: 'TTS-100' },
-  'cna-300': { ext: '.mdt', label: 'CNA-300' },
-  w2200: { ext: '.mdb', label: 'W2200' },
-  saunders: { ext: '.mdb', label: 'Saunders' },
+// Канонический ключ типа установки - как _fold_type бэкенда: без
+// регистра, пробелов, дефисов и подчеркиваний + псевдонимы
+// (W2200 -> Saunders, CNA-300/TTS-100 -> Transat, TCH2200 -> ТЧХ2200).
+const TYPE_ALIASES = {
+  w2200: 'saunders',
+  saunders: 'saunders',
+  cna300: 'transat',
+  tts100: 'transat',
+  transat: 'transat',
+  tchx2200: 'тчх2200',
+  tch2200: 'тчх2200',
 };
 
+// Нативные форматы файлов установок (как в native_export.py бэкенда,
+// задача 6.4: ТЧХ2200 -> единый файл SQLite .db)
+const NATIVE_FORMATS = {
+  kh7700: { ext: '.dbf', label: 'KH7700 (.dbf)' },
+  transat: { ext: '.mdt', label: 'TTS-100 / CNA-300 (.mdt)' },
+  saunders: { ext: '.mdb', label: 'W2200 / Saunders (.mdb)' },
+  'тчх2200': { ext: '.db', label: 'ТЧХ2200 (.db, SQLite)' },
+};
+
+function foldMachineType(machineType) {
+  const folded = String(machineType || '').trim().toLowerCase().replace(/[\s\-_]+/g, '');
+  return TYPE_ALIASES[folded] || folded;
+}
+
+// Нативный формат по типу установки в любом написании (TTS-100, TTS 100,
+// Transat, CNA-300... - задача 6.3)
 function nativeFormat(machineType) {
-  const key = String(machineType || '').trim().toLowerCase();
-  return NATIVE_FORMATS[key] || null;
+  return NATIVE_FORMATS[foldMachineType(machineType)] || null;
 }
 
 function errorMessage(err, fallback) {
@@ -295,17 +316,34 @@ export default function MeasurementFiles() {
     setError('');
     setNotice('');
     try {
-      const response = await exportMeasureData(connectionId, {
-        database: database || undefined,
-        machineName,
-        machineType,
-        filename: filenameFilter,
-        fileId: fileIdFilter,
-        includeRows,
-        format: exportFormat,
-      });
-      downloadBlob(response, `measure_data.${exportFormat}`);
-      setNotice(`Файл сформирован (${exportFormat.toUpperCase()}, текущая выборка)`);
+      if (detail) {
+        // Задача 6.5: при выбранном файле кнопка выгружает данные именно
+        // этого файла - как «Экспорт в формат установки» (только его
+        // строки, без служебных полей БД), но в выбранном формате CSV/XLSX.
+        const response = await exportFileNative(connectionId, detail.file_id, {
+          database: database || undefined,
+          format: exportFormat,
+        });
+        downloadBlob(response, `file_${detail.file_id}.${exportFormat}`);
+        setNotice(
+          `Файл ${detail.filename}: данные файла выгружены в ${exportFormat.toUpperCase()}` +
+            ' (только строки этого файла, без служебных полей БД)'
+        );
+      } else {
+        const response = await exportMeasureData(connectionId, {
+          database: database || undefined,
+          machineName,
+          machineType,
+          filename: filenameFilter,
+          fileId: fileIdFilter,
+          includeRows,
+          format: exportFormat,
+        });
+        downloadBlob(response, `measure_data.${exportFormat}`);
+        setNotice(
+          `Файл сформирован (${exportFormat.toUpperCase()}, текущая выборка: ${total} файлов)`
+        );
+      }
     } catch (err) {
       // Ошибка приходит как blob - читаем текст
       setError(await blobErrorMessage(err, 'Не удалось сформировать файл'));
@@ -328,8 +366,8 @@ export default function MeasurementFiles() {
       });
       downloadBlob(response, `file_${detail.file_id}${spec.ext}`);
       setNotice(
-        `Файл ${detail.filename} собран в формате установки ${spec.label} ` +
-          `(${spec.ext}): данные только этого файла, без служебных полей БД`
+        `Файл ${detail.filename} собран в формате установки ${spec.label}: ` +
+          'данные только этого файла, без служебных полей БД'
       );
     } catch (err) {
       setError(await blobErrorMessage(err, 'Не удалось собрать файл в формате установки'));
@@ -755,9 +793,9 @@ export default function MeasurementFiles() {
         <div className="card-header fw-semibold">Формирование файла по данным БД</div>
         <div className="card-body">
           <p className="text-muted small">
-            Данные выбираются по текущим фильтрам: имя файла, File ID, установка и тип
-            установки. Со строками данных - для каждого выбранного файла выгружаются строки его
-            таблицы данных; без строк - только список файлов.
+            {detail
+              ? `Выбран файл «${detail.filename}» (File_ID ${detail.file_id}): кнопка выгружает данные этого файла - как «Экспорт в формат установки» (только его строки, без служебных полей БД), но в выбранном формате CSV/XLSX.`
+              : 'Файл не выбран: выгружается текущая выборка журнала по фильтрам (имя файла, File ID, установка, тип установки). Со строками данных - строки таблиц данных каждого файла; без строк - только список файлов. Выберите файл в журнале, чтобы выгрузить данные одного файла.'}
           </p>
           <div className="row g-2 align-items-end">
             <div className="col-md-3">
@@ -771,28 +809,39 @@ export default function MeasurementFiles() {
                 <option value="xlsx">XLSX (Excel)</option>
               </select>
             </div>
-            <div className="col-md-3">
-              <div className="form-check">
-                <input
-                  className="form-check-input"
-                  type="checkbox"
-                  id="includeRows"
-                  checked={includeRows}
-                  onChange={(event) => setIncludeRows(event.target.checked)}
-                />
-                <label className="form-check-label" htmlFor="includeRows">
-                  Включить строки данных файлов
-                </label>
+            {!detail && (
+              <div className="col-md-3">
+                <div className="form-check">
+                  <input
+                    className="form-check-input"
+                    type="checkbox"
+                    id="includeRows"
+                    checked={includeRows}
+                    onChange={(event) => setIncludeRows(event.target.checked)}
+                  />
+                  <label className="form-check-label" htmlFor="includeRows">
+                    Включить строки данных файлов
+                  </label>
+                </div>
               </div>
-            </div>
+            )}
             <div className="col-md-3">
               <button
                 type="button"
                 className="btn btn-sm btn-success"
                 onClick={handleExport}
-                disabled={!connectionId || exporting || total === 0}
+                disabled={!connectionId || exporting || (!detail && total === 0)}
+                title={
+                  detail
+                    ? 'Выгружает данные выбранного файла без служебных полей БД в выбранном формате'
+                    : 'Выгружает текущую выборку журнала файлов (или строки данных файлов)'
+                }
               >
-                {exporting ? 'Формирование...' : 'Сформировать файл'}
+                {exporting
+                  ? 'Формирование...'
+                  : detail
+                    ? 'Сформировать файл (данные выбранного файла)'
+                    : 'Сформировать файл'}
               </button>
             </div>
           </div>

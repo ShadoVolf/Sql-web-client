@@ -32,6 +32,7 @@ import base64
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -46,7 +47,8 @@ from app.core.errors import AppError
 # ---------------------------------------------------------------- Форматы
 
 # Нативный формат по каноническому типу установки (_fold_type из
-# measure_files): kh7700 / transat (tts100, cna-300) / saunders (w2200).
+# measure_files): kh7700 / transat (tts100, cna-300) / saunders (w2200) /
+# тчх2200 (tch2200, tchx2200 - единый файл SQLite, задача 6.4).
 NATIVE_FORMATS: dict[str, dict[str, str]] = {
     "kh7700": {
         "format": "dbf",
@@ -66,6 +68,12 @@ NATIVE_FORMATS: dict[str, dict[str, str]] = {
         "label": "W2200 / Saunders (.mdb, Access)",
         "media_type": "application/x-msaccess",
     },
+    "тчх2200": {
+        "format": "sqlite",
+        "extension": ".db",
+        "label": "ТЧХ2200 (.db, SQLite)",
+        "media_type": "application/x-sqlite3",
+    },
 }
 
 # Колонки, которые драйверы Main добавили к строкам при записи в БД
@@ -75,6 +83,25 @@ DBF_SERVICE_COLUMNS: frozenset[str] = frozenset(
 )
 SAUNDERS_SERVICE_COLUMNS: frozenset[str] = frozenset(
     {"name", "size", "machine", "md5", "m_type", "file_id"}
+)
+
+# ТЧХ2200: колонки, добавленные при переносе SQLite -> MySQL (To_msql.py,
+# TCH2200): суррогатный ID, привязка файла и серийный номер/партия/МСК.
+TCH2200_SERVICE_COLUMNS: frozenset[str] = frozenset(
+    {"id", "file_id", "serial", "msk_name", "batch_id", "msk_id"}
+)
+# Колонки tch2200_measurement_data, взятые из ItemRun (Position,
+# ThermalProfileId, ...): в файле установки они живут в ItemRun, поэтому
+# при сборке SQLite возвращаются туда, а из Measurement исключаются.
+TCH2200_ITEMRUN_COLUMNS: frozenset[str] = frozenset(
+    {
+        "position",
+        "thermalprofileid",
+        "thermalprofilename",
+        "palletname",
+        "filename",
+        "referencefrequency",
+    }
 )
 
 # Максимум символов в C(n) DBF без учета байта-признака конца
@@ -237,6 +264,92 @@ def export_table_to_dbf_bytes(
     path = work_dir / f"table{suffix}"
     try:
         write_dbf_file(path, columns, rows)
+        return path.read_bytes()
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+
+
+# ------------------------------------------------------------ SQLite (ТЧХ2200)
+
+
+def _sqlite_column_type(data_type: str) -> str:
+    """Тип колонки SQLite INTEGER/REAL/TEXT/BLOB по семейству типа БД."""
+    from app.services.values import family_of
+
+    family = family_of(data_type)
+    if family == "integer":
+        return "INTEGER"
+    if family in ("float", "decimal"):
+        return "REAL"
+    if family == "bool":
+        return "INTEGER"
+    if family == "binary":
+        return "BLOB"
+    return "TEXT"
+
+
+def _sqlite_value(value: Any) -> Any:
+    """Значение БД к типу, который принимает sqlite3."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return sqlite3.Binary(bytes(value))
+    if isinstance(value, (datetime, date, dt_time)):
+        return str(value)
+    return value
+
+
+def export_tables_to_sqlite_bytes(tables: list[dict[str, Any]]) -> bytes:
+    """Собирает единый файл SQLite .db из таблиц файла установки (6.4).
+
+    tables - [{"name": str, "columns": list[ColumnInfo], "rows": [values]}]
+    в структуре файла установки ТЧХ2200 (Item / ItemRun / Measurement /
+    Batch). Колонка с primary_key=True становится INTEGER PRIMARY KEY.
+    """
+    if not tables:
+        raise AppError(
+            code="native_export_no_columns",
+            message="Для экспорта в SQLite не передано ни одной таблицы",
+            http_status=400,
+        )
+    work_dir = Path(tempfile.mkdtemp(prefix="native_export_sqlite_"))
+    path = work_dir / "export.db"
+    conn = sqlite3.connect(str(path))
+    try:
+        for table in tables:
+            name = str(table["name"])
+            if not table["columns"]:
+                continue
+            col_defs: list[str] = []
+            for column in table["columns"]:
+                col_type = _sqlite_column_type(column.data_type)
+                if getattr(column, "primary_key", False):
+                    col_defs.append(f'"{column.name}" INTEGER PRIMARY KEY')
+                else:
+                    col_defs.append(f'"{column.name}" {col_type}')
+            conn.execute(f'CREATE TABLE "{name}" ({", ".join(col_defs)})')
+            names = [column.name for column in table["columns"]]
+            placeholders = ", ".join("?" for _ in names)
+            insert_sql = (
+                f'INSERT INTO "{name}" ({", ".join(chr(34) + n + chr(34) for n in names)}) '
+                f"VALUES ({placeholders})"
+            )
+            for row in table["rows"]:
+                conn.execute(
+                    insert_sql,
+                    [
+                        _sqlite_value(row[idx] if idx < len(row) else None)
+                        for idx in range(len(names))
+                    ],
+                )
+        conn.commit()
+    finally:
+        conn.close()
+    try:
         return path.read_bytes()
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)

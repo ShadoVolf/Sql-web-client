@@ -517,7 +517,15 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
     setTreeLoading(true);
     setTreeError(null);
     try {
-      const tree = await fetchConnectionTree(connectionId);
+      // Мастеру нужны только базы и таблицы (имя/схема/тип) - колонки
+      // приходят из «Сравнить структуры». Полное дерево с колонками на
+      // MSSQL грузится дольше таймаута axios, и список таблиц не
+      // появлялся вовсе (задача 6.2); легкое дерево без колонок
+      // умещается в увеличенный таймаут даже на больших серверах.
+      const tree = await fetchConnectionTree(connectionId, {
+        includeColumns: false,
+        timeout: 120000,
+      });
       if (side === 'source') setSrcTree(tree);
       else setDstTree(tree);
     } catch (err) {

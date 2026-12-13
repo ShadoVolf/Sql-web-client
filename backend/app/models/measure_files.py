@@ -105,13 +105,17 @@ class MeasureFileNativeExportRequest(BaseModel):
     """Параметры экспорта одного выбранного файла в формат его установки (Этап 25).
 
     Файл выбирается жестко по file_id из пути: KH7700 -> .dbf, TTS100 (CNA-300)
-    -> .mdt, W2200/Saunders -> .mdb; поля, добавленные при записи в БД,
-    в экспорт не попадают.
+    -> .mdt, W2200/Saunders -> .mdb, ТЧХ2200 -> .db (SQLite); поля, добавленные
+    при записи в БД, в экспорт не попадают. format (задача 6.5): native - файл
+    формата установки (по умолчанию), csv/xlsx - те же данные выбранного
+    файла в CSV/XLSX (XLSX - по листу на таблицу, CSV у нескольких таблиц -
+    с колонкой Table).
     """
 
     database: str | None = None
     tables: dict[str, str] = Field(default_factory=dict)
     data_table: str | None = None
+    format: Literal["native", "csv", "xlsx"] = "native"
 
 
 class MeasureFileDeleteResponse(BaseModel):

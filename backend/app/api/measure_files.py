@@ -290,10 +290,12 @@ async def api_measure_export_native(
     """Собирает файл выбранного файла измерений в формате его установки.
 
     Формат определяется типом установки файла: KH7700 -> .dbf, TTS100 /
-    CNA-300 -> .mdt, W2200 / Saunders -> .mdb (несколько таблиц файла).
-    Выгрузка - только данные одного выбранного файла (по File_ID из пути),
-    без служебных полей, добавленных при записи в БД; список файлов в
-    экспорт не входит.
+    CNA-300 -> .mdt, W2200 / Saunders -> .mdb (несколько таблиц файла),
+    ТЧХ2200 -> .db (единый файл SQLite в структуре файла установки).
+    payload.format = csv / xlsx - те же данные только этого файла (без
+    служебных полей БД) в CSV/XLSX (задача 6.5). Выгрузка - только данные
+    одного выбранного файла (по File_ID из пути), без служебных полей,
+    добавленных при записи в БД; список файлов в экспорт не входит.
     """
     actor = resolve_request_user(request)
     payload = payload or MeasureFileNativeExportRequest()
@@ -312,6 +314,7 @@ async def api_measure_export_native(
                         file_id=file_id,
                         tables=payload.tables or None,
                         data_table=payload.data_table,
+                        output_format=payload.format,
                     )
             log_operation(
                 user=actor,
@@ -320,6 +323,7 @@ async def api_measure_export_native(
                 object_name=exported.filename,
                 details={
                     "format": exported.fmt,
+                    "output_format": payload.format,
                     "machine_type": exported.machine_type,
                     "file_id": exported.file_id,
                     "tables": exported.tables,

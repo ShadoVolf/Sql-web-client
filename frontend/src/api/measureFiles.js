@@ -76,12 +76,18 @@ export async function exportMeasureData(
 }
 
 // Экспорт одного выбранного файла в формат его установки (Этап 25):
-// KH7700 -> .dbf, TTS-100/CNA-300 -> .mdt, W2200/Saunders -> .mdb.
-// Выбирается строго файл с указанным fileId; список файлов не выгружается.
-export async function exportFileNative(connectionId, fileId, { database } = {}) {
+// KH7700 -> .dbf, TTS-100/CNA-300 -> .mdt, W2200/Saunders -> .mdb,
+// ТЧХ2200 -> .db (SQLite). Выбирается строго файл с указанным fileId;
+// список файлов не выгружается.
+// format (задача 6.5): 'native' - файл формата установки (по умолчанию),
+// 'csv'/'xlsx' - те же данные выбранного файла в CSV/XLSX.
+export async function exportFileNative(connectionId, fileId, { database, format } = {}) {
   const response = await api.post(
     `/measure-files/${connectionId}/files/${fileId}/export-native`,
-    { database: database || null },
+    {
+      database: database || null,
+      format: format || 'native',
+    },
     { responseType: 'blob', timeout: 300000 }
   );
   return response;

@@ -153,7 +153,9 @@ export default function DriverWrite() {
     let cancelled = false;
     (async () => {
       try {
-        const tree = await fetchConnectionTree(Number(fileConnId));
+        // Дерево без колонок: вкладке нужны только имена таблиц, а полное
+        // дерево с колонками на MSSQL грузится дольше таймаута (задача 6.2)
+        const tree = await fetchConnectionTree(Number(fileConnId), { includeColumns: false });
         const tables = [];
         (tree.databases || []).forEach((dbNode) => {
           (dbNode.tables || []).forEach((tbl) => {

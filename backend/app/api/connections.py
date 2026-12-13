@@ -467,10 +467,17 @@ async def api_connection_tree(
                                 if tbl.schema and tbl.schema != db_name
                                 else tbl.name
                             )
-                            cols = [
-                                ColumnItemResponse(**asdict(c))
-                                for c in db.list_columns(full_name, database=db_name)
-                            ]
+                            try:
+                                cols = [
+                                    ColumnItemResponse(**asdict(c))
+                                    for c in db.list_columns(full_name, database=db_name)
+                                ]
+                            except AdapterError:
+                                # Одна «битая» таблица (нет прав на колонки,
+                                # спецтаблица СУБД и т.п.) не должна ронять
+                                # все дерево с HTTP 500 (задача 6.2): таблица
+                                # показывается без колонок, остальные - целиком.
+                                cols = []
                         table_nodes.append(
                             TableTreeNode(
                                 name=tbl.name,
