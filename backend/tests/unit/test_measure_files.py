@@ -360,6 +360,217 @@ def test_file_list_text_file_id_filter_and_detail(measure_text_env: dict) -> Non
     assert resp.json()["filename"] == "file_112226.db"
 
 
+# Задача 7.2: журнал нескольких установок - File_ID повторяется (у каждой
+# установки свой счетчик), колонка строковая. Воспроизводит базу
+# пользователя: короткие номера из начала БД (27/37/40) у двух установок
+# плюс новые шестизначные файлы (112224-112226).
+DUP_JOURNAL_ROWS = [
+    ("27", "file_27_A.db", "2026-01-01", "192.168.1.10"),
+    ("27", "file_27_B.db", "2026-01-02", "192.168.1.11"),
+    ("37", "file_37_A.db", "2026-01-03", "192.168.1.10"),
+    ("40", "file_40_A.db", "2026-01-04", "192.168.1.10"),
+    ("112224", "file_112224_A.db", "2026-12-10", "192.168.1.10"),
+    ("112225", "file_112225_A.db", "2026-12-11", "192.168.1.10"),
+    ("112225", "file_112225_B.db", "2026-12-11", "192.168.1.11"),
+    ("112226", "file_112226_B.db", "2026-12-12", "192.168.1.11"),
+]
+
+
+@pytest.fixture()
+def measure_dup_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
+    measure_db = tmp_path / "coordinator_dup.db"
+    conn = sqlite3.connect(measure_db)
+    try:
+        conn.executescript(SCHEMA_TEXT_FILE_ID)
+        conn.execute(
+            "INSERT INTO machines VALUES (1, 'Установка S-1', 'Measure', "
+            "'192.168.1.10', 'Saunders', 'SN001', 'A', 365, '2026-06-01')"
+        )
+        conn.execute(
+            "INSERT INTO machines VALUES (2, 'Установка S-2', 'Measure', "
+            "'192.168.1.11', 'Saunders', 'SN002', 'A', 365, '2026-06-01')"
+        )
+        seen_files: set[str] = set()
+        for file_id, filename, date, machine in DUP_JOURNAL_ROWS:
+            conn.execute(
+                "INSERT INTO saunders VALUES (?, ?, ?, ?, 0)",
+                (file_id, filename, date, machine),
+            )
+            # files.ID - первичный ключ: метаданные пишем один раз на
+            # уникальный File_ID (журнал saunders дубли разрешает)
+            if file_id not in seen_files:
+                seen_files.add(file_id)
+                conn.execute(
+                    "INSERT INTO files VALUES (?, ?, 'KH7700', 0, 1000)",
+                    (file_id, filename),
+                )
+        conn.commit()
+    finally:
+        conn.close()
+    monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "service.db"))
+    monkeypatch.setenv("MONITOR_ENABLED", "false")
+    get_settings.cache_clear()
+    app = create_app()
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/connections",
+            json={
+                "name": "measure-dup",
+                "kind": "sqlite",
+                "params": {"file_path": str(measure_db)},
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        yield {"client": client, "conn_id": resp.json()["id"]}
+    get_settings.cache_clear()
+
+
+# Ожидаемый порядок журнала: числовое убывание File_ID, при равных значениях
+# детерминированный добор по FileName (asc). Пара (file_id, filename).
+DUP_EXPECTED_DESC = [
+    ("112226", "file_112226_B.db"),
+    ("112225", "file_112225_A.db"),
+    ("112225", "file_112225_B.db"),
+    ("112224", "file_112224_A.db"),
+    ("40", "file_40_A.db"),
+    ("37", "file_37_A.db"),
+    ("27", "file_27_A.db"),
+    ("27", "file_27_B.db"),
+]
+# Прямой порядок - не реверс убывания: добор при равных File_ID остается
+# по возрастанию FileName в обоих направлениях
+DUP_EXPECTED_ASC = [
+    ("27", "file_27_A.db"),
+    ("27", "file_27_B.db"),
+    ("37", "file_37_A.db"),
+    ("40", "file_40_A.db"),
+    ("112224", "file_112224_A.db"),
+    ("112225", "file_112225_A.db"),
+    ("112225", "file_112225_B.db"),
+    ("112226", "file_112226_B.db"),
+]
+
+
+def test_file_list_sort_dup_file_id_pagination(measure_dup_env: dict) -> None:
+    """Задача 7.2: повторяющиеся File_ID - порядок и пагинация детерминированы.
+
+    Журнал объединяет файлы двух установок, File_ID повторяется (27 и
+    112225 у обеих). Равные значения File_ID при пагинации OFFSET без
+    полных ключей сортировки повторялись на соседних страницах или
+    пропускались - «артефактных строк становится больше при каждом
+    следующем нажатии». Дополнительные ключи (FileName, Date, Machine,
+    Archive) дают строгий порядок: страницы не пересекаются и не теряют
+    строки.
+    """
+    base = f"/api/measure-files/{measure_dup_env['conn_id']}/files"
+    client = measure_dup_env["client"]
+
+    def fetch(**params):
+        resp = client.get(base, params=params)
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    def pairs(body):
+        return [(str(item["file_id"]), item["filename"]) for item in body["items"]]
+
+    # обратная сортировка целиком: числовое убывание, равные File_ID - по
+    # имени файла; артефактов (коротких номеров в начале) нет
+    assert pairs(fetch(sort_order="desc", page_size=50)) == DUP_EXPECTED_DESC
+
+    # прямая сортировка целиком: точное зеркало
+    assert pairs(fetch(sort_order="asc", page_size=50)) == DUP_EXPECTED_ASC
+
+    # пагинация по 3 строки: страницы складываются в точную
+    # последовательность без дублей и пропусков
+    seen = []
+    page = 1
+    while True:
+        body = fetch(sort_order="desc", page_size=3, page=page)
+        items = pairs(body)
+        if not items:
+            break
+        seen.extend(items)
+        page += 1
+    assert seen == DUP_EXPECTED_DESC
+
+    # пагинация в прямом порядке - то же зеркально
+    seen = []
+    page = 1
+    while True:
+        body = fetch(sort_order="asc", page_size=3, page=page)
+        items = pairs(body)
+        if not items:
+            break
+        seen.extend(items)
+        page += 1
+    assert seen == DUP_EXPECTED_ASC
+
+    # многократные переключения сортировки туда-обратно: стабильный
+    # результат, артефактные строки не накапливаются
+    for order in ("desc", "asc", "desc", "asc", "desc"):
+        body = fetch(sort_order=order, page_size=4)
+        expected = (
+            DUP_EXPECTED_DESC if order == "desc" else DUP_EXPECTED_ASC
+        )
+        assert pairs(body) == expected[:4], f"sort_order={order}"
+
+    # равные File_ID из разных установок не склеиваются в одну строку:
+    # каждая строка журнала (файл своей установки) присутствует
+    body = fetch(sort_order="desc", page_size=50)
+    assert body["total"] == len(DUP_JOURNAL_ROWS)
+    assert len(body["items"]) == len(DUP_JOURNAL_ROWS)
+
+
+def test_file_id_sorts_tie_breakers() -> None:
+    """Задача 7.2: состав ключей ORDER BY журнала по File_ID.
+
+    Строковая колонка: CAST + сама колонка + дополнительные ключи
+    (FileName/Date/Machine/Archive, asc). Числовая колонка: без CAST,
+    ключи сортировки прежние плюс дополнительные. Семейство None
+    обрабатывается как строковое (числовой порядок важнее).
+    """
+    from app.services.measure_files import _file_id_sorts
+    from app.services.sql_dialect import RawOrder
+
+    # строковая колонка: приведение + колонка + доборы
+    sorts = _file_id_sorts(
+        "mysql",
+        "File_ID",
+        "text",
+        "desc",
+        ("FileName", "Date", "Machine", "Archive"),
+    )
+    assert len(sorts) == 6
+    cast_key, file_id_key = sorts[0], sorts[1]
+    assert isinstance(cast_key[0], RawOrder)
+    assert cast_key[0].sql == "CAST(`File_ID` AS SIGNED)"
+    assert cast_key[1] == "desc"
+    assert file_id_key == ("File_ID", "desc")
+    assert sorts[2:] == [
+        ("FileName", "asc"),
+        ("Date", "asc"),
+        ("Machine", "asc"),
+        ("Archive", "asc"),
+    ]
+
+    # числовая колонка: CAST нет, порядок прежний + доборы
+    sorts = _file_id_sorts(
+        "sqlite", "File_ID", "integer", "asc", ("FileName", "Date")
+    )
+    assert sorts == [("File_ID", "asc"), ("FileName", "asc"), ("Date", "asc")]
+
+    # семейство не определено - трактуется как строковое
+    sorts = _file_id_sorts("sqlite", "File_ID", None, "desc", ())
+    assert isinstance(sorts[0][0], RawOrder)
+    assert sorts[0][0].sql == 'CAST("File_ID" AS INTEGER)'
+    assert sorts[1] == ("File_ID", "desc")
+
+    # добор, совпадающий с File_ID, не дублируется
+    sorts = _file_id_sorts("mysql", "File_ID", "text", "asc", ("File_ID",))
+    assert [key[1] for key in sorts] == ["asc", "asc"]
+    assert all(not isinstance(key[0], RawOrder) for key in sorts[1:])
+
+
 def test_file_list_filters(measure_env: dict) -> None:
     base = f"/api/measure-files/{measure_env['conn_id']}/files"
     client = measure_env["client"]

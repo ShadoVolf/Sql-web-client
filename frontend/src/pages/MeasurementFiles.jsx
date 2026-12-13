@@ -677,9 +677,14 @@ export default function MeasurementFiles() {
                 </tr>
               </thead>
               <tbody>
-                {files.map((item) => (
+                {files.map((item, index) => (
                   <tr
-                    key={String(item.file_id)}
+                    // Задача 7.2: журнал объединяет файлы нескольких
+                    // установок, и File_ID повторяется (у каждой свой
+                    // счетчик). Ключ только по File_ID давал дубли ключей
+                    // React - строки-артефакты при переключении сортировки;
+                    // составной ключ делает его уникальным.
+                    key={`${String(item.file_id)}-${item.filename}-${index}`}
                     className={detail && detail.file_id === item.file_id ? 'table-active' : ''}
                     style={{ cursor: 'pointer' }}
                     onClick={() => selectFile(item)}

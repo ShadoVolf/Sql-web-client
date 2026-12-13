@@ -235,6 +235,7 @@ def _file_id_sorts(
     file_id_col: str | None,
     family: str | None,
     direction: str,
+    tie_columns: tuple[str | None, ...] = (),
 ) -> list[tuple[RawOrder | str, str]]:
     """Ключи ORDER BY по File_ID с числовым порядком для строковой колонки.
 
@@ -245,15 +246,30 @@ def _file_id_sorts(
     ключом становится приведение к числу (CAST/TRY_CAST по диалекту), сама
     колонка остается вторым ключом - детерминированная пагинация при
     нечисловых или равных значениях.
+
+    Задача 7.2: журнал saunders объединяет файлы всех установок, и File_ID
+    повторяется - у каждой установки свой счетчик. Двух ключей (приведение +
+    сама колонка) при равных значениях недостаточно: OFFSET-пагинация по
+    недетерминированному порядку равных строк повторяет их на соседних
+    страницах (или пропускает) - «артефактных строк становится больше при
+    каждом следующем листании/переключении сортировки». Дополнительные ключи
+    tie_columns (имя файла, дата, установка, архив) делают порядок строк
+    полностью детерминированным: страницы не пересекаются и не теряют строки
+    при любом направлении сортировки.
     """
     if not file_id_col:
         return []
     sorts: list[tuple[RawOrder | str, str]] = []
-    if family == "text":
+    # Семейство None (не удалось определить) трактуется как строковое -
+    # числовой порядок важнее экономии одного CAST на странице журнала
+    if family in (None, "text"):
         expr = numeric_order_expr(kind, quote_ident(kind, file_id_col))
         if expr:
             sorts.append((RawOrder(expr), direction))
     sorts.append((file_id_col, direction))
+    for col in tie_columns:
+        if col and col.casefold() != file_id_col.casefold():
+            sorts.append((col, "asc"))
     return sorts
 
 
@@ -547,6 +563,9 @@ def list_files(
     # Задача 7.1: для строковой колонки File_ID первым ключом идет числовое
     # приведение - без него при убывании в журнале первыми оказываются
     # короткие номера из начала БД (27/37/40), а не новые файлы.
+    # Задача 7.2: File_ID в журнале нескольких установок повторяется, поэтому
+    # за ключами File_ID идут дополнительные (FileName, Date, Machine,
+    # Archive) - детерминированная пагинация без дублей/пропусков страниц.
     order = "asc" if str(sort_order).strip().lower() == "asc" else "desc"
     select_stmt = build_select_sql(
         kind,
@@ -554,7 +573,13 @@ def list_files(
         select_cols,
         where_parts,
         where_params,
-        _file_id_sorts(kind, file_id_col, file_id_family, order),
+        _file_id_sorts(
+            kind,
+            file_id_col,
+            file_id_family,
+            order,
+            (name_col, date_col, machine_col, archive_col),
+        ),
         limit=page_size,
         offset=(page - 1) * page_size,
     )

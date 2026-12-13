@@ -210,7 +210,11 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "Sql-web-client"
-    app_version: str = "1.2.1"
+    # 1.2.2 - задача 7.2: детерминированная пагинация журнала при повторяющихся
+    # File_ID. Версию видно в GET /api/health - по ней можно проверить, что
+    # сервер перезапущен на исправленном коде (устаревший процесс продолжал
+    # отдавать лексикографический порядок).
+    app_version: str = "1.2.2"
     app_env: str = "development"  # development | production
     host: str = "0.0.0.0"
     port: int = 8000
