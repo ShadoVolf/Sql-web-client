@@ -89,6 +89,9 @@ const EMPTY_WIZARD = {
   modColumn: '',
   // Остановка при ошибке (Этап 12): первая ошибка строки прерывает прогон
   stopOnError: false,
+  // Этап 26: автокоррекция типов колонок приемника (бинарные источники ->
+  // VARBINARY) при первичной проверке колонок до переноса данных
+  autoFixTypes: true,
   // Этап 24: создавать отсутствующие таблицы приемника по структуре источника
   createTargetTable: false,
   // Этап 24: имя новой таблицы приемника в одиночном режиме (пусто - как у источника)
@@ -401,6 +404,7 @@ function CompareReport({ report }) {
   const missing = report.missing_in_target || [];
   const mismatches = report.type_mismatches || [];
   const missingInSource = report.missing_in_source || [];
+  const wouldFix = report.would_fix_columns || [];
   return (
     <div className="vstack gap-2">
       {report.key_issues.length > 0 && (
@@ -442,6 +446,23 @@ function CompareReport({ report }) {
             {mismatches.map((item) => (
               <li key={item.target_column}>
                 {item.source_column}: {item.source_type} -&gt; {item.target_type}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {wouldFix.length > 0 && (
+        <div className="alert alert-light border py-2 mb-0 small">
+          <div className="fw-semibold">
+            Несовместимые типы будут исправлены автоматически (
+            {wouldFix.length})
+            {report.auto_fix_types === false ? ' - сейчас выключено' : ''}:
+          </div>
+          <ul className="mb-0 ps-3">
+            {wouldFix.map((item) => (
+              <li key={item.column}>
+                {item.column}: {item.target_type} -&gt; {item.new_type} (источник{' '}
+                {item.source_type}: двоичные данные)
               </li>
             ))}
           </ul>
@@ -780,6 +801,8 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
       stop_on_error: Boolean(form.stopOnError),
       // Этап 24: создавать отсутствующую таблицу приемника
       create_target_table: createTarget,
+      // Этап 26: автокоррекция несовместимых типов колонок приемника
+      auto_fix_types: form.autoFixTypes !== false,
     };
     try {
       if (multi) {
@@ -1235,6 +1258,19 @@ function SyncWizard({ initial, connections, onClose, onSaved }) {
                   />
                   <label className="form-check-label" htmlFor="stop-on-error">
                     Остановить синхронизацию при ошибке (первая же ошибка строки прерывает прогон)
+                  </label>
+                </div>
+                <div className="form-check">
+                  <input
+                    className="form-check-input"
+                    type="checkbox"
+                    id="auto-fix-types"
+                    checked={form.autoFixTypes !== false}
+                    onChange={(e) => patch({ autoFixTypes: e.target.checked })}
+                  />
+                  <label className="form-check-label" htmlFor="auto-fix-types">
+                    Автоматически исправлять тип несовместимых колонок приемника (двоичные
+                    данные источника, например rowversion MSSQL, переводят колонку в VARBINARY)
                   </label>
                 </div>
               </>
@@ -1694,6 +1730,8 @@ function wizardFromTask(task) {
     changeDetection: (task.options && task.options.change_detection) || 'checksum',
     modColumn: (task.options && task.options.mod_column) || '',
     stopOnError: Boolean(task.options && task.options.stop_on_error),
+    // Этап 26: автокоррекция типов (старые задачи без опции считаются включенными)
+    autoFixTypes: !(task.options && task.options.auto_fix_types === false),
     // Этап 24: создание отсутствующей таблицы приемника
     createTargetTable: Boolean(task.options && task.options.create_target_table),
     newTargetName: '',

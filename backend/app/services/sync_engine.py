@@ -475,6 +475,15 @@ def compare_endpoint_structures(
         # Таблицы приемника нет, но будет создана целиком - синхронизация возможна
         can_sync = True
 
+    # Этап 26: колонки, тип которых будет автоматически исправлен при
+    # следующем прогоне (бинарный источник в не-бинарную колонку приемника)
+    type_fixes = (
+        column_type_fixes(dst, mapping) if bool(task.options.get("auto_fix_types", True)) else []
+    )
+    would_fix_report = [
+        {key: value for key, value in fix.items() if key != "sql"} for fix in type_fixes
+    ]
+
     return {
         "source": _endpoint_view(src),
         "target": _endpoint_view(dst),
@@ -485,6 +494,8 @@ def compare_endpoint_structures(
             for column in mapping.unmapped_target
         ],
         "type_mismatches": type_mismatches,
+        "would_fix_columns": would_fix_report,
+        "auto_fix_types": bool(task.options.get("auto_fix_types", True)),
         "key_issues": key_issues,
         "can_sync": can_sync,
         "auto_add_columns": task.auto_add_columns,
@@ -505,6 +516,32 @@ def build_add_column_sql(dst_kind: str, qualified: str, column_name: str, ddl_ty
     if dst_kind == "mssql":
         return f"ALTER TABLE {qualified} ADD {quoted} {ddl_type}"
     return f"ALTER TABLE {qualified} ADD COLUMN {quoted} {ddl_type}"
+
+
+def build_modify_column_sql(
+    dst_kind: str,
+    qualified: str,
+    column_name: str,
+    ddl_type: str,
+    *,
+    not_null: bool = False,
+) -> str | None:
+    """ALTER TABLE ... изменение типа существующей колонки приемника.
+
+    Синтаксис смены типа колонки в диалекте конкретной СУБД. None - СУБД
+    не умеет менять тип через ALTER (SQLite): там аффинити типов мягкие,
+    любые значения хранятся как есть, смена типа не нужна.
+    """
+    quoted = quote_ident(dst_kind, column_name)
+    if dst_kind == "mysql":
+        null_sql = " NOT NULL" if not_null else " NULL"
+        return f"ALTER TABLE {qualified} MODIFY COLUMN {quoted} {ddl_type}{null_sql}"
+    if dst_kind == "mssql":
+        null_sql = " NOT NULL" if not_null else " NULL"
+        return f"ALTER TABLE {qualified} ALTER COLUMN {quoted} {ddl_type}{null_sql}"
+    if dst_kind == "db2":
+        return f"ALTER TABLE {qualified} ALTER COLUMN {quoted} SET DATA TYPE {ddl_type}"
+    return None
 
 
 def auto_add_missing_columns(
@@ -534,6 +571,90 @@ def auto_add_missing_columns(
         pair.to_create = False
         created.append(pair.target.name)
     return created
+
+
+# ---------- Автокоррекция типов колонок (Этап 26) ----------
+
+
+def _incompatible_binary_pairs(mapping: SyncMapping) -> list[ColumnPair]:
+    """Колонки, чьи двоичные данные не помещаются в приемник.
+
+    Источник бинарного семейства (rowversion, varbinary, binary, image) в
+    не-бинарную колонку приемника (дату, текст, число): такие данные
+    невозможно сохранить без потерь - колонку приемника нужно менять.
+    Типичный случай: MSSQL TIMESTAMP (rowversion, 0x00000000036922C3) в
+    MySQL TIMESTAMP/DATETIME/VARCHAR - ошибки 1292/1366.
+    """
+    return [
+        pair
+        for pair in mapping.pairs
+        if not pair.to_create
+        and family_of(pair.source.data_type or "TEXT") == "binary"
+        and family_of(pair.target.data_type or "TEXT") != "binary"
+    ]
+
+
+def column_type_fixes(dst: ResolvedEndpoint, mapping: SyncMapping) -> list[dict[str, str]]:
+    """Плановые исправления типов колонок приемника (без выполнения DDL).
+
+    Для каждой несовместимой пары «бинарный источник -> не-бинарный
+    приемник» вычисляется новый тип по правилам map_type_for_create и
+    ALTER под диалект приемника. SQLite и файловые форматы не участвуют:
+    аффинити SQLite хранит любые значения, файлам DDL недоступен.
+    """
+    if dst.kind in NO_DDL_KINDS or dst.kind == "sqlite":
+        return []
+    fixes: list[dict[str, str]] = []
+    for pair in _incompatible_binary_pairs(mapping):
+        new_type = map_type_for_create(pair.source, dst.kind)
+        sql = build_modify_column_sql(
+            dst.kind,
+            dst.qualified,
+            pair.target.name,
+            new_type,
+            not_null=not pair.target.nullable,
+        )
+        if sql is None:
+            continue
+        fixes.append(
+            {
+                "column": pair.target.name,
+                "source_type": pair.source.data_type or "TEXT",
+                "target_type": pair.target.data_type or "TEXT",
+                "new_type": new_type,
+                "sql": sql,
+            }
+        )
+    return fixes
+
+
+def apply_column_type_fixes(
+    dst: ResolvedEndpoint,
+    mapping: SyncMapping,
+    fixes: list[dict[str, str]],
+) -> list[str]:
+    """Выполняет ALTER-ы автокоррекции и обновляет метаданные карты.
+
+    Типы меняются до начала переноса данных. Метаданные колонки в карте
+    обновляются по месту: объект ColumnInfo один и тот же в паре карты,
+    списке колонок приемника и колонках сканирования, поэтому дальнейшие
+    преобразования convert_value сразу видят новый бинарный тип.
+    Возвращает список имен измененных колонок.
+    """
+    changed: list[str] = []
+    for fix in fixes:
+        dst.adapter.execute(fix["sql"])
+        changed.append(fix["column"])
+    for fix in fixes:
+        for pair in mapping.pairs:
+            if pair.to_create:
+                continue
+            if pair.target.name.casefold() == fix["column"].casefold():
+                pair.target.data_type = fix["new_type"]
+                if pair.source.max_length:
+                    pair.target.max_length = pair.source.max_length
+                break
+    return changed
 
 
 # ---------- Чтение страниц (P6.9) ----------
@@ -1604,6 +1725,62 @@ def run_sync(
                     )
                     ctx.flush_details()
 
+            # Этап 26: автокоррекция типов колонок приемника при первичной
+            # проверке. Двоичные данные источника (rowversion/varbinary) не
+            # помещаются в текстовые/временные колонки приемника - тип
+            # меняется на VARBINARY/BLOB до начала переноса данных
+            fixed_columns: list[str] = []
+            would_fix_columns: list[dict[str, str]] = []
+            if bool(task.options.get("auto_fix_types", True)) and not dst.would_create:
+                type_fixes = column_type_fixes(dst, mapping)
+                if type_fixes:
+                    if dry_run:
+                        would_fix_columns = type_fixes
+                        ctx.detail(
+                            level="info",
+                            row_key=None,
+                            action="would_fix_columns",
+                            message="Пробный прогон: будут изменены типы колонок "
+                            "приемника: "
+                            + ", ".join(
+                                f"{fix['column']}: {fix['target_type']} -> {fix['new_type']}"
+                                for fix in type_fixes
+                            ),
+                        )
+                        ctx.log(
+                            "Пробный прогон: будут изменены типы колонок приемника: "
+                            + ", ".join(
+                                f"{fix['column']} ({fix['target_type']} -> {fix['new_type']})"
+                                for fix in type_fixes
+                            ),
+                            level="warning",
+                            phase="schema",
+                        )
+                        ctx.flush_details()
+                    else:
+                        fixed_columns = apply_column_type_fixes(dst, mapping, type_fixes)
+                        for fix in type_fixes:
+                            ctx.detail(
+                                level="warning",
+                                row_key=None,
+                                action="fix_column",
+                                message=(
+                                    f"Колонка приемника '{fix['column']}': тип изменен "
+                                    f"{fix['target_type']} -> {fix['new_type']} "
+                                    f"(источник {fix['source_type']}: двоичные данные)"
+                                ),
+                            )
+                        ctx.log(
+                            "Автокоррекция типов колонок приемника: "
+                            + ", ".join(
+                                f"{fix['column']} ({fix['target_type']} -> {fix['new_type']})"
+                                for fix in type_fixes
+                            ),
+                            level="warning",
+                            phase="schema",
+                        )
+                        ctx.flush_details()
+
             if task.mode == "replace":
                 _run_replace(ctx, task, src, dst, mapping)
             else:
@@ -1629,6 +1806,8 @@ def run_sync(
             "batch_size": int(task.options.get("batch_size", DEFAULT_BATCH_SIZE)),
             "added_columns": added_columns,
             "would_add_columns": would_add_columns,
+            "fixed_columns": fixed_columns,
+            "would_fix_columns": would_fix_columns,
             "created_table": dst.table if created_table else None,
             "would_create_table": bool(dst.would_create),
             "total_rows": ctx.total_rows,

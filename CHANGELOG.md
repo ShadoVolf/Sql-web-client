@@ -6,6 +6,63 @@
 
 ### Добавлено
 
+- Этап 26 - автокоррекция типов колонок приемника при синхронизации
+  двоичных данных (rowversion MSSQL -> MySQL, 2026-12-13). Исправлена
+  ошибка владельца: синхронизация MSSQL -> MySQL падала на таблицах с
+  колонкой типа timestamp (например msk_rk.upsize_ts) с ошибкой
+  «Ошибка выполнения SQL в MySQL: (1366, Incorrect string value:
+  '\xEF\xBF\xBD' for column `coordinator`.`msk_rk`.`upsize_ts`)» -
+  ни TIMESTAMP, ни VARCHAR(100) в приемнике не подходили. Причина: MSSQL
+  TIMESTAMP - это синоним ROWVERSION, 8 байт двоичного счетчика строк
+  (значения вида 0x00000000036922C3), а не дата/время; движок относил
+  его к семейству datetime, декодировал байты в текст с errors=«replace»
+  (символы-заменители U+FFFD) и вставлял их в текстовую/временную колонку.
+  Что сделано (по-запросу «тип колонки в приемнике менялся автоматически
+  при первичной проверке колонок»):
+
+  1. **MSSQL TIMESTAMP классифицируется как rowversion.** Адаптер mssql
+     помечает такие колонки data_type=rowversion; rowversion добавлен в
+     бинарное семейство типов (values.py) - теперь он попадает в binary
+     семейство во всех механизмах (синхронизация, маппинг, экспорты), а
+     MySQL TIMESTAMP остается datetime как раньше.
+
+  2. **Автокоррекция типа при первичной проверке колонок** (sync_engine:
+     column_type_fixes/apply_column_type_fixes). Если источник бинарного
+     семейства (rowversion, varbinary, binary, image, BLOB), а колонка
+     приемника - не бинарная (TIMESTAMP, DATETIME, VARCHAR, число), до
+     начала переноса данных выполняется ALTER (MySQL: MODIFY COLUMN,
+     MSSQL: ALTER COLUMN, Db2: SET DATA TYPE; NULL/NOT NULL сохраняется),
+     тип берется из map_type_for_create: rowversion -> VARBINARY(8),
+     varbinary(n) -> VARBINARY(n). SQLite не трогается (аффинити хранит
+     любые значения), файловые форматы - нет DDL. Изменение пишется в
+     журнал прогона (action=fix_column «Колонка приемника 'upsize_ts':
+     тип изменен timestamp -> VARBINARY(8)»), в живой лог (фаза schema),
+     в статистику прогона fixed_columns/would_fix_columns (пробный
+     прогон показывает план без выполнения), в отчет «Сравнить структуры»
+     (would_fix_columns). Опция options.auto_fix_types (по умолчанию
+     включена, флажок в мастере «Автоматически исправлять тип
+     несовместимых колонок приемника»; старые задачи работают как
+     включенные).
+
+  3. **Маппинг binary с длиной.** map_type_for_create: varbinary(n)/
+     rowversion с известной длиной (<=8000) дают VARBINARY(n) вместо
+     BLOB при создании таблиц приемника/автосоздании колонок; без длины
+     или длиннее - BLOB/VARBINARY(MAX) как раньше.
+
+  4. **Байты вне UTF-8 больше не дают U+FFFD.** convert_value для
+     двоичных данных в текстовую колонку: корректный UTF-8 остается
+     текстом, остальные байты уходят hex-строкой (00000000036922c3) -
+     без потерь и без символов-заменителей, которые MySQL отклонял
+     ошибкой 1366; действует и в перекрестной синхронизации.
+
+  Тесты: unit/test_sync_convert.py (rowversion -> VARBINARY(8), hex
+  вместо U+FFFD, ALTER-синтаксис MODIFY/ALTER COLUMN/SET DATA TYPE),
+  unit/test_sync_engine.py (автофикс MySQL-приемника, не-бинарные
+  источники не трогаются, SQLite пропускается, BLOB -> TEXT-колонку
+  хранится hex), unit/test_mssql_adapter.py (TIMESTAMP -> rowversion).
+  Документация: README (возможности синхронизации), docs/user-guide.md
+  раздел 8 (автокоррекция типов и hex-запись), PLAN 1.16/Этап 26.
+
 - Этап 25 - экспорт таблиц в XLSX и обратный экспорт/удаление файлов
   измерений (2026-12-13). Три операции по запросу владельца:
 

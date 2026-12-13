@@ -216,6 +216,8 @@ def _fake_pymssql_conn() -> MagicMock:
         "INFORMATION_SCHEMA.COLUMNS": [
             ("id", "int", "NO", 1, None, None),
             ("title", "nvarchar", "YES", 0, None, 200),
+            # Этап 26: MSSQL TIMESTAMP (rowversion) - двоичный счетчик, а не дата
+            ("rv", "timestamp", "NO", 0, None, 8),
         ],
         "sys.indexes": [("PK_orders", "id", 1, 1)],
         "FROM orders": [[10, "Order A"], [11, "Order B"]],
@@ -285,6 +287,9 @@ def test_mssql_pymssql_metadata_queries_and_transactions(
         assert cols[0].name == "id"
         assert cols[0].primary_key is True
         assert cols[1].max_length == 200
+        # MSSQL TIMESTAMP помечается как rowversion (бинарное семейство, Этап 26)
+        assert cols[2].data_type == "rowversion"
+        assert cols[2].max_length == 8
         indexes = db.get_indexes("dbo.orders")
         assert indexes[0].primary is True
 

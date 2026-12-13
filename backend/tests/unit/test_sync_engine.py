@@ -11,18 +11,29 @@ import asyncio
 import sqlite3
 from datetime import date
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import dbf
 import pytest
 
 from app.core.config import get_settings
 from app.core.errors import AppError
+from app.db.adapters.base import ColumnInfo
 from app.db.init_db import apply_schema
 from app.services.connections import create_connection
 from app.services.job_runner import run_job_once
 from app.services.jobs import create_job
 from app.services.pool import ConnectionPoolManager
-from app.services.sync_engine import compare_sync_task, run_sync
+from app.services.sync_convert import convert_value, family_of
+from app.services.sync_engine import (
+    ColumnPair,
+    ResolvedEndpoint,
+    SyncMapping,
+    apply_column_type_fixes,
+    column_type_fixes,
+    compare_sync_task,
+    run_sync,
+)
 from app.services.sync_runs import list_sync_details, list_sync_runs
 from app.services.sync_tasks import create_sync_task, get_sync_task, set_sync_task_enabled
 
@@ -362,6 +373,129 @@ def test_auto_add_disabled_fails_with_clear_error(env: dict) -> None:
     with pytest.raises(AppError) as err:
         _run(env, task)
     assert err.value.code == "sync_mapping_invalid"
+
+
+# ---------- Этап 26: автокоррекция типов колонок ----------
+
+
+def _mysql_endpoint(columns: list, adapter: MagicMock) -> ResolvedEndpoint:
+    """Приемник MySQL без настоящего сервера: adapter - MagicMock."""
+    return ResolvedEndpoint(
+        connection_id=7,
+        connection_name="coordinator",
+        kind="mysql",
+        database="coordinator",
+        table="msk_rk",
+        schema=None,
+        qualified="`coordinator`.`msk_rk`",
+        columns=columns,
+        adapter=adapter,
+        read_only=False,
+    )
+
+
+def test_column_type_fixes_rowversion_in_mysql() -> None:
+    # MSSQL rowversion (бинарный) в MySQL TIMESTAMP - колонка приемника
+    # меняется на VARBINARY(8) при первичной проверке, байты проходят напрямую
+    adapter = MagicMock()
+    dst_column = ColumnInfo(name="upsize_ts", data_type="timestamp")
+    src_column = ColumnInfo(name="upsize_ts", data_type="rowversion", max_length=8)
+    mapping = SyncMapping(
+        pairs=[ColumnPair(source=src_column, target=dst_column)],
+        missing_target=[],
+        unmapped_target=[],
+        key_pairs=[],
+    )
+    dst = _mysql_endpoint([dst_column], adapter)
+
+    fixes = column_type_fixes(dst, mapping)
+    assert len(fixes) == 1
+    fix = fixes[0]
+    assert fix["column"] == "upsize_ts"
+    assert fix["source_type"] == "rowversion"
+    assert fix["target_type"] == "timestamp"
+    assert fix["new_type"] == "VARBINARY(8)"
+    assert (
+        fix["sql"]
+        == "ALTER TABLE `coordinator`.`msk_rk` MODIFY COLUMN `upsize_ts` VARBINARY(8) NULL"
+    )
+
+    changed = apply_column_type_fixes(dst, mapping, fixes)
+    assert changed == ["upsize_ts"]
+    adapter.execute.assert_called_once_with(fix["sql"])
+    # метаданные карты обновлены по месту: байты rowversion теперь идут в
+    # приемник напрямую, без символов-заменителей
+    assert family_of(dst_column.data_type) == "binary"
+    raw = bytes.fromhex("00000000036922c3")
+    assert convert_value(raw, dst_column, "mysql") == raw
+
+
+def test_column_type_fixes_ignore_non_binary_sources() -> None:
+    # не-бинарные источники в любые приемники - конвертация значений возможна,
+    # автокоррекция типов не нужна
+    adapter = MagicMock()
+    dst_column = ColumnInfo(name="score", data_type="BIGINT")
+    mapping = SyncMapping(
+        pairs=[
+            ColumnPair(
+                source=ColumnInfo(name="score", data_type="VARCHAR(50)"),
+                target=dst_column,
+            )
+        ],
+        missing_target=[],
+        unmapped_target=[],
+        key_pairs=[],
+    )
+    dst = _mysql_endpoint([dst_column], adapter)
+    assert column_type_fixes(dst, mapping) == []
+    adapter.execute.assert_not_called()
+
+
+def test_column_type_fixes_skip_sqlite_receiver() -> None:
+    # SQLite-приемник: аффинити типов хранит любые значения, ALTER не нужен
+    adapter = MagicMock()
+    dst_column = ColumnInfo(name="c", data_type="TEXT")
+    mapping = SyncMapping(
+        pairs=[ColumnPair(source=ColumnInfo(name="c", data_type="rowversion"), target=dst_column)],
+        missing_target=[],
+        unmapped_target=[],
+        key_pairs=[],
+    )
+    dst = ResolvedEndpoint(
+        connection_id=2,
+        connection_name="sqlite",
+        kind="sqlite",
+        database=None,
+        table="t",
+        schema="main",
+        qualified='"main"."t"',
+        columns=[dst_column],
+        adapter=adapter,
+        read_only=False,
+    )
+    assert column_type_fixes(dst, mapping) == []
+    adapter.execute.assert_not_called()
+
+
+def test_sync_binary_source_into_text_target_stores_hex(env: dict) -> None:
+    # Приемник остался текстовым (автоисправление выключено/SQLite):
+    # байты вне UTF-8 хранятся hex-строкой без символов-заменителей U+FFFD
+    src = sqlite3.connect(env["src_db"])
+    src.execute("ALTER TABLE users ADD COLUMN payload BLOB")
+    src.execute("UPDATE users SET payload = X'00000000036922C3' WHERE id = 1")
+    src.commit()
+    src.close()
+    dst = sqlite3.connect(env["dst_db"])
+    dst.execute("ALTER TABLE clients ADD COLUMN payload TEXT")
+    dst.commit()
+    dst.close()
+
+    task = _make_task(env, column_map={**COLUMN_MAP, "payload": "payload"})
+    stats = _run(env, task)
+    assert stats["failed"] == 0
+    rows = _dst_rows(env, "SELECT payload FROM clients WHERE id = 1")
+    assert rows[0][0] == "00000000036922c3"
+    assert "\ufffd" not in str(rows[0][0])
 
 
 # ---------- P6.2 сравнение структур ----------

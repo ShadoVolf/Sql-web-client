@@ -36,7 +36,7 @@ _DATETIME_TYPES = {
     "datetimeoffset",
     "timestamptz",
 }
-_BINARY_TYPES = {"blob", "binary", "varbinary", "image", "bytea", "raw"}
+_BINARY_TYPES = {"blob", "binary", "varbinary", "image", "bytea", "raw", "rowversion"}
 
 _LEN_RE = re.compile(r"\((\d+)")
 

@@ -132,7 +132,15 @@ def convert_value(value: Any, dst_column: ColumnInfo, dst_kind: str = "sqlite") 
         if family == "binary":
             return data
         if family == "text":
-            return data.decode("utf-8", errors="replace")
+            # Двоичные данные в текстовую колонку: корректный UTF-8 остается
+            # текстом; байты вне UTF-8 уходят hex-строкой - без потерь и без
+            # символов-заменителей U+FFFD, которые MySQL отклоняет ошибкой
+            # 1366 Incorrect string value в колонках с чужой кодировкой
+            # (rowversion MSSQL вида 0x00000000036922C3 и т.п.)
+            try:
+                return data.decode("utf-8")
+            except UnicodeDecodeError:
+                return data.hex()
         return data.hex()
 
     if isinstance(value, str):
@@ -310,6 +318,16 @@ def map_type_for_create(src_column: ColumnInfo, dst_kind: str) -> str:
             "db2": "TIMESTAMP",
         }.get(dst_kind, "TIMESTAMP")
     if family == "binary":
+        # Известная длина (rowversion = 8 байт, varbinary(n), MySQL
+        # CHARACTER_MAXIMUM_LENGTH) дает точный VARBINARY(n) вместо BLOB;
+        # SQLite хранит BLOB без длин, Db2 - BLOB
+        binary_length = max_length or 0
+        if 0 < binary_length <= 8000:
+            return {
+                "sqlite": "BLOB",
+                "mysql": f"VARBINARY({binary_length})",
+                "mssql": f"VARBINARY({binary_length})",
+            }.get(dst_kind, "BLOB")
         return {
             "sqlite": "BLOB",
             "mysql": "BLOB",

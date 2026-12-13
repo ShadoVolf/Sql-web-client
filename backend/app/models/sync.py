@@ -49,6 +49,14 @@ class SyncTaskOptions(BaseModel):
             "(Этап 24): пустое имя таблицы приемника означает «как у источника»"
         ),
     )
+    auto_fix_types: bool = Field(
+        default=True,
+        description=(
+            "Автокоррекция типов колонок приемника при первичной проверке "
+            "(Этап 26): двоичные данные источника (rowversion/varbinary) "
+            "меняют тип колонки приемника на VARBINARY/BLOB до переноса данных"
+        ),
+    )
 
     @model_validator(mode="after")
     def _check_mod_column(self) -> SyncTaskOptions:
@@ -131,6 +139,11 @@ class StructureReport(BaseModel):
     missing_in_target: list[StructureColumnDiff]
     missing_in_source: list[dict[str, str]]
     type_mismatches: list[StructureColumnDiff]
+    would_fix_columns: list[dict[str, str]] = Field(
+        default_factory=list,
+        description="Колонки, тип которых будет исправлен автоматически (Этап 26)",
+    )
+    auto_fix_types: bool = True
     key_issues: list[str]
     can_sync: bool
     auto_add_columns: bool

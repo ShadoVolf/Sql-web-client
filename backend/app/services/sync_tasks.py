@@ -18,6 +18,9 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "mod_column": None,
     # Создавать отсутствующую таблицу приемника по структуре источника (Этап 24)
     "create_target_table": False,
+    # Автокоррекция типов несовместимых колонок приемника (Этап 26):
+    # двоичные данные источника переводят колонку приемника в VARBINARY/BLOB
+    "auto_fix_types": True,
 }
 
 
@@ -146,6 +149,13 @@ def _clean_options(raw: Any) -> dict[str, Any]:
             "options.create_target_table: ожидается логическое значение (true/false)",
         )
     options["create_target_table"] = create_target_table
+    auto_fix_types = options.get("auto_fix_types", True)
+    if not isinstance(auto_fix_types, bool):
+        raise _task_error(
+            "invalid_sync_options",
+            "options.auto_fix_types: ожидается логическое значение (true/false)",
+        )
+    options["auto_fix_types"] = auto_fix_types
     return options
 
 

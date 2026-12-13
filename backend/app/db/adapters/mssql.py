@@ -552,17 +552,28 @@ class MSSQLAdapter(ConnectionAdapter):
                 rows = cur.fetchall()
             finally:
                 cur.close()
-            return [
-                ColumnInfo(
-                    name=row[0],
-                    data_type=str(row[1]),
-                    nullable=str(row[2]).upper() == "YES",
-                    primary_key=bool(row[3]),
-                    default=str(row[4]) if row[4] is not None else None,
-                    max_length=int(row[5]) if row[5] is not None else None,
+            columns: list[ColumnInfo] = []
+            for row in rows:
+                data_type = str(row[1])
+                # MSSQL TIMESTAMP - это синоним ROWVERSION: 8 байт двоичного
+                # счетчика версий строк (значения вида 0x00000000036922C3),
+                # а не дата/время. Помечаем колонку как rowversion, чтобы она
+                # попадала в бинарное семейство типов при синхронизации и
+                # маппинге, а не в datetime (MySQL TIMESTAMP/DATETIME для нее
+                # не подходят: ошибка 1292/1366 при вставке байтов).
+                if data_type.strip().lower() == "timestamp":
+                    data_type = "rowversion"
+                columns.append(
+                    ColumnInfo(
+                        name=row[0],
+                        data_type=data_type,
+                        nullable=str(row[2]).upper() == "YES",
+                        primary_key=bool(row[3]),
+                        default=str(row[4]) if row[4] is not None else None,
+                        max_length=int(row[5]) if row[5] is not None else None,
+                    )
                 )
-                for row in rows
-            ]
+            return columns
         except Exception as exc:
             raise QueryExecutionError(
                 f"Ошибка получения колонок таблицы {table} в MSSQL: {exc}"
