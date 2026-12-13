@@ -105,11 +105,17 @@ async def api_measure_files(
     file_id: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=500),
+    sort_order: str = Query(default="desc", pattern="^(asc|desc)$"),
     machines_table: str | None = Query(default=None),
     file_log_table: str | None = Query(default=None),
     file_meta_table: str | None = Query(default=None),
 ) -> MeasureFileListResponse:
-    """Журнал файлов установок с фильтрами (File_ID DESC, новые первыми)."""
+    """Журнал файлов установок с фильтрами и сортировкой по File_ID.
+
+    sort_order=desc (по умолчанию) - обратная, новые файлы первыми, как в
+    Temperature_Measure; sort_order=asc - прямая, по возрастанию File_ID
+    (задача 7).
+    """
     pool_manager = _get_pool_manager(request)
     filters = MeasureFileFilters(
         filename=filename,
@@ -131,6 +137,7 @@ async def api_measure_files(
                     page=page,
                     page_size=page_size,
                     tables=_tables(machines_table, file_log_table, file_meta_table),
+                    sort_order=sort_order,
                 )
 
     listing = await asyncio.to_thread(_run)

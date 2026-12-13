@@ -20,6 +20,8 @@ import {
 // из БД строго по File_ID.
 // Задача 6.5: при выбранном файле «Сформировать файл» выгружает данные
 // этого файла (как нативный экспорт, без служебных полей) в CSV/XLSX.
+// Задача 7: журнал файлов сортируется по File_ID в прямом (asc) и
+// обратном (desc) порядке - клик по заголовку «File_ID».
 
 const PAGE_SIZE = 50;
 const ROWS_PAGE_SIZE = 200;
@@ -130,6 +132,11 @@ export default function MeasurementFiles() {
   const [filenameFilter, setFilenameFilter] = useState('');
   const [fileIdFilter, setFileIdFilter] = useState('');
 
+  // Задача 7: сортировка журнала по File_ID - 'desc' (обратная, по
+  // умолчанию - новые файлы первыми, как в Temperature_Measure) или 'asc'
+  // (прямая, по возрастанию)
+  const [fileSort, setFileSort] = useState('desc');
+
   const [files, setFiles] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -207,6 +214,7 @@ export default function MeasurementFiles() {
           fileId: opts.fileId ?? fileIdFilter,
           page: opts.page ?? 1,
           pageSize: PAGE_SIZE,
+          sortOrder: opts.sortOrder ?? fileSort,
         });
         setFiles(data.items || []);
         setTotal(data.total || 0);
@@ -220,7 +228,7 @@ export default function MeasurementFiles() {
         setLoading(false);
       }
     },
-    [machineName, machineType, filenameFilter, fileIdFilter]
+    [machineName, machineType, filenameFilter, fileIdFilter, fileSort]
   );
 
   // При смене подключения: сброс выбора и загрузка справочников
@@ -260,6 +268,14 @@ export default function MeasurementFiles() {
       filename: '',
       fileId: '',
     });
+  }
+
+  // Задача 7: переключение сортировки журнала по File_ID (прямая /
+  // обратная) - с первой страницы, карточка выбранного файла остается
+  function toggleFileSort() {
+    const next = fileSort === 'desc' ? 'asc' : 'desc';
+    setFileSort(next);
+    loadFiles(connectionId, database, { page: 1, sortOrder: next });
   }
 
   async function selectFile(item) {
@@ -634,7 +650,23 @@ export default function MeasurementFiles() {
             <table className="table table-sm table-hover align-middle mb-0">
               <thead>
                 <tr>
-                  <th>File_ID</th>
+                  <th>
+                    {/* Задача 7: клик по заголовку переключает сортировку */}
+                    <button
+                      type="button"
+                      className="btn btn-link btn-sm p-0 text-decoration-none fw-semibold text-reset"
+                      style={{ boxShadow: 'none' }}
+                      onClick={toggleFileSort}
+                      disabled={!connectionId || loading}
+                      title={
+                        fileSort === 'desc'
+                          ? 'Сейчас: по убыванию (новые файлы первыми). Нажмите для сортировки по возрастанию'
+                          : 'Сейчас: по возрастанию. Нажмите для сортировки по убыванию (новые файлы первыми)'
+                      }
+                    >
+                      File_ID {fileSort === 'desc' ? '▼' : '▲'}
+                    </button>
+                  </th>
                   <th>Имя файла</th>
                   <th>Дата</th>
                   <th>Установка</th>

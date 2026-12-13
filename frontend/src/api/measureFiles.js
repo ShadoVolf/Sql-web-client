@@ -13,11 +13,14 @@ export async function fetchMachines(connectionId, { database } = {}) {
 
 export async function fetchMeasureFiles(
   connectionId,
-  { database, machineName, machineType, filename, fileId, page, pageSize }
+  { database, machineName, machineType, filename, fileId, page, pageSize, sortOrder }
 ) {
   const params = {
     page: page || 1,
     page_size: pageSize || 50,
+    // Задача 7: сортировка журнала по File_ID - 'desc' (по умолчанию,
+    // новые первыми) или 'asc' (по возрастанию)
+    sort_order: sortOrder === 'asc' ? 'asc' : 'desc',
   };
   if (database) params.database = database;
   if (machineName) params.machine_name = machineName;

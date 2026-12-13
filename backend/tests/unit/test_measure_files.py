@@ -180,6 +180,39 @@ def test_file_list_desc_with_machine_fields(measure_env: dict) -> None:
     assert set(body["machine_types"]) == {"KH7700", "Saunders", "ТЧХ2200"}
 
 
+def test_file_list_sort_order(measure_env: dict) -> None:
+    """Задача 7: сортировка журнала по File_ID - прямая и обратная."""
+    base = f"/api/measure-files/{measure_env['conn_id']}/files"
+    client = measure_env["client"]
+
+    # по умолчанию (без параметра) - обратная: новые файлы первыми
+    resp = client.get(base)
+    assert resp.status_code == 200, resp.text
+    ids = [item["file_id"] for item in resp.json()["items"]]
+    assert ids == [105, 104, 103, 102, 101]
+
+    # sort_order=desc - то же самое явно
+    resp = client.get(base, params={"sort_order": "desc"})
+    assert [item["file_id"] for item in resp.json()["items"]] == [105, 104, 103, 102, 101]
+
+    # sort_order=asc - прямая сортировка по возрастанию File_ID
+    resp = client.get(base, params={"sort_order": "asc"})
+    ids = [item["file_id"] for item in resp.json()["items"]]
+    assert ids == [101, 102, 103, 104, 105]
+
+    # сортировка действует и при пагинации: вторая страница по 2 файла
+    resp = client.get(base, params={"sort_order": "asc", "page": 2, "page_size": 2})
+    assert [item["file_id"] for item in resp.json()["items"]] == [103, 104]
+
+    # сортировка сочетается с фильтром по установке
+    resp = client.get(base, params={"sort_order": "asc", "machine_name": "Установка KH-1"})
+    assert [item["file_id"] for item in resp.json()["items"]] == [101, 105]
+
+    # недопустимое значение отклоняется (422)
+    resp = client.get(base, params={"sort_order": "random"})
+    assert resp.status_code == 422
+
+
 def test_file_list_filters(measure_env: dict) -> None:
     base = f"/api/measure-files/{measure_env['conn_id']}/files"
     client = measure_env["client"]
@@ -275,10 +308,12 @@ def test_file_rows_tch2200_by_filename(measure_env: dict) -> None:
 def test_file_rows_unknown_machine_type(measure_env: dict) -> None:
     conn = sqlite3.connect(measure_env["db"])
     try:
-        conn.executescript("""
+        conn.executescript(
+            """
             INSERT INTO machines VALUES (5, 'Кастом', 'Measure', '192.168.1.60', 'CustomType', 'SN005', 'D', NULL, NULL);
             INSERT INTO saunders VALUES (106, 'custom.db', '2026-01-15', '192.168.1.60', 0);
-            """)
+            """
+        )
         conn.commit()
     finally:
         conn.close()

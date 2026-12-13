@@ -456,12 +456,14 @@ def list_files(
     page: int = 1,
     page_size: int = 50,
     tables: dict[str, str] | None = None,
+    sort_order: str = "desc",
 ) -> dict[str, Any]:
     """Журнал файлов установок (saunders) с фильтрами Temperature_Measure.
 
     Как Select File_ID, FileName, Date from saunders [where Machine=<IP>]
     order by File_ID DESC: новые файлы первыми, фильтр установки через
-    machines.Name -> machines.IP.
+    machines.Name -> machines.IP. sort_order (задача 7): 'desc' - по
+    убыванию (по умолчанию, как в File_Select.py), 'asc' - по возрастанию.
     """
     ensure_measure_kind(kind)
     cfg = _table_config(tables)
@@ -486,13 +488,16 @@ def list_files(
     count_result = adapter.select(count_stmt.sql, count_stmt.params)
     total = int(count_result.rows[0][0]) if count_result.rows else 0
 
+    # Задача 7: направление сортировки журнала по File_ID - прямое (asc)
+    # или обратное (desc, по умолчанию - новые файлы первыми)
+    order = "asc" if str(sort_order).strip().lower() == "asc" else "desc"
     select_stmt = build_select_sql(
         kind,
         qualified,
         select_cols,
         where_parts,
         where_params,
-        [(file_id_col, "desc")],
+        [(file_id_col, order)],
         limit=page_size,
         offset=(page - 1) * page_size,
     )
@@ -1274,9 +1279,7 @@ def _tch2200_native_chunks(
         and name.casefold() not in TCH2200_ITEMRUN_COLUMNS
     ]
     meas_columns = [
-        _strip_pk(col_infos[name.casefold()])
-        for name in meas_keep
-        if name.casefold() in col_infos
+        _strip_pk(col_infos[name.casefold()]) for name in meas_keep if name.casefold() in col_infos
     ]
     measurement_chunk = _NativeTableChunk(
         table=resolved,
