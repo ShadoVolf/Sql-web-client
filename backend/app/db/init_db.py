@@ -37,7 +37,7 @@ _JOBS_DDL = """CREATE TABLE IF NOT EXISTS jobs (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     name           TEXT    NOT NULL UNIQUE,
     enabled        INTEGER NOT NULL DEFAULT 1,
-    type           TEXT    NOT NULL CHECK (type IN ('query', 'script', 'sync', 'cross_sync')),
+    type           TEXT    NOT NULL CHECK (type IN ('query', 'script', 'sync', 'cross_sync', 'file_archive')),
     connection_id  INTEGER REFERENCES connections (id) ON DELETE CASCADE,
     payload        TEXT    NOT NULL DEFAULT '{}',
     schedule_type  TEXT    NOT NULL CHECK (schedule_type IN ('once', 'cron', 'interval')),
@@ -155,6 +155,27 @@ def _migrate_jobs_type_cross_sync(conn: sqlite3.Connection) -> None:
     logger.info("Миграция служебной БД: jobs допускает тип 'cross_sync'")
 
 
+def _migrate_jobs_type_file_archive(conn: sqlite3.Connection) -> None:
+    """Пересоздает jobs, если CHECK не пропускает тип file_archive.
+
+    Тип file_archive добавляет архивацию файлов установок по расписанию
+    (вкладка «Архив файлов», по образцу Transat_Archive): задание переносит
+    строки данных в <таблица>_archive и ставит флаг Archive. Пересоздание -
+    тот же безопасный паттерн, что и для cross_sync.
+    """
+    if not _table_check_mentions("jobs", "type", conn):
+        return
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'jobs'"
+    ).fetchone()
+    sql = str(row[0] or "")
+    if not sql or "'file_archive'" in sql:
+        return
+    _rebuild_table(conn, "jobs", _JOBS_DDL)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_next_run ON jobs (next_run)")
+    logger.info("Миграция служебной БД: jobs допускает тип 'file_archive'")
+
+
 def _repair_sync_details_legacy_fk(conn: sqlite3.Connection) -> None:
     """Чинит висячую ссылку sync_details -> sync_runs_legacy (баг 1.9).
 
@@ -254,6 +275,7 @@ def _migrate_service_db(conn: sqlite3.Connection) -> None:
             _repair_sync_details_legacy_fk(conn)
             _migrate_sync_runs_stopped_status(conn)
             _migrate_jobs_type_cross_sync(conn)
+            _migrate_jobs_type_file_archive(conn)
             conn.execute("COMMIT")
         except Exception:
             conn.execute("ROLLBACK")

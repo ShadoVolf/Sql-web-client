@@ -19,6 +19,7 @@ const TYPE_LABELS = {
   script: 'Сценарий',
   sync: 'Синхронизация',
   cross_sync: 'Перекрестная (MSSQL ↔ MySQL)',
+  file_archive: 'Архивация файлов установок',
 };
 
 const RUN_STATUS_BADGES = {
@@ -53,6 +54,13 @@ const EMPTY_FORM = {
   csMode: 'addrows',
   csStopOnError: false,
   csBatchSize: 2000,
+  // Архивация файлов установок (вкладка «Архив файлов», Transat_Archive)
+  faMonths: 12,
+  faKeepLast: 500,
+  faMachineName: '',
+  faMachineType: '',
+  faStopOnError: false,
+  faAutoCreate: false,
   scheduleType: 'interval',
   onceValue: '',
   cronValue: '0 3 * * *',
@@ -118,6 +126,11 @@ function runStatsText(run) {
   const parts = [];
   if (stats.row_count != null) parts.push('строк: ' + stats.row_count);
   if (stats.rows_affected != null) parts.push('изменено: ' + stats.rows_affected);
+  if (stats.moved != null) {
+    parts.push(
+      'в архив: ' + stats.moved + ', ошибок: ' + (stats.failed || 0) + ', строк: ' + (stats.rows || 0)
+    );
+  }
   if (stats.total_statements != null) {
     parts.push('операторов: ' + stats.executed_statements + ' из ' + stats.total_statements);
   }
@@ -166,6 +179,18 @@ function buildPayload(form) {
       mode: form.csMode,
       stop_on_error: form.csStopOnError,
       batch_size: Number(form.csBatchSize) || 2000,
+    };
+  }
+  if (form.type === 'file_archive') {
+    // Архивация файлов установок: параметры отбора как на вкладке «Архив
+    // файлов»; connection_id берется из самого задания
+    return {
+      older_than_months: Number(form.faMonths) || 0,
+      keep_last: Number(form.faKeepLast) || 0,
+      machine_name: form.faMachineName || '',
+      machine_type: form.faMachineType || '',
+      auto_create: form.faAutoCreate,
+      stop_on_error: form.faStopOnError,
     };
   }
   return { sync_task_id: Number(form.syncTaskId) };
@@ -217,6 +242,14 @@ function formFromJob(job) {
           : String(item)
       )
       .join('\n');
+  }
+  if (job.type === 'file_archive') {
+    form.faMonths = payload.older_than_months != null ? payload.older_than_months : 12;
+    form.faKeepLast = payload.keep_last != null ? payload.keep_last : 500;
+    form.faMachineName = payload.machine_name || '';
+    form.faMachineType = payload.machine_type || '';
+    form.faStopOnError = Boolean(payload.stop_on_error);
+    form.faAutoCreate = Boolean(payload.auto_create);
   }
   form.scheduleType = job.schedule_type;
   if (job.schedule_type === 'once') form.onceValue = toLocalInputValue(job.schedule_value);
@@ -633,6 +666,7 @@ export default function Jobs() {
                         <option value="script">Сценарий</option>
                         <option value="sync">Синхронизация</option>
                         <option value="cross_sync">Перекрестная (MSSQL ↔ MySQL)</option>
+                        <option value="file_archive">Архивация файлов установок</option>
                       </select>
                     </div>
                     <div className="col-md-3">
@@ -774,6 +808,90 @@ export default function Jobs() {
                     </div>
                   )}
 
+                  {form.type === 'file_archive' && (
+                    <div className="border rounded p-2 d-flex flex-column gap-2">
+                      <div className="fw-semibold small">
+                        Архивация файлов установок (Transat_Archive)
+                      </div>
+                      <div className="row g-2">
+                        <div className="col-md-3">
+                          <label className="form-label form-label-sm mb-1">Старше, месяцев</label>
+                          <input
+                            className="form-control form-control-sm"
+                            type="number"
+                            min="0"
+                            max="1200"
+                            value={form.faMonths}
+                            onChange={(e) => patchForm({ faMonths: e.target.value })}
+                          />
+                        </div>
+                        <div className="col-md-3">
+                          <label className="form-label form-label-sm mb-1">Оставить свежих файлов</label>
+                          <input
+                            className="form-control form-control-sm"
+                            type="number"
+                            min="0"
+                            value={form.faKeepLast}
+                            onChange={(e) => patchForm({ faKeepLast: e.target.value })}
+                          />
+                        </div>
+                        <div className="col-md-3">
+                          <label className="form-label form-label-sm mb-1">Установка</label>
+                          <input
+                            className="form-control form-control-sm"
+                            value={form.faMachineName}
+                            onChange={(e) => patchForm({ faMachineName: e.target.value })}
+                            placeholder="пусто - все"
+                          />
+                        </div>
+                        <div className="col-md-3">
+                          <label className="form-label form-label-sm mb-1">Тип установки</label>
+                          <input
+                            className="form-control form-control-sm"
+                            value={form.faMachineType}
+                            onChange={(e) => patchForm({ faMachineType: e.target.value })}
+                            placeholder="пусто - все"
+                          />
+                        </div>
+                      </div>
+                      <div className="row g-2">
+                        <div className="col-md-6">
+                          <div className="form-check mb-0">
+                            <input
+                              className="form-check-input"
+                              type="checkbox"
+                              id="fa-stop-on-error"
+                              checked={form.faStopOnError}
+                              onChange={(e) => patchForm({ faStopOnError: e.target.checked })}
+                            />
+                            <label className="form-check-label small" htmlFor="fa-stop-on-error">
+                              Остановить при ошибке файла
+                            </label>
+                          </div>
+                        </div>
+                        <div className="col-md-6">
+                          <div className="form-check mb-0">
+                            <input
+                              className="form-check-input"
+                              type="checkbox"
+                              id="fa-auto-create"
+                              checked={form.faAutoCreate}
+                              onChange={(e) => patchForm({ faAutoCreate: e.target.checked })}
+                            />
+                            <label className="form-check-label small" htmlFor="fa-auto-create">
+                              Создавать недостающие таблицы _archive
+                            </label>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="form-text">
+                        Отправляет в архив файлы установок выбранного подключения: строки данных
+                        переезжают в &lt;таблица&gt;_archive, флаг Archive = 1. Управление и
+                        предпросмотр - на вкладке «Архив файлов».
+                      </div>
+                    </div>
+                  )}
+
                   {form.type === 'sync' ? (
                     <div>
                       <label className="form-label">Идентификатор задачи синхронизации</label>
@@ -905,6 +1023,9 @@ function validateForm(form) {
   }
   if (form.type === 'query' && !form.sql.trim()) return 'Введите текст SQL-запроса';
   if (form.type === 'script' && !form.script.trim()) return 'Введите текст сценария';
+  if (form.type === 'file_archive' && !Number(form.faMonths) && !Number(form.faKeepLast)) {
+    return 'Задайте «старше, месяцев» или «оставить свежих»: без ограничений задание заархивирует все файлы';
+  }
   if (form.type === 'sync' && !(Number(form.syncTaskId) > 0)) {
     return 'Укажите идентификатор задачи синхронизации';
   }

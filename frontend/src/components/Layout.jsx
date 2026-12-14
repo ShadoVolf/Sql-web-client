@@ -12,6 +12,7 @@ const sections = [
   { to: '/queries', label: 'SQL-запросы' },
   { to: '/files', label: 'Файлы (.dbf / .mdb)' },
   { to: '/measure-files', label: 'Файлы измерений' },
+  { to: '/file-archive', label: 'Архив файлов' },
   { to: '/file-sources', label: 'Файлы просмотр' },
   { to: '/file-bridge', label: 'Файл ↔ БД' },
   { to: '/file-convert', label: 'Конвертер файлов' },
