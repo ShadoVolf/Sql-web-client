@@ -644,6 +644,7 @@ async def api_plan_database_sync(
         pool_manager,
         mode=payload.mode,
         auto_add_columns=payload.auto_add_columns,
+        table_selection=payload.table_selection.model_dump(),
     )
 
 
@@ -663,6 +664,7 @@ async def api_apply_database_sync(
                 pool_manager,
                 mode=payload.mode,
                 auto_add_columns=payload.auto_add_columns,
+                table_selection=payload.table_selection.model_dump(),
                 create_tasks=payload.create_tasks,
                 run=payload.run,
                 dry_run=payload.dry_run,
@@ -686,6 +688,8 @@ async def api_apply_database_sync(
             object_name=f"{report['source']['name']} -> {report['target']['name']}",
             details={
                 "dry_run": report["dry_run"],
+                "table_selection": report["table_selection"],
+                "excluded_tables": report["excluded_tables"],
                 "created_tables": report["created_tables"],
                 "tasks_created": len(report["tasks_created"]),
                 "tasks_reused": len(report["tasks_reused"]),

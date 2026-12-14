@@ -281,6 +281,47 @@ class DatabaseSyncEndpoint(BaseModel):
     database: str | None = Field(default=None, max_length=200)
 
 
+DatabaseSyncTableMode = Literal["all", "selected", "except_blocked"]
+
+# Режимы выбора таблиц для синхронизации баз (задача 21):
+# all            - все таблицы источника (поведение P6.15 по умолчанию);
+# selected       - только таблицы из списка tables;
+# except_blocked - все таблицы, кроме заблокированных (с замечаниями issues).
+DATABASE_SYNC_TABLE_MODES: tuple[str, ...] = ("all", "selected", "except_blocked")
+
+
+class DatabaseSyncTableSelection(BaseModel):
+    """Выбор таблиц для синхронизации баз (задача 21).
+
+    Имена таблиц сопоставляются с источником без учета регистра. Для режима
+    selected список tables должен быть непустым; в остальных режимах он
+    игнорируется. Список можно увидеть в плане синхронизации и отметить
+    таблицы галочками в панели «Синхронизация баз целиком».
+    """
+
+    mode: DatabaseSyncTableMode = "all"
+    tables: list[str] = Field(
+        default_factory=list,
+        max_length=500,
+        description="Имена таблиц для режима selected (до 500 штук)",
+    )
+
+    @model_validator(mode="after")
+    def _check_tables(self) -> DatabaseSyncTableSelection:
+        if self.mode == "selected" and not [name for name in self.tables if name.strip()]:
+            raise ValueError(
+                "table_selection.tables: укажите хотя бы одну таблицу "
+                "для режима «выбранные»"
+            )
+        for name in self.tables:
+            if not name.strip() or len(name) > 300:
+                raise ValueError(
+                    "table_selection.tables: пустые имена таблиц не допускаются, "
+                    "длина имени - до 300 символов"
+                )
+        return self
+
+
 class DatabaseSyncPlanRequest(BaseModel):
     """Запрос плана синхронизации баз: сравнение списков таблиц (P6.15)."""
 
@@ -288,6 +329,10 @@ class DatabaseSyncPlanRequest(BaseModel):
     target: DatabaseSyncEndpoint
     mode: SyncMode = "upsert"
     auto_add_columns: bool = True
+    table_selection: DatabaseSyncTableSelection = Field(
+        default_factory=DatabaseSyncTableSelection,
+        description="Какие таблицы синхронизировать: все | выбранные | кроме заблокированных",
+    )
 
 
 class DatabaseSyncApplyRequest(DatabaseSyncPlanRequest):

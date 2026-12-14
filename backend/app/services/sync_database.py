@@ -24,6 +24,7 @@ from typing import Any
 
 from app.core.errors import AppError
 from app.db.adapters.base import ReadOnlyViolationError
+from app.models.sync import DATABASE_SYNC_TABLE_MODES
 from app.services.audit import log_error, log_operation
 from app.services.connections import get_connection, get_connection_config
 from app.services.events import publish_event
@@ -56,6 +57,7 @@ __all__ = [
     "build_create_table_sql",
     "plan_database_sync",
     "apply_database_sync",
+    "filter_plan_tables",
 ]
 
 
@@ -178,6 +180,150 @@ def _plan_tables(
     return entries
 
 
+def filter_plan_tables(
+    tables: list[dict[str, Any]],
+    selection: dict[str, Any] | None,
+) -> tuple[list[dict[str, Any]], dict[str, Any], list[str]]:
+    """Отбирает таблицы плана по выбору пользователя (задача 21).
+
+    Режимы выбора:
+    - all            - все таблицы источника (поведение P6.15);
+    - selected       - только таблицы из списка selection["tables"]
+      (имена сопоставляются без учета регистра, порядок берется из плана);
+    - except_blocked - все таблицы, кроме заблокированных: таблица считается
+      заблокированной, если у нее есть замечания issues (нет общих колонок,
+      не удалось прочитать структуру, нет колонок и т.п.) - такие таблицы
+      все равно пропускаются при создании задач, поэтому их можно исключить
+      заранее одним переключателем.
+
+    Возвращает кортеж: отфильтрованные записи плана, нормализованный выбор
+    (mode + фактические имена выбранных таблиц) и список исключенных таблиц.
+    """
+    mode = (selection or {}).get("mode") or "all"
+    if mode not in DATABASE_SYNC_TABLE_MODES:
+        raise AppError(
+            code="invalid_table_selection_mode",
+            message=f"Неизвестный режим выбора таблиц: {mode!r} "
+            f"(допустимо: {', '.join(DATABASE_SYNC_TABLE_MODES)})",
+            http_status=400,
+        )
+    requested = [str(name) for name in ((selection or {}).get("tables") or []) if str(name).strip()]
+    if mode == "all":
+        return tables, {"mode": "all", "tables": []}, []
+    if mode == "selected":
+        if not requested:
+            raise AppError(
+                code="table_selection_empty",
+                message="Режим «выбранные таблицы»: отметьте хотя бы одну таблицу "
+                "в плане синхронизации",
+                http_status=400,
+            )
+        index = {entry["table"].casefold(): entry for entry in tables}
+        unknown = sorted(
+            {name for name in requested if name.casefold() not in index}
+        )
+        if unknown:
+            raise AppError(
+                code="table_selection_unknown_tables",
+                message="Таблицы отсутствуют в источнике (или это представления): "
+                + ", ".join(unknown),
+                http_status=400,
+            )
+        seen: set[str] = set()
+        picked: list[dict[str, Any]] = []
+        for name in requested:
+            key = name.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            picked.append(index[key])
+        return (
+            picked,
+            {"mode": "selected", "tables": [entry["table"] for entry in picked]},
+            [entry["table"] for entry in tables if entry["table"].casefold() not in seen],
+        )
+    # except_blocked: заблокированные - таблицы с замечаниями issues
+    picked = [entry for entry in tables if not entry["issues"]]
+    blocked = [entry["table"] for entry in tables if entry["issues"]]
+    return (
+        picked,
+        {"mode": "except_blocked", "tables": []},
+        blocked,
+    )
+
+
+def filter_plan_tables(
+    tables: list[dict[str, Any]],
+    selection: dict[str, Any] | None,
+) -> tuple[list[dict[str, Any]], dict[str, Any], list[str]]:
+    """Отбирает таблицы плана по выбору пользователя (задача 21).
+
+    Режимы выбора:
+    - all            - все таблицы источника (поведение P6.15);
+    - selected       - только таблицы из списка selection["tables"]:
+      имена сопоставляются без учета регистра, порядок берется из плана;
+    - except_blocked - все таблицы, кроме заблокированных. Заблокированной
+      считается таблица с замечаниями issues (нет общих колонок, не удалось
+      прочитать структуру, нет колонок и т.п.): такие таблицы и так
+      пропускаются при создании задач, поэтому их можно исключить заранее
+      одним переключателем.
+
+    Возвращает кортеж: отфильтрованные записи плана, нормализованный выбор
+    (mode + фактические имена выбранных таблиц) и список исключенных таблиц.
+    """
+    mode = (selection or {}).get("mode") or "all"
+    if mode not in DATABASE_SYNC_TABLE_MODES:
+        raise AppError(
+            code="invalid_table_selection_mode",
+            message=f"Неизвестный режим выбора таблиц: {mode!r} "
+            f"(допустимо: {', '.join(DATABASE_SYNC_TABLE_MODES)})",
+            http_status=400,
+        )
+    requested = [
+        str(name) for name in ((selection or {}).get("tables") or []) if str(name).strip()
+    ]
+    if mode == "all":
+        return tables, {"mode": "all", "tables": []}, []
+    if mode == "selected":
+        if not requested:
+            raise AppError(
+                code="table_selection_empty",
+                message="Режим «выбранные таблицы»: отметьте хотя бы одну таблицу "
+                "в плане синхронизации",
+                http_status=400,
+            )
+        index = {entry["table"].casefold(): entry for entry in tables}
+        unknown = sorted({name for name in requested if name.casefold() not in index})
+        if unknown:
+            raise AppError(
+                code="table_selection_unknown_tables",
+                message="Таблицы отсутствуют в источнике (или это представления): "
+                + ", ".join(unknown),
+                http_status=400,
+            )
+        seen: set[str] = set()
+        picked: list[dict[str, Any]] = []
+        for name in requested:
+            key = name.casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            picked.append(index[key])
+        return (
+            picked,
+            {"mode": "selected", "tables": [entry["table"] for entry in picked]},
+            [
+                entry["table"]
+                for entry in tables
+                if entry["table"].casefold() not in seen
+            ],
+        )
+    # except_blocked: заблокированные - таблицы с замечаниями issues
+    picked = [entry for entry in tables if not entry["issues"]]
+    blocked = [entry["table"] for entry in tables if entry["issues"]]
+    return picked, {"mode": "except_blocked", "tables": []}, blocked
+
+
 def _endpoint_view(connection_id: int, stored: Any, spec: dict[str, Any]) -> dict[str, Any]:
     return {
         "connection_id": connection_id,
@@ -205,9 +351,15 @@ def plan_database_sync(
     *,
     mode: str = "upsert",
     auto_add_columns: bool = True,
+    table_selection: dict[str, Any] | None = None,
     db_path: Any = None,
 ) -> dict[str, Any]:
-    """План синхронизации баз: сравнение списков таблиц без изменений (P6.15)."""
+    """План синхронизации баз: сравнение списков таблиц без изменений (P6.15).
+
+    table_selection ограничивает план (задача 21): режимы all | selected |
+    except_blocked; сводка (summary) считается только по вошедшим в план
+    таблицам, исключенные перечисляются в excluded_tables.
+    """
     if mode not in KEYED_SYNC_MODES and mode != "replace":
         raise AppError(
             code="invalid_sync_mode",
@@ -224,7 +376,7 @@ def plan_database_sync(
         pool_manager.checkout(src_id, src_config) as src_adapter,
         pool_manager.checkout(dst_id, dst_config) as dst_adapter,
     ):
-        tables = _plan_tables(
+        all_tables = _plan_tables(
             src_adapter,
             dst_adapter,
             source_database=source.get("database") or None,
@@ -232,12 +384,15 @@ def plan_database_sync(
             target_kind=dst_stored.kind,
             mode=mode,
         )
+    tables, selection_view, excluded = filter_plan_tables(all_tables, table_selection)
     return {
         "kind": "database_sync_plan",
         "source": _endpoint_view(src_id, src_stored, source),
         "target": _endpoint_view(dst_id, dst_stored, target),
         "mode": mode,
         "auto_add_columns": auto_add_columns,
+        "table_selection": selection_view,
+        "excluded_tables": excluded,
         "summary": _summary(tables),
         "tables": tables,
     }
@@ -250,6 +405,7 @@ def apply_database_sync(
     *,
     mode: str = "upsert",
     auto_add_columns: bool = True,
+    table_selection: dict[str, Any] | None = None,
     create_tasks: bool = True,
     run: bool = False,
     dry_run: bool = False,
@@ -260,6 +416,9 @@ def apply_database_sync(
 
     Пробный прогон (dry_run) выполняет весь план и возвращает DDL и имена
     задач, не записывая ничего ни в приемник, ни в служебную БД.
+    table_selection ограничивает обработку выбранными таблицами (задача 21):
+    режимы all | selected | except_blocked - таблицы вне выбора не создаются,
+    по ним не создаются задачи и не выполняются прогоны.
     """
     started = monotonic()
     src_id = int(source["connection_id"])
@@ -295,13 +454,16 @@ def apply_database_sync(
             pool_manager.checkout(src_id, src_config) as src_adapter,
             pool_manager.checkout(dst_id, dst_config) as dst_adapter,
         ):
-            tables = _plan_tables(
-                src_adapter,
-                dst_adapter,
-                source_database=source.get("database") or None,
-                target_database=target.get("database") or None,
-                target_kind=dst_stored.kind,
-                mode=mode,
+            tables, selection_view, excluded = filter_plan_tables(
+                _plan_tables(
+                    src_adapter,
+                    dst_adapter,
+                    source_database=source.get("database") or None,
+                    target_database=target.get("database") or None,
+                    target_kind=dst_stored.kind,
+                    mode=mode,
+                ),
+                table_selection,
             )
             if dry_run:
                 would_create = [
@@ -419,6 +581,8 @@ def apply_database_sync(
         "dry_run": dry_run,
         "source": _endpoint_view(src_id, src_stored, source),
         "target": _endpoint_view(dst_id, dst_stored, target),
+        "table_selection": selection_view,
+        "excluded_tables": excluded,
         "summary": _summary(tables),
         "created_tables": created,
         "would_create_tables": would_create,

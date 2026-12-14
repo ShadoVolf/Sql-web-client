@@ -219,3 +219,187 @@ def test_apply_blocked_for_read_only_target(env: dict) -> None:
             db_path=env["db"],
         )
     assert _dst_tables(env) == {"users"}
+
+
+# ---------- Выбор таблиц для синхронизации (задача 21) ----------
+
+
+def _add_mismatch_tables(env: dict) -> None:
+    """Создает пару таблиц без общих колонок: 'broken' в плане получает
+    замечание «нет общих колонок» и считается заблокированной."""
+    src = sqlite3.connect(env["src_db"])
+    try:
+        src.execute("CREATE TABLE broken (b INTEGER PRIMARY KEY)")
+        src.commit()
+    finally:
+        src.close()
+    dst = sqlite3.connect(env["dst_db"])
+    try:
+        dst.execute("CREATE TABLE broken (a TEXT)")
+        dst.commit()
+    finally:
+        dst.close()
+
+
+def test_plan_selected_tables_only(env: dict) -> None:
+    plan = plan_database_sync(
+        _src_spec(env),
+        _dst_spec(env),
+        env["pool"],
+        table_selection={"mode": "selected", "tables": ["USERS"]},
+        db_path=env["db"],
+    )
+    assert [entry["table"] for entry in plan["tables"]] == ["users"]
+    assert plan["table_selection"] == {"mode": "selected", "tables": ["users"]}
+    assert plan["excluded_tables"] == ["logs", "orders"]
+    assert plan["summary"]["tables"] == 1
+    assert plan["summary"]["existing"] == 1
+
+
+def test_plan_selected_unknown_table_raises(env: dict) -> None:
+    with pytest.raises(AppError) as err:
+        plan_database_sync(
+            _src_spec(env),
+            _dst_spec(env),
+            env["pool"],
+            table_selection={"mode": "selected", "tables": ["nope"]},
+            db_path=env["db"],
+        )
+    assert err.value.code == "table_selection_unknown_tables"
+
+
+def test_plan_selected_empty_list_raises(env: dict) -> None:
+    with pytest.raises(AppError) as err:
+        plan_database_sync(
+            _src_spec(env),
+            _dst_spec(env),
+            env["pool"],
+            table_selection={"mode": "selected", "tables": []},
+            db_path=env["db"],
+        )
+    assert err.value.code == "table_selection_empty"
+
+
+def test_plan_invalid_selection_mode_raises(env: dict) -> None:
+    with pytest.raises(AppError) as err:
+        plan_database_sync(
+            _src_spec(env),
+            _dst_spec(env),
+            env["pool"],
+            table_selection={"mode": "only_good"},
+            db_path=env["db"],
+        )
+    assert err.value.code == "invalid_table_selection_mode"
+
+
+def test_plan_all_mode_echoes_defaults(env: dict) -> None:
+    plan = plan_database_sync(
+        _src_spec(env),
+        _dst_spec(env),
+        env["pool"],
+        table_selection={"mode": "all"},
+        db_path=env["db"],
+    )
+    assert plan["table_selection"] == {"mode": "all", "tables": []}
+    assert plan["excluded_tables"] == []
+    assert plan["summary"]["tables"] == 3
+
+
+def test_plan_except_blocked_excludes_issue_tables(env: dict) -> None:
+    _add_mismatch_tables(env)
+    plan_all = plan_database_sync(
+        _src_spec(env), _dst_spec(env), env["pool"], db_path=env["db"]
+    )
+    assert plan_all["summary"]["tables"] == 4
+    assert plan_all["summary"]["with_issues"] == 1
+    plan = plan_database_sync(
+        _src_spec(env),
+        _dst_spec(env),
+        env["pool"],
+        table_selection={"mode": "except_blocked"},
+        db_path=env["db"],
+    )
+    assert [entry["table"] for entry in plan["tables"]] == ["logs", "orders", "users"]
+    assert plan["excluded_tables"] == ["broken"]
+    assert plan["table_selection"] == {"mode": "except_blocked", "tables": []}
+    assert plan["summary"]["with_issues"] == 0
+
+
+def test_apply_selected_tables_only(env: dict) -> None:
+    report = apply_database_sync(
+        _src_spec(env),
+        _dst_spec(env),
+        env["pool"],
+        table_selection={"mode": "selected", "tables": ["orders"]},
+        run=True,
+        db_path=env["db"],
+    )
+    assert report["created_tables"] == ["orders"]
+    assert [item["table"] for item in report["tasks_created"]] == ["orders"]
+    assert report["excluded_tables"] == ["logs", "users"]
+    assert [item["table"] for item in report["runs"]] == ["orders"]
+    # Таблицы вне выбора не создаются
+    assert _dst_tables(env) == {"users", "orders"}
+
+
+def test_apply_except_blocked_skips_blocked_tables(env: dict) -> None:
+    _add_mismatch_tables(env)
+    report = apply_database_sync(
+        _src_spec(env),
+        _dst_spec(env),
+        env["pool"],
+        table_selection={"mode": "except_blocked"},
+        run=True,
+        db_path=env["db"],
+    )
+    assert report["created_tables"] == ["logs", "orders"]
+    assert report["excluded_tables"] == ["broken"]
+    assert all(item["table"] != "broken" for item in report["tasks_created"])
+    assert all(item["status"] == "ok" for item in report["runs"])
+    # broken уже была в приемнике (создана тестом); новых таблиц нет
+    assert _dst_tables(env) == {"users", "logs", "orders", "broken"}
+
+
+def test_apply_selected_blocked_table_reported_skipped(env: dict) -> None:
+    _add_mismatch_tables(env)
+    report = apply_database_sync(
+        _src_spec(env),
+        _dst_spec(env),
+        env["pool"],
+        table_selection={"mode": "selected", "tables": ["broken"]},
+        run=True,
+        db_path=env["db"],
+    )
+    assert report["created_tables"] == []
+    assert [item["table"] for item in report["tasks_skipped"]] == ["broken"]
+    assert report["runs"] == []
+
+
+def test_apply_dry_run_respects_selection(env: dict) -> None:
+    report = apply_database_sync(
+        _src_spec(env),
+        _dst_spec(env),
+        env["pool"],
+        table_selection={"mode": "selected", "tables": ["logs"]},
+        dry_run=True,
+        run=True,
+        db_path=env["db"],
+    )
+    assert [item["table"] for item in report["would_create_tables"]] == ["logs"]
+    assert len(report["would_create_tasks"]) == 1
+    assert _dst_tables(env) == {"users"}
+
+
+def test_table_selection_model_requires_tables_for_selected_mode() -> None:
+    from pydantic import ValidationError
+
+    from app.models.sync import DatabaseSyncTableSelection
+
+    assert DatabaseSyncTableSelection(mode="all").model_dump() == {
+        "mode": "all",
+        "tables": [],
+    }
+    with pytest.raises(ValidationError):
+        DatabaseSyncTableSelection(mode="selected", tables=[])
+    with pytest.raises(ValidationError):
+        DatabaseSyncTableSelection(mode="selected", tables=["   "])

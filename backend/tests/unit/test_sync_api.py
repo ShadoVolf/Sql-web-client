@@ -337,3 +337,68 @@ def test_runs_and_details_endpoints(client: TestClient, tmp_path: Path) -> None:
 
     assert client.get("/api/sync/runs/99999").status_code == 404
     assert client.get("/api/sync/runs/99999/details").status_code == 404
+
+
+# ---------- Синхронизация баз целиком: выбор таблиц (задача 21) ----------
+
+
+def test_database_plan_and_apply_with_table_selection(
+    client: TestClient, tmp_path: Path
+) -> None:
+    src, dst = _create_sqlite_pair(client, tmp_path)
+
+    # режим selected: план содержит только выбранную таблицу
+    resp = client.post(
+        "/api/sync/database/plan",
+        json={
+            "source": {"connection_id": src["id"], "database": None},
+            "target": {"connection_id": dst["id"], "database": None},
+            "mode": "upsert",
+            "table_selection": {"mode": "selected", "tables": ["users"]},
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    plan = resp.json()
+    assert [item["table"] for item in plan["tables"]] == ["users"]
+    assert plan["table_selection"] == {"mode": "selected", "tables": ["users"]}
+    assert plan["excluded_tables"] == []
+
+    # режим selected без списка отклоняется с понятной ошибкой
+    resp = client.post(
+        "/api/sync/database/plan",
+        json={
+            "source": {"connection_id": src["id"], "database": None},
+            "target": {"connection_id": dst["id"], "database": None},
+            "table_selection": {"mode": "selected", "tables": []},
+        },
+    )
+    assert resp.status_code == 422  # валидация pydantic-модели
+
+    # применение только выбранной таблицы
+    resp = client.post(
+        "/api/sync/database/apply",
+        json={
+            "source": {"connection_id": src["id"], "database": None},
+            "target": {"connection_id": dst["id"], "database": None},
+            "mode": "upsert",
+            "table_selection": {"mode": "selected", "tables": ["users"]},
+            "create_tasks": True,
+            "run": True,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    report = resp.json()
+    assert [item["table"] for item in report["tasks_created"]] == ["users"]
+    assert [item["table"] for item in report["runs"]] == ["users"]
+    assert report["table_selection"] == {"mode": "selected", "tables": ["users"]}
+
+    # неизвестный режим выбора отклоняется валидацией модели (Literal)
+    resp = client.post(
+        "/api/sync/database/plan",
+        json={
+            "source": {"connection_id": src["id"], "database": None},
+            "target": {"connection_id": dst["id"], "database": None},
+            "table_selection": {"mode": "only_good", "tables": []},
+        },
+    )
+    assert resp.status_code == 422
