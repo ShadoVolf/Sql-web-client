@@ -30,6 +30,31 @@ logger = logging.getLogger(__name__)
 # SELECT (опционально с ведущими пробелами) для подстановки подсказки оптимизатора
 _SELECT_HINT_RE = re.compile(r"^\s*SELECT\b", re.IGNORECASE)
 
+# PyMySQL подставляет параметры сам: cur.execute() выполняет query % args, и
+# одиночный % вне плейсхолдера рвет подстановку с ValueError «stray %» /
+# «unsupported format character». В текст запроса % попадает из имен объектов
+# БД: колонка «Доля %» в SELECT-списке страницы строк (POST /api/connections/
+# {id}/rows) падала в mogrify, хотя COUNT(*) с теми же фильтрами проходил -
+# в count-запросе имен колонок нет. Литеральные % удваиваются (после
+# подстановки %% снова дает %), плейсхолдеры не трогаются: %s для
+# последовательностей и %(имя)s для словарей.
+_STRAY_PERCENT_SEQ_RE = re.compile(r"%(?![s%])")
+_STRAY_PERCENT_DICT_RE = re.compile(r"%(?![s%(])")
+
+
+def _pyformat_safe_sql(sql: str, params: Sequence[Any] | dict[str, Any] | None) -> str:
+    """Экранирует литеральные % в SQL перед подстановкой параметров PyMySQL.
+
+    Вызывается только для запросов с параметрами: при params=None PyMySQL
+    текст запроса не форматирует (SQL-консоль передает % как есть), и
+    удвоение сломало бы такие запросы. Плейсхолдеры защищены негативным
+    просмотром: после подстановки параметров литеральный % восстанавливается.
+    """
+    if params is None:
+        return sql
+    pattern = _STRAY_PERCENT_DICT_RE if isinstance(params, dict) else _STRAY_PERCENT_SEQ_RE
+    return pattern.sub("%%", sql)
+
 
 class MySQLAdapter(ConnectionAdapter):
     """Адаптер для серверов MySQL / MariaDB через PyMySQL."""
@@ -310,7 +335,7 @@ class MySQLAdapter(ConnectionAdapter):
         try:
             with conn.cursor() as cur:
                 exec_sql = self._prepare_select_sql(sql, timeout_ms)
-                cur.execute(exec_sql, params)
+                cur.execute(_pyformat_safe_sql(exec_sql, params), params)
                 columns = [desc[0] for desc in (cur.description or ())]
                 truncated = False
                 if limit is not None and limit >= 0:
@@ -348,7 +373,7 @@ class MySQLAdapter(ConnectionAdapter):
                 # без переменной (MariaDB, MySQL < 5.7.8) давал ошибку 1193,
                 # а на поддерживающих серверах неограниченно "залипал" бы в
                 # соединении пула.
-                affected = cur.execute(sql, params)
+                affected = cur.execute(_pyformat_safe_sql(sql, params), params)
             duration_ms = int((monotonic() - started) * 1000)
             return ExecuteResult(row_count=max(0, int(affected or 0)), duration_ms=duration_ms)
         except pymysql.MySQLError as exc:
