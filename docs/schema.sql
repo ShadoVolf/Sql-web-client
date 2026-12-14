@@ -75,9 +75,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     name           TEXT    NOT NULL UNIQUE,
     enabled        INTEGER NOT NULL DEFAULT 1,
-    type           TEXT    NOT NULL CHECK (type IN ('query', 'script', 'sync', 'cross_sync')),
+    type           TEXT    NOT NULL CHECK (type IN ('query', 'script', 'sync', 'cross_sync', 'file_archive')),  -- file_archive: архивация файлов установок (Transat_Archive)
     connection_id  INTEGER REFERENCES connections (id) ON DELETE CASCADE,
-    payload        TEXT    NOT NULL DEFAULT '{}',  -- JSON: текст запроса или сценария, параметры синхронизации
+    payload        TEXT    NOT NULL DEFAULT '{}',  -- JSON: текст запроса или сценария, параметры синхронизации/архивации
     schedule_type  TEXT    NOT NULL CHECK (schedule_type IN ('once', 'cron', 'interval')),
     schedule_value TEXT    NOT NULL,               -- дата-время, cron-выражение или интервал в секундах
     next_run       TEXT,

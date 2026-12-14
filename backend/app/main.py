@@ -18,6 +18,7 @@ from app.api.connections import router as connections_router
 from app.api.cross_sync import router as cross_sync_router
 from app.api.dashboard import router as dashboard_router
 from app.api.driver_write import router as driver_write_router
+from app.api.file_archive import router as file_archive_router
 from app.api.file_bridge import router as file_bridge_router
 from app.api.file_convert import router as file_convert_router
 from app.api.file_sources import router as file_sources_router
@@ -285,6 +286,7 @@ def create_app() -> FastAPI:
     app.include_router(system_router)
     app.include_router(tables_router)
     app.include_router(table_archive_router)
+    app.include_router(file_archive_router)
     app.include_router(measure_files_router)
     app.include_router(file_convert_router)
     app.include_router(file_sources_router)

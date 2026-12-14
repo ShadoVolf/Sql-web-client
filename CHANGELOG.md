@@ -6,6 +6,44 @@
 
 ### Добавлено
 
+- Вкладка «Архив файлов»: отправка файлов установок в архив и возврат
+  обратно по образцу Transat_Archive (2026-12-14). Новый сервис
+  services/file_archive.py переносит строки данных файла из основных таблиц
+  в `<таблица>_archive` (INSERT SELECT по File_ID без колонки-счетчика
+  ID/RecordID, как drop_str в FUNC_DATA.add_to_Archie), удаляет их из
+  основных и ставит флаг Archive = 1 в журнале saunders и метаданных files
+  (Move_To_Archive.py + Set_FIles_Archive_Attribute.py); возврат из архива
+  выполняет обратное перемещение и сбрасывает флаг. Saunders (W2200)
+  переносит все таблицы файла (crystal data, configuration, setup data,
+  setup file headers, temperature table, post process data), Transat -
+  transat и таблицы драйвера TTS100, ТЧХ2200 - только флаг (одна таблица);
+  пары дедуплицируются по каноническим именам для БД без учета регистра.
+  Параметры отбора: старше N месяцев (older_than_months, граница считается
+  на сервере), оставить N свежих файлов установки (keep_last, как «-500» в
+  Move_To_Archive.py), фильтры установки/типа, явный список File_ID.
+  Безопасность: один файл - одна транзакция (сбой откатывает только его,
+  прогон продолжает остальные; stop_on_error прерывает), параметры
+  значений, экранирование идентификаторов по диалекту, отказ для read_only
+  и ролей ниже editor, auto_create недостающих таблиц-приемников (MySQL -
+  CREATE TABLE LIKE, SQLite/MSSQL - копия без ключей), пары без строк файла
+  пропускаются. Журналирование обязательное: operation_log
+  (file_archive_archive/file_archive_restore с параметрами и сводкой),
+  error_log для каждого упавшего файла + Rocket.Chat (категория
+  file_archive), сводка заданий в job_runs. REST API
+  /api/file-archive/{id}/preview|archive|restore (dry_run - отчет без
+  изменений). Автоматизация: новый тип задания file_archive
+  (FILE_ARCHIVE_PAYLOAD_KEYS, валидация в jobs.py требует
+  older_than_months или keep_last и табличное подключение; выполнение в
+  job_runner.py, миграция CHECK в init_db.py и docs/schema.sql).
+  Фронтенд: страница FileArchive.jsx (направление, параметры, предпросмотр
+  с галочками, итоги по файлам, карточка автоматизации), api/fileArchive.js,
+  маршрут /file-archive, вкладка сайдбара, тип задания в Jobs.jsx;
+  пересборка frontend/dist. Тесты tests/unit/test_file_archive.py - 10
+  сценариев (предпросмотр, архив с переносом строк и флагами, возврат,
+  ошибка файла с продолжением и error_log, auto_create, read_only,
+  задание с прогоном и валидацией). Документация docs/file-archive.md,
+  разделы 6.5 и 7 в docs/user-guide.md.
+
 - Выбор таблиц для синхронизации баз целиком (задача 21, 2026-12-14).
   Панель «Синхронизация баз целиком» (P6.15) получила выпадающий список
   «Какие таблицы синхронизировать» с тремя режимами: «Все таблицы» (all -

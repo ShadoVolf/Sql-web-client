@@ -19,11 +19,15 @@ from app.services.schedules import (
     validate_schedule_value,
 )
 
-JOB_TYPES: tuple[str, ...] = ("query", "script", "sync", "cross_sync")
+JOB_TYPES: tuple[str, ...] = ("query", "script", "sync", "cross_sync", "file_archive")
 SCHEDULE_TYPES: tuple[str, ...] = ("once", "cron", "interval")
 
 MAX_SQL_LENGTH = 200_000
 _MAX_TABLES = 1000
+
+# Ограничения параметров архивации файлов (совпадают с services/file_archive)
+_MAX_OLDER_THAN_MONTHS = 1200
+_MAX_KEEP_LAST = 1_000_000
 
 # Ключи payload перекрестной синхронизации (Этап 14): совпадают с телом
 # POST /api/cross-sync/run, чтобы задание планировщика запускало тот же
@@ -39,11 +43,27 @@ CROSS_SYNC_PAYLOAD_KEYS: tuple[str, ...] = (
     "lot_rk_options",
 )
 
+# Ключи payload архивации файлов установок (вкладка «Архив файлов»):
+# старше N месяцев, оставить N свежих файлов, фильтры установки, таблицы,
+# auto_create и stop_on_error. Подключение берется из connection_id задания
+# (в payload не дублируется), database - база в подключении (опционально)
+FILE_ARCHIVE_PAYLOAD_KEYS: tuple[str, ...] = (
+    "database",
+    "older_than_months",
+    "keep_last",
+    "machine_name",
+    "machine_type",
+    "tables",
+    "auto_create",
+    "stop_on_error",
+)
+
 _ALLOWED_PAYLOAD_KEYS: dict[str, tuple[str, ...]] = {
     "query": ("sql", "limit", "timeout_ms"),
     "script": ("script", "timeout_ms"),
     "sync": ("sync_task_id",),
     "cross_sync": CROSS_SYNC_PAYLOAD_KEYS,
+    "file_archive": FILE_ARCHIVE_PAYLOAD_KEYS,
 }
 
 
@@ -177,6 +197,61 @@ def _validate_cross_sync_payload(payload: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
+def _validate_file_archive_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Проверяет payload задания архивации файлов установок (вкладка «Архив файлов»).
+
+    Параметры отбора повторяют POST /api/file-archive/{id}/archive: старше
+    N месяцев (older_than_months), оставить N свежих файлов установки
+    (keep_last), фильтры установки, переопределение таблиц. Отбор без
+    ограничений запрещен: задание без older_than_months и keep_last
+    заархивировало бы все файлы установки.
+    """
+
+    normalized: dict[str, Any] = {}
+    database = payload.get("database")
+    if database is not None:
+        if not isinstance(database, str) or not database.strip():
+            raise _payload_error("payload.database: пустое значение недопустимо")
+        normalized["database"] = database.strip()
+    for key, maximum in (
+        ("older_than_months", _MAX_OLDER_THAN_MONTHS),
+        ("keep_last", _MAX_KEEP_LAST),
+    ):
+        value = _optional_positive_int(payload, key, max_value=maximum)
+        if value is not None:
+            normalized[key] = value
+    if not normalized.get("older_than_months") and not normalized.get("keep_last"):
+        raise _payload_error(
+            "payload: задайте older_than_months или keep_last - иначе задание "
+            "архивирует все файлы установки"
+        )
+    for key in ("machine_name", "machine_type"):
+        value = payload.get(key)
+        if value is not None:
+            if not isinstance(value, str):
+                raise _payload_error(f"payload.{key}: требуется строка")
+            if value.strip():
+                normalized[key] = value.strip()
+    tables = payload.get("tables")
+    if tables is not None:
+        if not isinstance(tables, dict) or len(tables) > _MAX_TABLES:
+            raise _payload_error("payload.tables: требуется объект {machines|file_log|file_meta: имя}")
+        clean_tables = {str(k).strip(): str(v).strip() for k, v in tables.items() if k and v}
+        if not clean_tables:
+            raise _payload_error("payload.tables: пустое переопределение недопустимо")
+        allowed_keys = {"machines", "file_log", "file_meta", "saunders", "files"}
+        unknown = sorted(set(clean_tables) - allowed_keys)
+        if unknown:
+            raise _payload_error(
+                "payload.tables: неизвестные ключи " + ", ".join(unknown)
+                + " (допустимо: machines, file_log, file_meta)"
+            )
+        normalized["tables"] = clean_tables
+    normalized["auto_create"] = bool(payload.get("auto_create", False))
+    normalized["stop_on_error"] = bool(payload.get("stop_on_error", False))
+    return normalized
+
+
 def validate_job_payload(job_type: str, payload: Any) -> dict[str, Any]:
     """Проверяет и нормализует параметры запуска по типу задания."""
     if job_type not in JOB_TYPES:
@@ -222,6 +297,11 @@ def validate_job_payload(job_type: str, payload: Any) -> dict[str, Any]:
     if job_type == "cross_sync":
         return _validate_cross_sync_payload(payload)
 
+    # file_archive: архивация файлов установок по расписанию (вкладка
+    # «Архив файлов» - старше N месяцев / оставить N свежих)
+    if job_type == "file_archive":
+        return _validate_file_archive_payload(payload)
+
     # sync: выполняется движком синхронизации Этапа 6, параметры проверяются здесь
     task_id = payload.get("sync_task_id")
     if isinstance(task_id, bool) or not isinstance(task_id, int) or task_id <= 0:
@@ -264,13 +344,26 @@ def _prepare_schedule(
 def _validate_connection(job_type: str, connection_id: int | None, db_path: Path | None) -> None:
     """Для запросов и сценариев подключение обязательно и должно существовать."""
     from app.services.connections import get_connection
+    from app.services.measure_files import MEASURE_FILE_KINDS
 
-    if job_type in ("query", "script") and connection_id is None:
+    if job_type in ("query", "script", "file_archive") and connection_id is None:
         raise AppError(
             code="connection_required",
-            message="Для задания типа query или script укажите connection_id",
+            message=f"Для задания типа {job_type} укажите connection_id",
             http_status=400,
         )
+    if job_type == "file_archive":
+        stored = get_connection(connection_id, db_path=db_path)  # 404, если не найдено
+        if stored.kind not in MEASURE_FILE_KINDS:
+            raise AppError(
+                code="invalid_job_connection",
+                message=(
+                    "Архивация файлов поддерживает типы "
+                    f"{', '.join(MEASURE_FILE_KINDS)}; подключение '{stored.name}' - {stored.kind}"
+                ),
+                http_status=400,
+            )
+        return
     if job_type == "cross_sync":
         _validate_cross_sync_connection(connection_id, db_path)
         return
