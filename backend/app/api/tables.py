@@ -13,6 +13,12 @@ from fastapi.responses import Response
 from app.api.deps import require_editor, visible_connection
 from app.models.connections import ColumnItemResponse, IndexItemResponse
 from app.models.create_table import CreateTableRequest, CreateTableResponse
+from app.models.table_designer import (
+    AlterTableRequest,
+    AlterTableResponse,
+    DdlPreviewRequest,
+    DdlPreviewResponse,
+)
 from app.models.tables import (
     SortSpec,
     TableChangeRequest,
@@ -22,6 +28,7 @@ from app.models.tables import (
     TableRowsResponse,
     TableStructureResponse,
 )
+from app.services.alter_table import alter_table, preview_create_table_ddl
 from app.services.audit import format_object_name, log_error, log_operation, resolve_request_user
 from app.services.connections import get_connection_config
 from app.services.create_table import create_table
@@ -327,6 +334,130 @@ async def api_create_table(
                 user=actor,
                 connection_id=connection_id,
                 source="tables.create_table",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"object": object_name},
+            )
+            raise
+
+    return await asyncio.to_thread(_run)
+
+
+@router.post(
+    "/{connection_id}/alter-table",
+    response_model=AlterTableResponse,
+    dependencies=[Depends(require_editor)],
+)
+async def api_alter_table(
+    connection_id: int,
+    payload: AlterTableRequest,
+    request: Request,
+) -> AlterTableResponse:
+    """Изменяет структуру существующей таблицы (Этап 29: дизайнер таблиц).
+
+    Целевая структура сравнивается с текущей метаданными СУБД, собираются
+    только нужные ALTER-операторы (добавление/удаление/изменение колонок,
+    переименование). dry_run=true возвращает операторы без выполнения.
+    """
+    actor = resolve_request_user(request)
+    object_name = format_object_name(payload.table, payload.database)
+
+    def _run() -> AlterTableResponse:
+        pool_mgr = _get_pool_manager(request)
+        try:
+            config = get_connection_config(connection_id)
+            with measure_access(connection_id, "alter_table"):
+                with pool_mgr.checkout(connection_id, config) as db:
+                    result = alter_table(
+                        db,
+                        kind=config.kind,
+                        table=payload.table,
+                        database=payload.database,
+                        new_name=payload.new_name,
+                        columns=payload.columns,
+                        dry_run=payload.dry_run,
+                    )
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="table_alter",
+                object_name=format_object_name(
+                    result.new_table or result.table, payload.database
+                ),
+                details={
+                    "statements": len(result.statements),
+                    "dry_run": payload.dry_run,
+                    "renamed": result.new_table is not None,
+                },
+                rows_affected=len(result.statements),
+                duration_ms=result.duration_ms,
+            )
+            return AlterTableResponse(
+                table=result.table,
+                new_table=result.new_table,
+                statements=result.statements,
+                dry_run=result.dry_run,
+                duration_ms=result.duration_ms,
+            )
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="tables.alter_table",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"object": object_name, "dry_run": payload.dry_run},
+            )
+            raise
+
+    return await asyncio.to_thread(_run)
+
+
+@router.post("/{connection_id}/ddl-preview", response_model=DdlPreviewResponse)
+async def api_ddl_preview(
+    connection_id: int,
+    payload: DdlPreviewRequest,
+    request: Request,
+) -> DdlPreviewResponse:
+    """Собирает CREATE TABLE под диалект подключения без выполнения (Этап 29).
+
+    Доступен любой роли: оператор только строится, ничего не меняет.
+    """
+    actor = resolve_request_user(request)
+    object_name = format_object_name(payload.table, payload.database)
+
+    def _run() -> DdlPreviewResponse:
+        started = monotonic()
+        try:
+            config = get_connection_config(connection_id)
+            ddl = preview_create_table_ddl(
+                kind=config.kind,
+                table=payload.table,
+                database=payload.database,
+                columns=payload.columns,
+            )
+            duration_ms = int((monotonic() - started) * 1000)
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="table_ddl_preview",
+                object_name=object_name,
+                details={"columns": len(payload.columns), "ddl_length": len(ddl)},
+                duration_ms=duration_ms,
+            )
+            return DdlPreviewResponse(
+                table=(payload.table or "").strip(),
+                database=payload.database,
+                ddl=ddl,
+                duration_ms=duration_ms,
+            )
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="tables.ddl_preview",
                 message=str(exc),
                 error_code=getattr(exc, "code", None),
                 exc=exc,
