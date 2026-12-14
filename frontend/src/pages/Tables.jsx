@@ -97,8 +97,18 @@ export default function Tables() {
         {tabs.map((tab) => (
           <div
             key={tab.key}
-            className="d-flex flex-column flex-grow-1"
-            style={{ minHeight: 0, display: tab.key === activeKey ? 'flex' : 'none' }}
+            // Баг наложения при 3+ открытых таблицах: раньше видимость вкладки
+            // выключалась инлайн-стилем display:none, но Bootstrap-класс d-flex
+            // объявлен как display:flex !important и по каскаду перебивал его -
+            // все редакторы оставались видимыми, делили высоту контейнера, и их
+            // гриды/панели наезжали друг на друга. Теперь неактивная вкладка
+            // скрывается классом d-none (display:none !important), активная
+            // показывается классом d-flex (display:flex !important) - оба с
+            // !important, конфликта с инлайн-стилем нет.
+            className={
+              (tab.key === activeKey ? 'd-flex' : 'd-none') + ' flex-column flex-grow-1'
+            }
+            style={{ minHeight: 0 }}
           >
             <TableEditor
               tab={tab}
