@@ -58,6 +58,32 @@ export async function alterTable(connectionId, payload) {
   return response.data;
 }
 
+// Очистка таблицы (задача 18, дополнение): все строки удаляются, структура
+// сохраняется. MySQL/MSSQL - TRUNCATE TABLE, остальные СУБД - DELETE FROM;
+// use_delete принудительно выбирает DELETE FROM (MSSQL с внешними ключами).
+// payload: { database, table, use_delete, dry_run }
+export async function truncateTable(connectionId, payload) {
+  const response = await api.post('/connections/' + connectionId + '/truncate-table', {
+    database: payload.database || null,
+    table: payload.table,
+    use_delete: Boolean(payload.use_delete),
+    dry_run: Boolean(payload.dry_run),
+  });
+  return response.data;
+}
+
+// Удаление таблицы целиком (структура + данные). Необратимая операция:
+// интерфейс подтверждает её вводом имени таблицы.
+// payload: { database, table, dry_run }
+export async function dropTable(connectionId, payload) {
+  const response = await api.post('/connections/' + connectionId + '/drop-table', {
+    database: payload.database || null,
+    table: payload.table,
+    dry_run: Boolean(payload.dry_run),
+  });
+  return response.data;
+}
+
 // Существующие таблицы базы - чтобы предупредить о конфликте имен до отправки.
 export async function fetchExistingTables(connectionId, database) {
   const response = await api.get('/connections/' + connectionId + '/tables', {
