@@ -8,6 +8,7 @@ import FileBridge from './pages/FileBridge.jsx';
 import FileConverter from './pages/FileConverter.jsx';
 import FileArchive from './pages/FileArchive.jsx';
 import SpecArchive from './pages/SpecArchive.jsx';
+import PsiArchive from './pages/PsiArchive.jsx';
 import Files from './pages/Files.jsx';
 import FileSourcesView from './pages/FileSourcesView.jsx';
 import Jobs from './pages/Jobs.jsx';
@@ -59,6 +60,7 @@ export default function App() {
             <Route path="/measure-files" element={<MeasurementFiles />} />
             <Route path="/file-archive" element={<FileArchive />} />
             <Route path="/spec-archive" element={<SpecArchive />} />
+            <Route path="/psi-archive" element={<PsiArchive />} />
             <Route path="/file-sources" element={<FileSourcesView />} />
             <Route path="/file-bridge" element={<FileBridge />} />
             <Route path="/file-convert" element={<FileConverter />} />
