@@ -12,6 +12,7 @@ const sections = [
   { to: '/queries', label: 'SQL-запросы' },
   { to: '/files', label: 'Файлы (.dbf / .mdb)' },
   { to: '/measure-files', label: 'Файлы измерений' },
+  { to: '/http-files', label: 'Файлы с HTTP-сервера' },
   { to: '/file-archive', label: 'Архив файлов' },
   { to: '/spec-archive', label: 'Архив спецификаций' },
   { to: '/psi-archive', label: 'Архив ПСИ | Протоколы' },

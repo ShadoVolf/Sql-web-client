@@ -24,6 +24,7 @@ from app.api.file_convert import router as file_convert_router
 from app.api.file_sources import router as file_sources_router
 from app.api.files import router as files_router
 from app.api.health import router as health_router
+from app.api.http_servers import router as http_servers_router
 from app.api.jobs import router as jobs_router
 from app.api.logs import router as logs_router
 from app.api.measure_files import router as measure_files_router
@@ -279,6 +280,7 @@ def create_app() -> FastAPI:
     app.include_router(queries_router)
     app.include_router(connections_router)
     app.include_router(files_router)
+    app.include_router(http_servers_router)
     app.include_router(file_bridge_router)
     app.include_router(driver_write_router)
     app.include_router(jobs_router)

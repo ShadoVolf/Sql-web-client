@@ -214,6 +214,19 @@ CREATE TABLE IF NOT EXISTS app_settings (
     value TEXT NOT NULL
 );
 
+-- Серверы приложений (HTTP) - источники zip-архивов файлов измерений
+-- (задача 17, по образцу ArchiveFiles.jsp проекта Main): адрес сервера
+-- используется как префикс ссылок <base_url>/<Path>/<Name>
+CREATE TABLE IF NOT EXISTS http_servers (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    name             TEXT    NOT NULL UNIQUE,
+    base_url         TEXT    NOT NULL,          -- http(s)://host[:port]/[путь]
+    encrypted_token  TEXT,                      -- Fernet, опционально (Bearer)
+    timeout_seconds  REAL    NOT NULL DEFAULT 10,
+    created_at       TEXT    NOT NULL DEFAULT (datetime('now')),
+    updated_at       TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
 -- Статусы серверов БД (фоновый ping, P1.8)
 CREATE TABLE IF NOT EXISTS server_status (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -13,6 +13,7 @@ import { browseFileSystem } from '../api/files.js';
 import { useAuth } from '../state/auth.jsx';
 import { useTheme } from '../state/theme.jsx';
 import FileSystemBrowser from '../components/FileSystemBrowser.jsx';
+import HttpServersPanel from '../components/HttpServersPanel.jsx';
 import RocketChatPanel from '../components/RocketChatPanel.jsx';
 
 // Страница «Настройки» (этап 11): управление подключениями ко всем типам
@@ -746,6 +747,8 @@ export default function Settings() {
           )}
         </div>
       </div>
+
+      <HttpServersPanel />
 
       <RocketChatPanel />
 

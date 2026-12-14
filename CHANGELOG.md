@@ -6,6 +6,52 @@
 
 ### Добавлено
 
+- Серверы приложений (HTTP) и вкладка «Файлы с HTTP-сервера»: скачивание
+  zip-архивов файлов измерений, распаковка и подключение как источников
+  данных (задача 17, 2026-12-15, ветка feat/table-designer). Переносит
+  файловый архив НПК-2 (Main/ArchiveFiles.jsp) в веб-клиент: карточка
+  «Серверы приложений (HTTP)» на странице «Настройки» - адрес сервера
+  (префикс ссылок на файлы), опциональный Bearer-токен (шифруется Fernet,
+  не возвращается API), таймаут и «Проверить доступность» (любой
+  HTTP-ответ = доступность, как проверка сервера чата из задачи 9);
+  хранение - новая таблица http_servers служебной БД (schema.sql).
+  Вкладка «Файлы с HTTP-сервера» (/http-files): список файлов читается из
+  таблицы Files выбранной БД (колонки подбираются по факту: ID/File_ID,
+  Name/FileName, dater/Date, Size, Machine/Machine_Type, Path, Archive -
+  как ArchiveData.getTable) с поиском, сортировкой (№/Название/Дата/
+  Установка/Размер, как select «Сортировка» ArchiveFiles.jsp) и пагинацией;
+  ссылка на файл строится как <base_url>/<Path>/<Name> (в Main -
+  NPK2ServerConstants.FTP_PATH + Path + "/" + Name), сегменты кодируются
+  quote(). Кнопка «Скачать и подключить»: скачивание zip с лимитами как у
+  загрузки .mdb (http_download_max_mb, http_download_min_free_space_mb,
+  атомарная запись .tmp_* в downloads_dir), безопасная распаковка
+  (zip-slip - пути не выходят за каталог распаковки; zip-бомба - лимит
+  http_extract_max_mb и 2000 записей) и авто-регистрация распакованных
+  файлов как подключений только на чтение (.db/.sqlite/.sqlite3/.db3 -
+  SQLite, .dbf/.mdt - DBF cp866, .mdb/.accdb/.qcc/.run - Access) с
+  авто-именами и маркером original_filename: файл удаляется вместе с
+  подключением (downloads_dir добавлен к upload_dir в
+  _uploaded_connection_file, Этап 17). Проверка «есть ли этот файл в
+  выбранной БД»: кнопка «Проверить в БД» по строке списка и автоматическая
+  проверка при скачивании (поле db_check) - поиск по имени и File_ID в
+  журнале saunders и таблице files выбранной БД, отсутствующие таблицы
+  пропускаются. REST API /api/http-servers: CRUD и /test (admin),
+  GET /files, POST /check-file (viewer, видимость подключения по min_role),
+  POST /{id}/download (editor, как загрузка .mdb); операции в operation_log
+  (http_server_*, http_file_check, http_file_download), ошибки в error_log.
+  Настройки config.ini [files]: downloads_dir, http_download_max_mb (200),
+  http_download_min_free_space_mb (100), http_extract_max_mb (1024).
+  Фронтенд: HttpServersPanel.jsx (карточка настроек), страница
+  HttpFiles.jsx (выбор сервера/БД/схемы, таблица файлов с бейджами «в
+  БД»/«нет», итог скачивания со списком подключений и db_check),
+  api/httpServers.js, маршрут /http-files, вкладка сайдбара «Файлы с
+  HTTP-сервера»; пересборка frontend/dist. Тесты
+  tests/unit/test_http_servers.py - 7 сценариев (CRUD с проверкой адреса и
+  маскировкой токена, доступность на живом HTTP-сервере, список файлов с
+  download_url и поиском, проверка в БД по имени и File_ID, скачивание с
+  распаковкой и подключением + удаление файла с подключением, zip-slip,
+  не-zip и отсутствующий на сервере файл); полный юнит-набор проходит.
+  Документация: docs/http-servers.md, user-guide 6.8.
 - Вкладка «Архив ПСИ | Протоколы»: перенос выбранных протоколов
   psidata/psidatatemp в архив (задача 15, 2026-12-14, ветка
   feat/psi-archive). Пресет services/psi_archive.py на универсальном

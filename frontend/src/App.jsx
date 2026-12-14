@@ -11,6 +11,7 @@ import SpecArchive from './pages/SpecArchive.jsx';
 import PsiArchive from './pages/PsiArchive.jsx';
 import Files from './pages/Files.jsx';
 import FileSourcesView from './pages/FileSourcesView.jsx';
+import HttpFiles from './pages/HttpFiles.jsx';
 import Jobs from './pages/Jobs.jsx';
 import Login from './pages/Login.jsx';
 import Logs from './pages/Logs.jsx';
@@ -58,6 +59,7 @@ export default function App() {
                 <Route path="/queries" element={<Queries />} />
             <Route path="/files" element={<Files />} />
             <Route path="/measure-files" element={<MeasurementFiles />} />
+            <Route path="/http-files" element={<HttpFiles />} />
             <Route path="/file-archive" element={<FileArchive />} />
             <Route path="/spec-archive" element={<SpecArchive />} />
             <Route path="/psi-archive" element={<PsiArchive />} />

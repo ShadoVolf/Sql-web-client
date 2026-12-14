@@ -22,7 +22,15 @@ CONFIG_FILENAME = "config.ini"
 
 # Ключи, значения которых трактуются как пути относительно файла config.ini
 _PATH_KEYS = frozenset(
-    {"database_path", "schema_path", "static_dir", "staging_dir", "upload_dir", "bridge_dir"}
+    {
+        "database_path",
+        "schema_path",
+        "static_dir",
+        "staging_dir",
+        "upload_dir",
+        "bridge_dir",
+        "downloads_dir",
+    }
 )
 
 
@@ -97,6 +105,12 @@ staging_ttl_hours = 24
 staging_cleanup_interval_seconds = 3600
 mdb_max_upload_mb = 200
 mdb_min_free_space_mb = 100
+# Скачивание архивов с серверов приложений HTTP (задача 17): каталог для
+# zip-архивов и распакованных файлов, лимиты размера и свободного места
+downloads_dir = data/downloads
+http_download_max_mb = 200
+http_download_min_free_space_mb = 100
+http_extract_max_mb = 1024
 
 [monitor]
 monitor_enabled = true
@@ -266,6 +280,13 @@ class Settings(BaseSettings):
     upload_dir: Path = BASE_DIR / "data" / "uploads"
     mdb_max_upload_mb: int = 200
     mdb_min_free_space_mb: int = 100
+
+    # Серверы приложений HTTP (задача 17): скачивание zip-архивов файлов
+    # измерений, распаковка и подключение распакованных файлов как источников
+    downloads_dir: Path = BASE_DIR / "data" / "downloads"
+    http_download_max_mb: int = 200
+    http_download_min_free_space_mb: int = 100
+    http_extract_max_mb: int = 1024
 
     # Мост «файл <-> БД» (Этап 18): каталог файлов, выгруженных из MySQL
     bridge_dir: Path = BASE_DIR / "data" / "bridge"

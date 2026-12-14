@@ -525,12 +525,14 @@ def update_connection(
 
 
 def _uploaded_connection_file(stored: StoredConnection, db_path: Path | None = None) -> Path | None:
-    """Путь к файлу, загруженному на сервер через /api/files (upload_dir), или None.
+    """Путь к файлу, загруженному на сервер или скачанному с HTTP-сервера, или None.
 
-    Маркер загрузки - params.original_filename: его ставят только загрузки
-    .mdb/.dbf с клиента. Файлы вне upload_dir (пути, выбранные на сервере)
-    и staging-файлы принадлежат пользователю/планировщику и не удаляются.
-    Если на тот же файл ссылается другое подключение, он тоже не трогается.
+    Маркер загрузки - params.original_filename: его ставят загрузки .mdb/.dbf
+    с клиента (/api/files, upload_dir) и скачивания zip-архивов с серверов
+    приложений (задача 17, downloads_dir). Файлы вне этих каталогов (пути,
+    выбранные на сервере) и staging-файлы принадлежат пользователю/планировщику
+    и не удаляются. Если на тот же файл ссылается другое подключение, он
+    тоже не трогается.
     """
     if "original_filename" not in stored.params:
         return None
@@ -539,8 +541,9 @@ def _uploaded_connection_file(stored: StoredConnection, db_path: Path | None = N
         return None
     try:
         candidate = Path(raw).resolve()
-        upload_root = get_settings().upload_dir.resolve()
-        candidate.relative_to(upload_root)
+        roots = [get_settings().upload_dir.resolve(), get_settings().downloads_dir.resolve()]
+        if not any(_is_relative_to(candidate, root) for root in roots):
+            return None
     except (OSError, ValueError):
         return None
     if not candidate.is_file():
@@ -559,6 +562,15 @@ def _uploaded_connection_file(stored: StoredConnection, db_path: Path | None = N
         except OSError:
             continue
     return candidate
+
+
+def _is_relative_to(candidate: Path, root: Path) -> bool:
+    """candidate лежит внутри root (Python 3.9-совместимо)."""
+    try:
+        candidate.relative_to(root)
+        return True
+    except ValueError:
+        return False
 
 
 def delete_connection(connection_id: int, db_path: Path | None = None) -> dict[str, Any]:
