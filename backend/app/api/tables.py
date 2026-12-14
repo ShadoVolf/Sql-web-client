@@ -18,6 +18,10 @@ from app.models.table_designer import (
     AlterTableResponse,
     DdlPreviewRequest,
     DdlPreviewResponse,
+    DropTableRequest,
+    DropTableResponse,
+    TruncateTableRequest,
+    TruncateTableResponse,
 )
 from app.models.tables import (
     SortSpec,
@@ -33,6 +37,7 @@ from app.services.audit import format_object_name, log_error, log_operation, res
 from app.services.connections import get_connection_config
 from app.services.create_table import create_table
 from app.services.metrics import measure_access
+from app.services.table_maintenance import drop_table, truncate_table
 from app.services.pool import ConnectionPoolManager
 from app.services.tables import (
     apply_changes,
@@ -405,6 +410,139 @@ async def api_alter_table(
                 user=actor,
                 connection_id=connection_id,
                 source="tables.alter_table",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"object": object_name, "dry_run": payload.dry_run},
+            )
+            raise
+
+    return await asyncio.to_thread(_run)
+
+
+@router.post(
+    "/{connection_id}/truncate-table",
+    response_model=TruncateTableResponse,
+    dependencies=[Depends(require_editor)],
+)
+async def api_truncate_table(
+    connection_id: int,
+    payload: TruncateTableRequest,
+    request: Request,
+) -> TruncateTableResponse:
+    """Опустошает таблицу: все строки удаляются, структура сохраняется.
+
+    MySQL/MSSQL используют нативный TRUNCATE TABLE; остальные СУБД (и
+    принудительный use_delete=true) - DELETE FROM. dry_run=true возвращает
+    оператор и число строк без выполнения.
+    """
+    actor = resolve_request_user(request)
+    object_name = format_object_name(payload.table, payload.database)
+
+    def _run() -> TruncateTableResponse:
+        pool_mgr = _get_pool_manager(request)
+        try:
+            config = get_connection_config(connection_id)
+            with measure_access(connection_id, "truncate_table"):
+                with pool_mgr.checkout(connection_id, config) as db:
+                    result = truncate_table(
+                        db,
+                        kind=config.kind,
+                        table=payload.table,
+                        database=payload.database,
+                        use_delete=payload.use_delete,
+                        dry_run=payload.dry_run,
+                    )
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="table_truncate",
+                object_name=format_object_name(result.table, payload.database),
+                details={
+                    "statements": len(result.statements),
+                    "dry_run": payload.dry_run,
+                    "use_delete": payload.use_delete,
+                    "used_truncate": result.used_truncate,
+                },
+                rows_affected=result.deleted_rows if not payload.dry_run else 0,
+                duration_ms=result.duration_ms,
+            )
+            return TruncateTableResponse(
+                table=result.table,
+                statements=result.statements,
+                deleted_rows=result.deleted_rows,
+                used_truncate=result.used_truncate,
+                dry_run=result.dry_run,
+                duration_ms=result.duration_ms,
+            )
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="tables.truncate_table",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"object": object_name, "dry_run": payload.dry_run},
+            )
+            raise
+
+    return await asyncio.to_thread(_run)
+
+
+@router.post(
+    "/{connection_id}/drop-table",
+    response_model=DropTableResponse,
+    dependencies=[Depends(require_editor)],
+)
+async def api_drop_table(
+    connection_id: int,
+    payload: DropTableRequest,
+    request: Request,
+) -> DropTableResponse:
+    """Удаляет таблицу целиком вместе со структурой и данными.
+
+    Операция необратима; для подтверждения интерфейс требует ввода имени
+    таблицы. dry_run=true возвращает оператор без выполнения.
+    """
+    actor = resolve_request_user(request)
+    object_name = format_object_name(payload.table, payload.database)
+
+    def _run() -> DropTableResponse:
+        pool_mgr = _get_pool_manager(request)
+        try:
+            config = get_connection_config(connection_id)
+            with measure_access(connection_id, "drop_table"):
+                with pool_mgr.checkout(connection_id, config) as db:
+                    result = drop_table(
+                        db,
+                        kind=config.kind,
+                        table=payload.table,
+                        database=payload.database,
+                        dry_run=payload.dry_run,
+                    )
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="table_drop",
+                object_name=format_object_name(result.table, payload.database),
+                details={
+                    "statements": len(result.statements),
+                    "dry_run": payload.dry_run,
+                },
+                duration_ms=result.duration_ms,
+            )
+            return DropTableResponse(
+                table=result.table,
+                statements=result.statements,
+                dry_run=result.dry_run,
+                duration_ms=result.duration_ms,
+            )
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="tables.drop_table",
                 message=str(exc),
                 error_code=getattr(exc, "code", None),
                 exc=exc,

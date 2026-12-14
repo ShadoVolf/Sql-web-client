@@ -1,4 +1,5 @@
-"""Pydantic-схемы API дизайнера таблиц (Этап 29): изменение структуры и предпросмотр DDL."""
+"""Pydantic-схемы API дизайнера таблиц (Этап 29): изменение структуры, предпросмотр DDL,
+очистка (TRUNCATE) и удаление (DROP) таблиц."""
 
 from __future__ import annotations
 
@@ -47,4 +48,46 @@ class DdlPreviewResponse(BaseModel):
     table: str
     database: str | None = None
     ddl: str
+    duration_ms: int
+
+
+class TruncateTableRequest(BaseModel):
+    """Запрос очистки таблицы: все строки удаляются, структура сохраняется.
+
+    use_delete принудительно заменяет нативный TRUNCATE на DELETE FROM -
+    нужно для MSSQL-таблиц, связанных внешними ключами (TRUNCATE на таких
+    таблицах запрещен). dry_run возвращает оператор без выполнения.
+    """
+
+    database: str | None = None
+    table: str = Field(..., min_length=1, max_length=128)
+    use_delete: bool = False
+    dry_run: bool = False
+
+
+class TruncateTableResponse(BaseModel):
+    """Итог очистки: оператор, число удаленных строк (до выполнения)."""
+
+    table: str
+    statements: list[str] = Field(default_factory=list)
+    deleted_rows: int
+    used_truncate: bool
+    dry_run: bool
+    duration_ms: int
+
+
+class DropTableRequest(BaseModel):
+    """Запрос удаления таблицы целиком (структура + данные)."""
+
+    database: str | None = None
+    table: str = Field(..., min_length=1, max_length=128)
+    dry_run: bool = False
+
+
+class DropTableResponse(BaseModel):
+    """Итог удаления: выполненный (или предпросмотренный) оператор."""
+
+    table: str
+    statements: list[str] = Field(default_factory=list)
+    dry_run: bool
     duration_ms: int

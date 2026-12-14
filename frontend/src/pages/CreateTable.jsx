@@ -7,11 +7,13 @@ import {
   copyTextToClipboard,
   createTable,
   downloadTextFile,
+  dropTable,
   fetchExistingTables,
   fetchTableStructure,
   previewCreateDdl,
   selectElementText,
   stripDefaultQuotes,
+  truncateTable,
 } from '../api/tableDesigner.js';
 import { fetchConnections, fetchDatabases } from '../api/queries.js';
 
@@ -30,6 +32,12 @@ import { fetchConnections, fetchDatabases } from '../api/queries.js';
 // В обоих режимах доступен SQL-скрипт: скопировать в буфер обмена или
 // скачать текстовым файлом .sql (скрипт CREATE TABLE текущей/проектируемой
 // таблицы).
+//
+// Дополнение к задаче 18 - обслуживание выбранной таблицы в режиме «Изменить»:
+// - «Очистить таблицу» - все строки удаляются (TRUNCATE TABLE на MySQL/MSSQL,
+//   DELETE FROM на остальных СУБД), структура сохраняется; подтверждение в
+//   модальном окне с опцией принудительного DELETE (MSSQL с внешними ключами);
+// - «Удалить таблицу» - DROP TABLE целиком, подтверждение вводом имени таблицы.
 
 const DIALECT_HINTS = {
   sqlite: 'SQLite',
@@ -180,6 +188,14 @@ export default function CreateTable() {
   const [altering, setAltering] = useState(false);
   const [alterResult, setAlterResult] = useState(null);
   const loadDatabasesIdRef = useRef(0);
+
+  // Обслуживание таблицы (дополнение к задаче 18): очистка и удаление.
+  // maintenanceAction - открытый диалог подтверждения: null | 'truncate' | 'drop'
+  const [maintenanceAction, setMaintenanceAction] = useState(null);
+  const [maintenanceBusy, setMaintenanceBusy] = useState(false);
+  const [maintenanceResult, setMaintenanceResult] = useState(null);
+  const [truncateUseDelete, setTruncateUseDelete] = useState(false);
+  const [dropConfirmName, setDropConfirmName] = useState('');
 
   const selectedConnection = useMemo(
     () => connections.find((item) => String(item.id) === String(connectionId)) || null,
@@ -382,6 +398,7 @@ export default function CreateTable() {
       setEditingTable(name);
       setCreated(null);
       setPreviewDdl(null);
+      setMaintenanceResult(null);
       if (name) {
         loadStructure(name);
       } else {
@@ -466,6 +483,7 @@ export default function CreateTable() {
     setCreated(null);
     setPreviewDdl(null);
     setAlterResult(null);
+    setMaintenanceResult(null);
   }, []);
 
   const switchMode = useCallback((nextMode) => {
@@ -474,12 +492,95 @@ export default function CreateTable() {
     setCreated(null);
     setPreviewDdl(null);
     setAlterResult(null);
+    setMaintenanceResult(null);
     setTable('');
     setColumns([emptyColumn()]);
     setEditingTable('');
     setStructureDdl(null);
     setStructureHasPk(true);
   }, []);
+
+  // Диалоги подтверждения очистки/удаления (дополнение к задаче 18).
+  const openMaintenance = useCallback((action) => {
+    setMaintenanceAction(action);
+    setMaintenanceResult(null);
+    setTruncateUseDelete(false);
+    setDropConfirmName('');
+  }, []);
+
+  const closeMaintenance = useCallback(() => {
+    if (maintenanceBusy) return;
+    setMaintenanceAction(null);
+    setDropConfirmName('');
+  }, [maintenanceBusy]);
+
+  // Очистка таблицы: DELETE/TRUNCATE выполняется на сервере, число строк
+  // в ответе считается до выполнения оператора.
+  const submitTruncate = useCallback(async () => {
+    if (mode !== 'edit' || editingTable === '' || maintenanceBusy) return;
+    setMaintenanceBusy(true);
+    setError(null);
+    try {
+      const result = await truncateTable(Number(connectionId), {
+        database,
+        table: editingTable,
+        use_delete: truncateUseDelete,
+      });
+      setMaintenanceResult({ kind: 'truncate', ...result });
+      setMaintenanceAction(null);
+      setDropConfirmName('');
+      refreshExistingTables();
+    } catch (err) {
+      setError(errorMessage(err, 'Не удалось очистить таблицу'));
+      setMaintenanceAction(null);
+    } finally {
+      setMaintenanceBusy(false);
+    }
+  }, [mode, editingTable, maintenanceBusy, connectionId, database, truncateUseDelete, refreshExistingTables]);
+
+  // Удаление таблицы целиком: после успеха редактор сбрасывается, выбор
+  // очищается, список таблиц обновляется (удаленной таблицы в нем больше нет).
+  const submitDrop = useCallback(async () => {
+    if (mode !== 'edit' || editingTable === '' || maintenanceBusy) return;
+    setMaintenanceBusy(true);
+    setError(null);
+    try {
+      const result = await dropTable(Number(connectionId), {
+        database,
+        table: editingTable,
+      });
+      setMaintenanceResult({ kind: 'drop', ...result });
+      setMaintenanceAction(null);
+      setDropConfirmName('');
+      setEditingTable('');
+      setTable('');
+      setColumns([emptyColumn()]);
+      setStructureDdl(null);
+      setStructureHasPk(true);
+      setAlterResult(null);
+      refreshExistingTables();
+    } catch (err) {
+      setError(errorMessage(err, 'Не удалось удалить таблицу'));
+      setMaintenanceAction(null);
+    } finally {
+      setMaintenanceBusy(false);
+    }
+  }, [mode, editingTable, maintenanceBusy, connectionId, database, refreshExistingTables]);
+
+  // Предпросмотр оператора обслуживания в диалоге подтверждения: точную
+  // запись по диалекту строит сервер, здесь достаточно общей формы.
+  const maintenanceStatement = useMemo(() => {
+    if (!maintenanceAction || editingTable === '') return '';
+    if (maintenanceAction === 'truncate') {
+      const nativeTruncate =
+        selectedConnection && ['mysql', 'mssql'].includes(selectedConnection.kind);
+      const verb = nativeTruncate && !truncateUseDelete ? 'TRUNCATE TABLE ' : 'DELETE FROM ';
+      return verb + editingTable + ';';
+    }
+    return 'DROP TABLE ' + editingTable + ';';
+  }, [maintenanceAction, editingTable, selectedConnection, truncateUseDelete]);
+
+  const dropSupported = !(selectedConnection && selectedConnection.kind === 'dbf');
 
   const currentDdl = mode === 'edit' ? structureDdl : previewDdl;
   const currentDdlFile = mode === 'edit'
@@ -493,7 +594,8 @@ export default function CreateTable() {
         <p className="text-muted mb-0">
           Визуальный редактор колонок: создайте новую таблицу или измените структуру
           существующей. SQL-скрипт создания можно скопировать в буфер или скачать
-          файлом .sql.
+          файлом .sql. Для выбранной таблицы доступны очистка (TRUNCATE/DELETE)
+          и удаление (DROP).
         </p>
       </div>
 
@@ -588,7 +690,7 @@ export default function CreateTable() {
                 <option key={(item.schema || '') + '.' + item.name} value={item.name}>
                   {item.name}
                 </option>
-              ))}}
+              ))}
             </select>
           </div>
         )}
@@ -876,6 +978,39 @@ export default function CreateTable() {
         )}
       </div>
 
+      {mode === 'edit' && editingTable !== '' && (
+        <div className="border rounded p-2 mb-3">
+          <div className="d-flex flex-wrap align-items-center gap-2">
+            <span className="fw-semibold">Обслуживание таблицы:</span>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-warning"
+              onClick={() => openMaintenance('truncate')}
+              title="Удалить все строки таблицы (структура сохранится)"
+            >
+              Очистить таблицу (TRUNCATE)
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline-danger"
+              onClick={() => openMaintenance('drop')}
+              disabled={!dropSupported}
+              title={
+                dropSupported
+                  ? 'Удалить таблицу целиком (структура и данные)'
+                  : 'Удаление таблиц в DBF-зеркале не поддерживается'
+              }
+            >
+              Удалить таблицу (DROP)
+            </button>
+            <span className="text-muted small ms-auto">
+              Очистка удаляет все строки, структура сохраняется; удаление убирает
+              таблицу целиком, операция необратима.
+            </span>
+          </div>
+        </div>
+      )}
+
       {localProblems.length > 0 && (
         <div className="alert alert-warning py-2 mb-3">
           {localProblems.map((problem) => (
@@ -911,6 +1046,37 @@ export default function CreateTable() {
         </div>
       )}
 
+      {maintenanceResult && maintenanceResult.kind === 'truncate' && (
+        <div className="alert alert-success py-2 mb-3">
+          <div>
+            {maintenanceResult.dry_run
+              ? 'Предпросмотр очистки (ничего не выполнено). '
+              : 'Таблица «' + maintenanceResult.table + '» очищена (' + maintenanceResult.duration_ms + ' мс). '}
+            Удалено строк: {maintenanceResult.deleted_rows}. Структура таблицы сохранена.
+          </div>
+          {maintenanceResult.statements.length > 0 && (
+            <pre className="mb-0 mt-2 border rounded p-2 bg-body-tertiary" style={{ whiteSpace: 'pre-wrap' }}>
+              {maintenanceResult.statements.join('\n')}
+            </pre>
+          )}
+        </div>
+      )}
+
+      {maintenanceResult && maintenanceResult.kind === 'drop' && (
+        <div className="alert alert-success py-2 mb-3">
+          <div>
+            {maintenanceResult.dry_run
+              ? 'Предпросмотр удаления (ничего не выполнено).'
+              : 'Таблица «' + maintenanceResult.table + '» удалена (' + maintenanceResult.duration_ms + ' мс).'}
+          </div>
+          {maintenanceResult.statements.length > 0 && (
+            <pre className="mb-0 mt-2 border rounded p-2 bg-body-tertiary" style={{ whiteSpace: 'pre-wrap' }}>
+              {maintenanceResult.statements.join('\n')}
+            </pre>
+          )}
+        </div>
+      )}
+
       {mode === 'edit' && structureDdl && (
         <DdlBlock
           title="SQL-скрипт таблицы (CREATE TABLE):"
@@ -933,6 +1099,152 @@ export default function CreateTable() {
           <pre className="border rounded p-2 mb-0 bg-body-tertiary" style={{ whiteSpace: 'pre-wrap' }}>
             {created.ddl}
           </pre>
+        </div>
+      )}
+
+      {maintenanceAction === 'truncate' && (
+        <div
+          className="modal d-block"
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          style={{ backgroundColor: 'rgba(0,0,0,0.5)' }}
+        >
+          <div className="modal-dialog">
+            <div className="modal-content">
+              <div className="modal-header py-2">
+                <h5 className="modal-title h6">Очистить таблицу «{editingTable}»?</h5>
+                <button
+                  type="button"
+                  className="btn-close"
+                  onClick={closeMaintenance}
+                  aria-label="Закрыть"
+                />
+              </div>
+              <div className="modal-body">
+                <p className="mb-2">
+                  Все строки таблицы будут удалены безвозвратно. Структура таблицы,
+                  первичный ключ и индексы сохранятся.
+                </p>
+                <pre
+                  className="border rounded p-2 bg-body-tertiary mb-2"
+                  style={{ whiteSpace: 'pre-wrap' }}
+                >
+                  {maintenanceStatement}
+                </pre>
+                {selectedConnection && ['mysql', 'mssql'].includes(selectedConnection.kind) && (
+                  <>
+                    <div className="form-check">
+                      <input
+                        className="form-check-input"
+                        type="checkbox"
+                        id="td-truncate-use-delete"
+                        checked={truncateUseDelete}
+                        onChange={(e) => setTruncateUseDelete(e.target.checked)}
+                      />
+                      <label className="form-check-label" htmlFor="td-truncate-use-delete">
+                        Использовать DELETE FROM вместо TRUNCATE
+                      </label>
+                    </div>
+                    <div className="text-muted small">
+                      TRUNCATE быстрее и сбрасывает счетчик автоинкремента, но запрещен
+                      для таблиц, на которые ссылаются внешние ключи (MSSQL). DELETE
+                      работает всегда и возвращает число удаленных строк.
+                    </div>
+                  </>
+                )}
+              </div>
+              <div className="modal-footer py-2">
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-secondary"
+                  onClick={closeMaintenance}
+                  disabled={maintenanceBusy}
+                >
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger"
+                  onClick={submitTruncate}
+                  disabled={maintenanceBusy}
+                >
+                  {maintenanceBusy ? 'Очистка...' : 'Очистить таблицу'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {maintenanceAction === 'drop' && (
+        <div
+          className="modal d-block"
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          style={{ backgroundColor: 'rgba(0,0,0,0.5)' }}
+        >
+          <div className="modal-dialog">
+            <div className="modal-content">
+              <div className="modal-header py-2">
+                <h5 className="modal-title h6">Удалить таблицу «{editingTable}»?</h5>
+                <button
+                  type="button"
+                  className="btn-close"
+                  onClick={closeMaintenance}
+                  aria-label="Закрыть"
+                />
+              </div>
+              <div className="modal-body">
+                <p className="mb-2">
+                  Таблица будет удалена целиком: структура, данные, первичный ключ и
+                  индексы. Операция необратима.
+                </p>
+                <pre
+                  className="border rounded p-2 bg-body-tertiary mb-2"
+                  style={{ whiteSpace: 'pre-wrap' }}
+                >
+                  {maintenanceStatement}
+                </pre>
+                <label className="form-label" htmlFor="td-drop-confirm">
+                  Введите имя таблицы «{editingTable}» для подтверждения
+                </label>
+                <input
+                  id="td-drop-confirm"
+                  className="form-control"
+                  value={dropConfirmName}
+                  onChange={(e) => setDropConfirmName(e.target.value)}
+                  placeholder={editingTable}
+                  autoComplete="off"
+                  maxLength={128}
+                />
+              </div>
+              <div className="modal-footer py-2">
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline-secondary"
+                  onClick={closeMaintenance}
+                  disabled={maintenanceBusy}
+                >
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger"
+                  onClick={submitDrop}
+                  disabled={maintenanceBusy || dropConfirmName.trim() !== editingTable}
+                  title={
+                    dropConfirmName.trim() === editingTable
+                      ? 'Удалить таблицу целиком'
+                      : 'Введите имя таблицы, чтобы активировать кнопку'
+                  }
+                >
+                  {maintenanceBusy ? 'Удаление...' : 'Удалить таблицу'}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>
