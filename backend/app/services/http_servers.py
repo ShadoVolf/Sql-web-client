@@ -77,6 +77,15 @@ ARCHIVE_URL_ROOT = "Archive"
 _MAX_ARCHIVE_ENTRIES = 2000
 _DOWNLOAD_CHUNK = 1024 * 1024  # 1 MiB
 
+# Кодирование кириллицы в ссылках скачивания (задача 22, баг-фикс 3):
+# основное - UTF-8 percent-кодирование (RFC 3986; Tomcat 8+ по умолчанию
+# декодирует URI как UTF-8, браузеры из адресной строки шлют UTF-8 -
+# cp1251-байты UTF-8-сервер отвергает, баг-репорт: MES1 отвечал ошибкой
+# на .../26-6580_%EF%EE%F1%EB%E52.zip), запасное - cp1251 (старые
+# серверы Main: страницы charset=Windows-1251, старые браузеры)
+_URL_ENCODING_PRIMARY = "utf-8"
+_URL_ENCODING_FALLBACK = "cp1251"
+
 # Расширения файлов, подключаемых как источники данных (задача 17)
 _KIND_BY_EXTENSION: dict[str, str] = {}
 for _ext in SQLITE_FOLDER_EXTENSIONS:
@@ -420,14 +429,21 @@ _URL_SEGMENT_SAFE = frozenset(
 )
 
 
-def _quote_path_segment(segment: str, encoding: str = "cp1251") -> str:
-    """Кодирует сегмент ссылки как браузер на странице Main (Windows-1251).
+def _quote_path_segment(segment: str, encoding: str = _URL_ENCODING_PRIMARY) -> str:
+    """Кодирует сегмент ссылки в UTF-8 percent-кодировании (RFC 3986).
 
-    Страницы Main отдаются в Windows-1251 (``charset=Windows-1251``
-    в ArchiveFiles.jsp), поэтому браузер кодирует не-ASCII символы ссылок
-    байтами cp1251: послб -> %EF%EE%F1%EB%E1, а не %D0%BF... UTF-8.
-    Символы вне cp1251 (у файлов Main не бывает) кодируются UTF-8.
-    ASCII sub-delims (скобки и др.) браузер не кодирует вовсе.
+    Современные серверы и браузеры кодируют не-ASCII символы байтами
+    UTF-8 (Tomcat 8+ по умолчанию декодирует URI как UTF-8, адресная
+    строка браузера шлет UTF-8): после -> %D0%BF%D0%BE%D1%81%D0%BB%D0%B5.
+    Баг-фикс 3 задачи 22: прежде кириллица кодировалась байтами cp1251
+    «как браузер на странице Main» (после -> %EF%EE%F1%EB%E5), но
+    UTF-8-сервер отвергает такие байты как невалидную последовательность
+    (HTTP 400/404) - в баг-репорте сервер MES1 давал ошибку на
+    http://MES1:8080/Archive/W5250_72706/26-6580_%EF%EE%F1%EB%E52.zip.
+    Для старых серверов Main остался запасной вариант
+    ``encoding="cp1251"`` (страницы в Windows-1251, старые браузеры).
+    Символы вне выбранной кодировки кодируются UTF-8.
+    ASCII sub-delims (скобки и др.) не кодируются вовсе.
     """
     encoded: list[str] = []
     for char in str(segment or ""):
@@ -448,7 +464,7 @@ def build_download_url(
     name: str,
     machine: str = "",
     machines: dict[str, dict[str, str]] | None = None,
-    encoding: str = "cp1251",
+    encoding: str = _URL_ENCODING_PRIMARY,
 ) -> str:
     """Ссылка на файл архива: <base_url>/[Archive/<Dir>/]<маска>.zip.
 
@@ -473,9 +489,13 @@ def build_download_url(
       папка на сервере; числовой Machine без machines - только
       корень «Archive».
 
-    Кодирование сегментов - как браузер на странице Main (Windows-1251):
-    cp1251 для кириллицы (encoding="cp1251", по умолчанию) или UTF-8
-    (encoding="utf-8" - запасная попытка при отказе сервера);
+    Кодирование сегментов - UTF-8 percent-кодирование (RFC 3986),
+    encoding="utf-8" по умолчанию: серверы и браузеры шлют кириллицу
+    байтами UTF-8 (Tomcat 8+ декодирует URI как UTF-8):
+    26-6580_после2.zip -> 26-6580_%D0%BF%D0%BE%D1%81%D0%BB%D0%B52.zip.
+    encoding="cp1251" - запасной вариант для старых серверов Main
+    (страницы в Windows-1251, старые браузеры): кириллица байтами
+    cp1251 (26-6580_после2.zip -> 26-6580_%EF%EE%F1%EB%E52.zip);
     ASCII sub-delims (скобки и др.) не кодируются вовсе.
     Примеры: base_url=http://mes1:8080,
     Path=//Archive//Saunders1, Name=261225_L.zip ->
@@ -888,12 +908,14 @@ def download_archive_file(
     """Скачивает zip-архив с сервера приложений в downloads_dir.
 
     Возвращает (локальный путь, размер в байтах, итоговый URL). Ссылка
-    строится с папкой архива из machines.Dir (без Path) и кодируется
-    как браузер на странице Main (Windows-1251: кириллица байтами
-    cp1251, скобки не кодируются); если сервер отказал (HTTP-ошибка),
-    а UTF-8 вариант ссылки отличается - одна запасная попытка с UTF-8
-    (Tomcat 8 по умолчанию декодирует URI как раз как UTF-8). Итоговый
-    URL - тот, по которому файл реально скачался.
+    строится с папкой архива из machines.Dir (без Path); кириллица
+    кодируется UTF-8 percent-кодированием (RFC 3986; Tomcat 8+ по
+    умолчанию декодирует URI как UTF-8 - баг-фикс 3 задачи 22).
+    При отказе сервера - HTTP-ошибка или страница ошибки с кодом 200
+    (ловится по zip-подписи PK) - «Скачать и подключить» пробует
+    запасной вариант с cp1251 (старые серверы Main: страницы в
+    Windows-1251, старые браузеры). Итоговый URL - тот, по которому
+    файл реально скачался корректным zip-архивом.
 
     Лимиты - как у загрузки .mdb: максимальный размер, резерв свободного
     места, атомарная запись через временный файл. Локальный файл всегда
@@ -902,22 +924,22 @@ def download_archive_file(
     (например .mdb) остается у файла внутри архива.
     """
     settings = get_settings()
-    url = build_download_url(
-        server.base_url,
-        path,
-        name,
-        machine=machine,
-        machines=machines,
-    )
-    # запасной вариант ссылки: та же папка, но кириллица в UTF-8
-    url_fallback = build_download_url(
-        server.base_url,
-        path,
-        name,
-        machine=machine,
-        machines=machines,
-        encoding="utf-8",
-    )
+    # варианты ссылки - одна и та же папка и имя, кириллица в UTF-8
+    # (основная: RFC 3986, Tomcat 8+) и cp1251 (запасная: старые серверы
+    # Main в Windows-1251); для ASCII-имен варианты совпадают - один
+    candidates: list[str] = []
+    for encoding in (_URL_ENCODING_PRIMARY, _URL_ENCODING_FALLBACK):
+        candidate = build_download_url(
+            server.base_url,
+            path,
+            name,
+            machine=machine,
+            machines=machines,
+            encoding=encoding,
+        )
+        if candidate not in candidates:
+            candidates.append(candidate)
+    url = candidates[0]
     downloads_dir = ensure_downloads_dir()
     max_bytes = max(1, settings.http_download_max_mb) * 1024 * 1024
     min_free_bytes = max(0, settings.http_download_min_free_space_mb) * 1024 * 1024
@@ -978,23 +1000,66 @@ def download_archive_file(
                     out.write(chunk)
         return written_bytes
 
+    # zip всегда начинается с подписи локального заголовка (PK\x03\x04),
+    # пустого архива (PK\x05\x06) или spanned-архива (PK\x07\x08);
+    # страница ошибки JSP/Tomcat при HTTP 200 подписи не имеет
+    def _is_zip_payload() -> bool:
+        with temp_path.open("rb") as handle:
+            return handle.read(4) in (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
+
+    # в сообщениях об отказе поясняем, что кириллица имени пробована
+    # в двух кодировках (для ASCII-имен вариант всегда один)
+    encodings_note = (
+        " - кириллица имени пробована в UTF-8 и Windows-1251"
+        if len(candidates) > 1
+        else ""
+    )
+
     written = 0
     try:
-        try:
-            written = _fetch_to_temp(url)
-        except urllib.error.HTTPError:
-            # сервер мог отказать из-за кодировки кириллицы: Main живет в
-            # Windows-1251 (браузер шлет cp1251), но Tomcat 8 по умолчанию
-            # декодирует URI как UTF-8 - пробуем другую кодировку один раз
-            if url_fallback == url:
-                raise
-            written = _fetch_to_temp(url_fallback)
-            url = url_fallback
-        if written == 0:
+        # пробуем варианты по очереди: UTF-8 -> cp1251. HTTP-отказ (сервер
+        # UTF-8 отверг cp1251-байты или наоборот) или «не zip» при HTTP 200
+        # (страница ошибки вместо архива) - следующий вариант
+        downloaded = False
+        failure = "http"  # http | empty | not_zip - по последней попытке
+        last_http_error: urllib.error.HTTPError | None = None
+        for candidate in candidates:
+            url = candidate
+            temp_path.unlink(missing_ok=True)
+            try:
+                written = _fetch_to_temp(candidate)
+            except urllib.error.HTTPError as exc:
+                last_http_error = exc
+                failure = "http"
+                continue
+            if written == 0:
+                failure = "empty"
+                continue
+            if not _is_zip_payload():
+                failure = "not_zip"
+                continue
+            downloaded = True
+            break
+        if not downloaded:
+            if failure == "http":
+                assert last_http_error is not None
+                raise last_http_error  # -> общий HTTP-обработчик ниже
+            if failure == "empty":
+                raise AppError(
+                    code="http_download_empty",
+                    message=(
+                        f"Сервер приложений вернул пустой файл: {url}"
+                        f"{encodings_note}"
+                    ),
+                    http_status=502,
+                )
             raise AppError(
-                code="http_download_empty",
-                message=f"Сервер приложений вернул пустой файл: {url}",
-                http_status=502,
+                code="invalid_zip_archive",
+                message=(
+                    f"Скачанное не является zip-архивом: {url} - сервер "
+                    f"вернул страницу ошибки или не-архив{encodings_note}"
+                ),
+                http_status=400,
             )
         free_after = shutil.disk_usage(downloads_dir).free
         if free_after < min_free_bytes:
@@ -1015,7 +1080,10 @@ def download_archive_file(
         temp_path.unlink(missing_ok=True)
         raise AppError(
             code="http_download_failed",
-            message=f"Сервер приложений ответил HTTP {exc.code} на запрос {url}",
+            message=(
+                f"Сервер приложений ответил HTTP {exc.code} на запрос {url}"
+                f"{encodings_note}"
+            ),
             http_status=502,
         ) from exc
     except urllib.error.URLError as exc:

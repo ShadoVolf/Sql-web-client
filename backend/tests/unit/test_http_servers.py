@@ -3,8 +3,9 @@ zip-архивов, распаковка, подключение источни�
 в выбранной БД (задача 17); ссылки на zip-архивы вида
 <base_url>/Archive/<Dir>/<имя-до-точки>.zip, где Dir - папка архива
 машины из таблицы machines (Dir не Name - как updateServerDir/
-CompressFile в Main), кириллица кодируется cp1251 как на странице
-Main (Windows-1251) - задача 22, баг-фикс 2."""
+CompressFile в Main), кириллица кодируется UTF-8 percent-кодированием
+(RFC 3986, Tomcat 8+; cp1251 - запасной вариант старых серверов) -
+задача 22, баг-фикс 2 и 3."""
 
 from __future__ import annotations
 
@@ -175,6 +176,30 @@ class _ArchiveHandler(BaseHTTPRequestHandler):
 
     def log_message(self, *args) -> None:  # тишина в выводе тестов
         return
+
+
+class _LegacyCp1251Handler(_ArchiveHandler):
+    """«Старый» сервер Main (страницы Windows-1251): путь декодирует cp1251."""
+
+    def do_GET(self) -> None:  # noqa: N802 - http.server API
+        from urllib.parse import unquote
+
+        relative = unquote(self.path.lstrip("/"), encoding="cp1251")
+        candidate = (self.serve_root / relative).resolve()
+        try:
+            candidate.relative_to(self.serve_root.resolve())
+        except ValueError:
+            self.send_error(403)
+            return
+        if not candidate.is_file():
+            self.send_error(404)
+            return
+        payload = candidate.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
 
 
 @pytest.fixture()
@@ -511,18 +536,34 @@ def test_build_download_url_like_archive_files_jsp() -> None:
         == "http://mes1:8080/Archive/261225_L.zip"
     )
 
-    # пробелы кодируются %20, кириллица - байтами cp1251, как браузер на
-    # странице Main (charset=Windows-1251), слэши Path остаются разделителями
+    # пробелы кодируются %20, кириллица - байтами UTF-8 (баг-фикс 3 задачи
+    # 22: RFC 3986, Tomcat 8+ декодирует URI как UTF-8; cp1251-ссылку
+    # сервер MES1 отвергал с ошибкой), слэши Path остаются разделителями
     assert (
         build_download_url("http://mes1:8080", "//Archive//Saunders 1", "москва 1001.zip")
-        == "http://mes1:8080/Archive/Saunders%201/%EC%EE%F1%EA%E2%E0%201001.zip"
+        == "http://mes1:8080/Archive/Saunders%201/"
+        "%D0%BC%D0%BE%D1%81%D0%BA%D0%B2%D0%B0%201001.zip"
     )
     # ASCII sub-delims (скобки и дефисы) браузер не кодирует: без %28%29
     assert (
         build_download_url("http://MES1:8080", "", "141226-2ch1.zip", machine="W2200(72739)")
         == "http://MES1:8080/Archive/W2200(72739)/141226-2ch1.zip"
     )
-    # encoding="utf-8" - запасная попытка: кириллица байтами UTF-8
+    # баг-фикс 3: по умолчанию UTF-8 - пример из баг-репорта (сервер MES1
+    # отвечал ошибкой на cp1251-ссылку 26-6580_%EF%EE%F1%EB%E52.zip)
+    assert (
+        build_download_url(
+            "http://MES1:8080",
+            "",
+            "26-6580_после2.zip",
+            machine="5",
+            machines={"5": {"name": "W5250(42358)", "dir": "W5250_72706"}},
+        )
+        == "http://MES1:8080/Archive/W5250_72706/26-6580_"
+        "%D0%BF%D0%BE%D1%81%D0%BB%D0%B52.zip"
+    )
+    # encoding="cp1251" - запасной вариант старых серверов Main
+    # (страницы charset=Windows-1251, старые браузеры)
     assert (
         build_download_url(
             "http://MES1:8080",
@@ -530,29 +571,39 @@ def test_build_download_url_like_archive_files_jsp() -> None:
             "26-6548_послб1.zip",
             machine="5",
             machines={"5": {"name": "W5250(42358)", "dir": "W5250"}},
-            encoding="utf-8",
+            encoding="cp1251",
         )
         == "http://MES1:8080/Archive/W5250/26-6548_"
-        "%D0%BF%D0%BE%D1%81%D0%BB%D0%B11.zip"
+        "%EF%EE%F1%EB%E11.zip"
     )
 
 
-def test_quote_path_segment_cp1251_like_main_page() -> None:
-    """Кодирование сегмента - как браузер на странице Main (Windows-1251).
+def test_quote_path_segment_utf8_default_and_cp1251_legacy() -> None:
+    """Кодирование сегмента - UTF-8 percent-кодирование (RFC 3986).
 
-    Страницы Main в charset=Windows-1251: браузер шлет не-ASCII байтами
-    cp1251 (послб -> %EF%EE%F1%EB%E1), символы вне cp1251 - UTF-8,
-    ASCII sub-delims не кодирует вовсе.
+    Баг-фикс 3 задачи 22: UTF-8-серверы (Tomcat 8+ с URIEncoding=UTF-8,
+    браузеры из адресной строки) отвергают cp1251-байты
+    (после -> %EF%EE%F1%EB%E5 - невалидный UTF-8, HTTP 400/404 -
+    баг-репорт MES1), поэтому кириллица по умолчанию кодируется UTF-8
+    (послб -> %D0%BF%D0%BE%D1%81%D0%BB%D0%B1); encoding="cp1251" -
+    запасной вариант старых серверов Main (charset=Windows-1251).
     """
     # скобки/дефисы/подчеркивания остаются как есть
     assert _quote_path_segment("W2200(72739)-1_2") == "W2200(72739)-1_2"
-    # кириллица - cp1251
-    assert _quote_path_segment("26-6548_послб1") == "26-6548_%EF%EE%F1%EB%E11"
-    assert _quote_path_segment("москва", encoding="utf-8") == "%D0%BC%D0%BE%D1%81%D0%BA%D0%B2%D0%B0"
+    # кириллица - UTF-8 (по умолчанию)
+    assert _quote_path_segment("26-6548_послб1") == "26-6548_%D0%BF%D0%BE%D1%81%D0%BB%D0%B11"
+    assert _quote_path_segment("москва") == "%D0%BC%D0%BE%D1%81%D0%BA%D0%B2%D0%B0"
+    # legacy: encoding="cp1251" - байты Windows-1251
+    assert (
+        _quote_path_segment("26-6548_послб1", encoding="cp1251")
+        == "26-6548_%EF%EE%F1%EB%E11"
+    )
+    assert _quote_path_segment("москва", encoding="cp1251") == "%EC%EE%F1%EA%E2%E0"
     # пробел - %20, % - %25 (не путается с процент-кодированием)
-    assert _quote_path_segment("файл 100%.zip") == "%F4%E0%E9%EB%20100%25.zip"
-    # символ вне cp1251 (греческая буква) - UTF-8
+    assert _quote_path_segment("файл 100%.zip") == "%D1%84%D0%B0%D0%B9%D0%BB%20100%25.zip"
+    # символ вне cp1251 (греческая буква) - UTF-8 в любом случае
     assert _quote_path_segment("β") == "%CE%B2"
+    assert _quote_path_segment("β", encoding="cp1251") == "%CE%B2"
     # пустой сегмент
     assert _quote_path_segment("") == ""
 
@@ -737,7 +788,8 @@ def test_list_db_files_archive_folder_from_machines(
     а machines.Name (GetMachineByID) остается только подписью в колонке
     «Установка»: Name = «W2200(72739)», Dir = «W2200» ->
     /Archive/W2200/141226-2ch1.zip; кириллица в имени файла - байтами
-    cp1251, как браузер на странице Main (Windows-1251).
+    UTF-8 (баг-фикс 3: RFC 3986, Tomcat 8+; cp1251-ссылку сервер
+    отвергал с ошибкой).
     """
     measure_db = tmp_path / "main_files.db"
     _prepare_main_files_db(measure_db)
@@ -775,13 +827,14 @@ def test_list_db_files_archive_folder_from_machines(
     assert w2200["machine_name"] == "W2200(72739)"  # подпись - Name с серийником
     assert w2200["download_url"] == f"{archive_server}/Archive/W2200/141226-2ch1.zip"
 
-    # баг-репорт 2: кириллица в имени файла - байтами cp1251 (Main в
-    # Windows-1251), не UTF-8
+    # баг-фикс 3: кириллица в имени файла - байтами UTF-8 (RFC 3986,
+    # Tomcat 8+; cp1251-ссылку сервер MES1 отвергал с ошибкой)
     cyrillic = by_name["26-6548_послб1.mdb"]
     assert cyrillic["machine_name"] == "W5250(42358)"
     assert (
         cyrillic["download_url"]
-        == f"{archive_server}/Archive/W5250/26-6548_%EF%EE%F1%EB%E11.zip"
+        == f"{archive_server}/Archive/W5250/26-6548_"
+        "%D0%BF%D0%BE%D1%81%D0%BB%D0%B11.zip"
     )
 
 
@@ -856,15 +909,18 @@ def test_download_route_machine_folder(
     assert response.json()["connections_created"] == 1
 
 
-def test_download_cyrillic_cp1251_with_utf8_fallback(
+def test_download_cyrillic_utf8_primary_and_cp1251_fallback(
     client: TestClient, archive_server: str, tmp_path: Path
 ) -> None:
-    """Кириллица: ссылка - cp1251 (как браузер на странице Main), а при
-    отказе сервера «Скачать и подключить» повторяет запрос в UTF-8.
+    """Кириллица: основная ссылка - UTF-8 (баг-фикс 3), при отказе сервера
+    «Скачать и подключить» повторяет запрос в cp1251 (старые серверы Main).
 
-    Тестовый HTTP-сервер декодирует путь как UTF-8 (unquote по умолчанию)
-    - как Tomcat 8 с URIEncoding=UTF-8: первая попытка с cp1251-байтами
-    получает 404, и архив скачивается по запасной UTF-8 ссылке.
+    Тестовый HTTP-сервер из фикстуры декодирует путь как UTF-8 (unquote по
+    умолчанию) - как Tomcat 8 с URIEncoding=UTF-8: архив скачивается по
+    основной UTF-8 ссылке с первой попытки. Запасной сценарий - отдельный
+    «старый» сервер Main (страницы Windows-1251, путь декодирует cp1251):
+    UTF-8-ссылка получает 404, архив скачивается по запасной cp1251-ссылке,
+    итоговый url - рабочая ссылка.
     """
     measure_db = tmp_path / "main_files.db"
     _prepare_main_files_db(measure_db)
@@ -880,6 +936,8 @@ def test_download_cyrillic_cp1251_with_utf8_fallback(
     zip_dir.mkdir(parents=True, exist_ok=True)
     _make_zip(zip_dir / "26-6548_послб1.zip", {"26-6548_послб1.db": _sqlite_bytes()})
 
+    # 1) современный сервер (декодирует UTF-8): основная UTF-8-ссылка
+    #    проходит сразу - без запасных попыток
     response = client.post(
         f"/api/http-servers/{server_id}/download",
         json={
@@ -891,14 +949,51 @@ def test_download_cyrillic_cp1251_with_utf8_fallback(
     )
     assert response.status_code == 200
     body = response.json()
-    # ссылка в списке/логе - та, по которой файл реально скачался:
-    # cp1251 не понялась UTF-8-сервером, сработал запасной вариант
     assert body["url"] == (
         f"{archive_server}/Archive/W5250/26-6548_"
         "%D0%BF%D0%BE%D1%81%D0%BB%D0%B11.zip"
     )
     assert body["connections_created"] == 1
     assert body["extracted"][0]["filename"] == "26-6548_послб1.db"
+
+    # 2) «старый» сервер Main (декодирует cp1251): основная UTF-8-ссылка
+    #    получает 404, срабатывает запасная cp1251 - итоговый url - она
+    legacy_root = tmp_path / "legacy_root"
+    legacy_zip_dir = legacy_root / "Archive" / "W5250"
+    legacy_zip_dir.mkdir(parents=True, exist_ok=True)
+    _make_zip(legacy_zip_dir / "26-6548_послб1.zip", {"26-6548_послб1.db": _sqlite_bytes()})
+    _LegacyCp1251Handler.serve_root = legacy_root
+    legacy_server = ThreadingHTTPServer(("127.0.0.1", 0), _LegacyCp1251Handler)
+    legacy_thread = threading.Thread(target=legacy_server.serve_forever, daemon=True)
+    legacy_thread.start()
+    legacy_host, legacy_port = legacy_server.server_address
+    try:
+        legacy_server_id = client.post(
+            "/api/http-servers",
+            json={"name": "НПК-2 legacy", "base_url": f"http://{legacy_host}:{legacy_port}"},
+        ).json()["id"]
+        response = client.post(
+            f"/api/http-servers/{legacy_server_id}/download",
+            json={
+                "name": "26-6548_послб1.mdb",
+                "machine": "5",
+                "connection_id": conn_id,
+                "connect": True,
+            },
+        )
+        assert response.status_code == 200
+        body = response.json()
+        # UTF-8 не понялась cp1251-сервером, сработал запасной вариант
+        assert body["url"] == (
+            f"http://{legacy_host}:{legacy_port}/Archive/W5250/26-6548_"
+            "%EF%EE%F1%EB%E11.zip"
+        )
+        assert body["connections_created"] == 1
+        assert body["extracted"][0]["filename"] == "26-6548_послб1.db"
+    finally:
+        legacy_server.shutdown()
+        legacy_server.server_close()
+        legacy_thread.join(timeout=5)
 
 
 # --------------------------------------------------------------------------
