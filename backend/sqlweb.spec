@@ -6,7 +6,8 @@
 #
 # Диагностика окружения сборки (исправление ложных предупреждений
 # "collect_data_files/collect_dynamic_libs - skipping ... as it is not a
-# package" для apscheduler/passlib/ibm_db, issue #72):
+# package" для apscheduler/passlib/ibm_db, issue #72; ModuleNotFoundError
+# pydantic_settings при запуске exe, issue #79):
 # - PyInstaller печатает это предупреждение в двух неразличимых случаях:
 #   (а) пакета НЕТ в окружении сборки, (б) пакет установлен как top-level
 #   модуль (не каталог-пакет). У apscheduler/passlib случай (а) означает,
@@ -76,11 +77,22 @@ hiddenimports = ["app.main", "app.api", "app.db.adapters"]
 # app/main.py при старте импортирует fastapi, sqlalchemy (движки),
 # apscheduler (app/services/scheduler.py), passlib (app/core/auth.py),
 # pydantic/pydantic-settings (config), PyJWT (decode_access_token);
-# anyio - транспорт starlette/uvicorn; tzdata - база часовых поясов
-# zoneinfo: на Windows системной базы нет, без нее планировщик падает
-# с ZoneInfoNotFoundError. Отсутствие любого из них в окружении сборки -
-# ошибка сборки с понятным текстом (раньше это было молчаливое
-# "skipping data collection ... as it is not a package" и неработающий exe).
+# cryptography - шифрование паролей подключений (top-level импорт
+# app/core/security.py: Fernet, issue #79); pymysql - top-level импорт
+# app/db/adapters/mysql.py, а app/db/adapters/__init__ грузит все адаптеры
+# при старте; dbf - top-level импорт app/db/adapters/dbf_adapter.py (без
+# пакета exe падает на старте, проверено сборкой); openpyxl - top-level
+# импорт app/services/export.py (экспорт .xlsx), импортируемого api/logs.py
+# и api/queries.py при старте; anyio - транспорт starlette/uvicorn; tzdata -
+# база часовых поясов zoneinfo: на Windows системной базы нет, без нее
+# планировщик падает с ZoneInfoNotFoundError. Отсутствие любого из них в
+# окружении сборки - ошибка сборки с понятным текстом (раньше это было
+# молчаливое "skipping data collection ... as it is not a package" и
+# неработающий exe). psutil сюда не входит: в app/services/resource_monitor.py
+# импорт защищен try/except (монитор работает и без него).
+# ibm_db/access_parser/pymssql/pyodbc импортируются лениво (внутри
+# функций), их отсутствие в exe дает понятную ошибку драйвера,
+# см. OPTIONAL_PACKAGES ниже.
 REQUIRED_PACKAGES = (
     "fastapi",
     "uvicorn",
@@ -92,6 +104,10 @@ REQUIRED_PACKAGES = (
     "pydantic",
     "pydantic_settings",
     "jwt",  # PyJWT
+    "cryptography",  # app/core/security.py: Fernet (top-level)
+    "pymysql",  # app/db/adapters/mysql.py (top-level через adapters/__init__)
+    "dbf",  # app/db/adapters/dbf_adapter.py (top-level, adapters/__init__)
+    "openpyxl",  # app/services/export.py (top-level через api/logs, api/queries)
 )
 for package in REQUIRED_PACKAGES:
     installed, _, _ = module_info(package)
@@ -103,7 +119,14 @@ for package in REQUIRED_PACKAGES:
 
 # collect_all для пакетов, которые грузят модули динамически (или содержат
 # данные: tzdata - файлы зон). Все они обязательны и проверены выше.
-for package in ("uvicorn", "sqlalchemy", "apscheduler", "passlib", "anyio", "tzdata"):
+# pydantic / pydantic_core / pydantic_settings добавлены явно (issue #79):
+# одного статического анализа недостаточно - если пакет не виден анализу
+# (не то окружение, битая установка, нестандартная раскладка), exe собирается
+# без него и падает у пользователя с ModuleNotFoundError при импорте
+# app/core/config.py. Явная сборка + проверка a.pure ниже прерывают сборку
+# с понятной ошибкой вместо сломанного exe.
+for package in ("uvicorn", "sqlalchemy", "apscheduler", "passlib", "anyio", "tzdata",
+                "pydantic", "pydantic_core", "pydantic_settings"):
     pkg_datas, pkg_binaries, pkg_hidden = collect_all(package)
     datas += pkg_datas
     binaries += pkg_binaries
@@ -207,6 +230,25 @@ a = Analysis(
     excludes=["tkinter"],
     noarchive=False,
 )
+
+# --- Проверка результата анализа: обязательные пакеты в графе модулей ---
+# Наличие пакета в окружении сборки (проверка выше) не гарантирует, что
+# статический анализ PyInstaller включил его в bundle: не найденный анализом
+# модуль молча пропускается (только строка в warn-файле), и exe падает уже
+# у пользователя с ModuleNotFoundError (pydantic_settings при запуске
+# SqlWebClient.exe, issue #79). Сверяем имена модулей графа a.pure с
+# REQUIRED_PACKAGES: не хватает любого - сборка прерывается с понятным
+# текстом, вместо сломанного exe.
+pure_names = {entry[0] for entry in a.pure}
+missing_in_graph = [p for p in REQUIRED_PACKAGES if p not in pure_names]
+if missing_in_graph:
+    build_error(
+        "PyInstaller не включил в bundle обязательные пакеты: "
+        + ", ".join(missing_in_graph)
+        + ". Пакет есть в окружении сборки, но не попал в граф модулей - "
+        "проверьте установку (pip install -r backend/requirements.txt), "
+        "версию PyInstaller и warn-файл сборки."
+    )
 
 pyz = PYZ(a.pure)
 

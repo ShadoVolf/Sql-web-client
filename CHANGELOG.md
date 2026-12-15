@@ -29,6 +29,30 @@
 
 ### Исправлено
 
+- build(pyinstaller): exe падал при запуске с `ModuleNotFoundError: No
+  module named 'pydantic_settings'` (2026-12-15, ветка
+  feat/table-designer, issue #79). Причина: сборка spec a401560
+  полагалась только на статический анализ PyInstaller - если
+  pydantic-settings не попадал в то же окружение, где работал
+  PyInstaller (не установлен / другое окружение venv), анализ молча
+  пропускал модуль (строчка `missing module named pydantic_settings -
+  imported by app.core.config` лишь в warn-файле среди прочих
+  предупреждений) и собирал сломанный exe. Исправление в sqlweb.spec:
+  pydantic/pydantic_core/pydantic_settings собирются явно
+  (collect_all), а после Analysis граф модулей a.pure сверяется с
+  REQUIRED_PACKAGES - не хватает любого обязательного пакета, сборка
+  прерывается с понятной ошибкой вместо сломанного exe. Проверено
+  сборками: без пакета - сборка падает с текстом ошибки (rc=1);
+  с пакетом - exe стартует, GET /api/health отвечает 200. Заодно в
+  REQUIRED_PACKAGES добавлены пакеты стартовой цепочки, которые
+  импортируются top-level, но не были перечислены (все подтверждены
+  AST-сканом пакета app и падениями замороженного сервера):
+  cryptography (app/core/security.py - Fernet, шифрование паролей
+  подключений), pymysql (app/db/adapters/mysql.py, адаптеры грузятся
+  при старте), dbf (app/db/adapters/dbf_adapter.py - без пакета exe
+  падает на старте) и openpyxl (app/services/export.py - импортируется
+  api/logs.py и api/queries.py при старте).
+
 - build(pyinstaller): исправлена exe-сборка - предупреждения
   `collect_data_files/collect_dynamic_libs - skipping ... as it is not a
   package` для apscheduler/passlib/ibm_db и неработающий в бандле драйвер
