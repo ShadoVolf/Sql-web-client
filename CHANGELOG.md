@@ -37,6 +37,25 @@
   backend/dist-nuitka/) в .gitignore. Документация: docs/build-exe.md,
   раздел 1 и таблица частых ошибок (раздел 7).
 
+- build.bat / build.cmd в корне репозитория (2026-12-15, ветка
+  build/release-scripts): пошаговая локальная реплика релизной сборки
+  GitHub (job «exe» в .github/workflows/release.yml; v1.0.0-v1.0.2
+  собирались этим пайплайном). Те же шесть шагов: поиск Python 3.11+
+  (`py -3.11` - как setup-python@v5 в CI; затем `py -3`, затем
+  `python`), изолированный venv `.venv-build` (аналог свежего runner,
+  переиспользуется; clean пересоздает), pip install -r
+  backend/requirements.txt ibm_db pyinstaller, pyinstaller sqlweb.spec
+  --noconfirm, копирование рядом с exe того же состава (docs/schema.sql,
+  frontend/dist -> frontend-dist, backend/config.ini.example, README.md,
+  backend/tools -> tools), Compress-Archive ->
+  SqlWebClient-<версия>-windows-x64.zip в корне репозитория (в CI версия
+  берется из пуш-тега v*, локально - первый аргумент скрипта или
+  app_version из backend/app/core/config.py). build.cmd - обертка над
+  build.bat: единая реализация, файлы не расходятся. Все вызовы
+  pip/python - только через .venv-build\Scripts\python.exe; переводы
+  строк CRLF (*.bat/*.cmd в .gitattributes), текст ASCII-only.
+  Документация: docs/build-exe.md, раздел 1.
+
 - Вкладка «QCC — настройки и спецификации» (2026-12-15, ветка
   feat/table-designer): просмотр файлов контроля качества кристаллов
   .qcc (базы Access, установки PK408) в форме таблицы настроек и
@@ -60,6 +79,17 @@
 
 ### Исправлено
 
+- CI-сборка exe релиза v1.0.3 обрывалась после этапа Analysis
+  (прогон 49565186687, 2026-12-15, job «exe (PyInstaller, Windows x64)»):
+  в пост-проверке состава бандла (sqlweb.spec) кортежи a.binaries
+  распаковывались как пары `for dest, _src in a.binaries`, а в
+  PyInstaller 6 это тройки (dest, src, typecode) - ValueError: too many
+  values to unpack (expected 2). Исправлено на индекс entry[0], как в
+  проверке a.pure выше. Локальная Linux-валидация баг не поймала: блок
+  обернут в if sys.platform.startswith("win") и на Linux не выполняется.
+  docker-образ GHCR в том же прогоне собрался успешно, релиз не
+  публиковался (задача release - skipped); тег v1.0.3 перезапускается
+  после фикса.
 - запуск exe падал при импорте cryptography: «ImportError: DLL load
   failed while importing _rust: Не найден указанный модуль»
   (2026-12-15, ветка feat/table-designer). Причина: `_rust.pyd`

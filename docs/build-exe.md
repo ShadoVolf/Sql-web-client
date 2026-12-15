@@ -3,11 +3,12 @@
 Руководство по сборке Windows-версии сервера Sql-web-client в один каталог
 `dist/SqlWebClient/` с исполняемым `SqlWebClient.exe`. Состав бандла
 фиксирует `backend/sqlweb.spec` (issue #72), релизная сборка выполняется
-автоматически (`.github/workflows/release.yml`, job «exe»). Для сборки
-без IDE служат скрипты `build_exe.bat` (PyInstaller) и `build_nuitka.cmd`
-(Nuitka) в корне репозитория - раздел 1.
+автоматически (`.github/workflows/release.yml`, job «exe»); ее локальная
+реплика - `build.bat` / `build.cmd`. Для сборки
+без IDE служат скрипты `build.bat` и `build_exe.bat` (PyInstaller) и
+`build_nuitka.cmd` (Nuitka) в корне репозитория - раздел 1.
 
-## 1. Быстрая сборка одной командой (build_exe.bat / build_nuitka.cmd)
+## 1. Быстрая сборка одной командой (build.bat / build_exe.bat / build_nuitka.cmd)
 
 Скрипты в корне репозитория собирают exe без IDE и без ручной подготовки
 окружения. Изолированный venv `.venv-build` в корне создается сам из
@@ -18,6 +19,27 @@ build_exe.bat          :: PyInstaller: backend\dist\SqlWebClient\SqlWebClient.ex
 build_exe.bat clean    :: удалить .venv-build и результаты сборки PyInstaller
 build_nuitka.cmd       :: Nuitka standalone: backend\dist-nuitka\nuitka_main.dist\SqlWebClient.exe
 build_nuitka.cmd clean
+```
+
+**build.bat** - пошаговая локальная реплика релизной job «exe» из
+release.yml (v1.0.0-v1.0.2 собирались именно этим пайплайном). Те же
+шесть шагов: Python 3.11+ (`py -3.11` - как `setup-python@v5` в CI,
+затем `py -3`, затем `python`) -> изолированный venv `.venv-build`
+(аналог свежего runner-окружения; переиспользуется между запусками,
+`clean` пересоздает его как свежий runner) -> `pip install -r
+backend/requirements.txt ibm_db pyinstaller` -> `pyinstaller
+sqlweb.spec --noconfirm` -> копирование файлов рядом с exe ->
+`Compress-Archive` в `SqlWebClient-<версия>-windows-x64.zip` в корне
+репозитория. Единственное отличие от CI - источник версии архива:
+CI берет номер из пуш-тега (`v1.0.3` -> `1.0.3`), локально тега нет -
+берется первый аргумент скрипта или `app_version` из
+`backend/app/core/config.py` (тот же, что отдает `GET /api/health`).
+
+```bat
+build.bat               :: exe + ZIP-архив релизного состава (версия = app_version)
+build.bat 1.2.3         :: exe + ZIP с версией архива "1.2.3"
+build.cmd               :: то же самое (обертка над build.bat - единая реализация)
+build.bat clean         :: удалить .venv-build, каталоги сборки и zip-артефакты
 ```
 
 Скрипты закрывают типовой сценарий, в котором сборка падала с «пакет

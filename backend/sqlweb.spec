@@ -343,8 +343,13 @@ if missing_in_graph:
 # нет в бандле, "DLL load failed while importing _rust" гарантирован
 # (см. комментарий перед Analysis). Сверяем фактический состав a.binaries
 # и прерываем сборку с понятным текстом вместо сломанного exe.
+# ВНИМАНИЕ (пересборка v1.0.3, CI windows-latest): элементы a.binaries в
+# PyInstaller 6 - кортежи из ТРЕХ значений (dest, src, typecode); для
+# a.pure достаточно entry[0]. Распаковка "for dest, _src in a.binaries"
+# падала с ValueError: too many values to unpack (сборка exe обрывалась
+# после этапа Analysis), поэтому индекс, а не распаковка кортежа.
 if sys.platform.startswith("win"):
-    bundled_dlls = {os.path.basename(dest) for dest, _src in a.binaries}
+    bundled_dlls = {os.path.basename(entry[0]) for entry in a.binaries}
     missing_dlls = [
         dll
         for dll in ("python3.dll", "vcruntime140.dll")
