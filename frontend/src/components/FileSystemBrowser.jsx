@@ -5,7 +5,8 @@ import { browseFileSystem } from '../api/files.js';
 // Модальный обозреватель файловой системы СЕРВЕРА.
 // mode: 'folders' - выбор папки (с .dbf/.mdt файлами);
 // mode: 'dbf_files' - выбор конкретного файла .dbf/.mdt (аналог dBase IV);
-// mode: 'sqlite_files' - выбор файла БД SQLite или папки (Этап 22).
+// mode: 'sqlite_files' - выбор файла БД SQLite или папки (Этап 22);
+// mode: 'qcc_files' - выбор файла .qcc контроля качества кристаллов (QCC-просмотр).
 // Пустой путь - список корней (/ или диски Windows).
 // onSelect(path, isDir): Этап 24 - вместе с путем передается признак папки,
 // чтобы вызывающий код (например, настройки SQLite) понимал, выбран файл или
@@ -14,10 +15,12 @@ import { browseFileSystem } from '../api/files.js';
 const FILE_EXTENSIONS_BY_MODE = {
   dbf_files: ['.dbf', '.mdt'],
   sqlite_files: ['.db', '.sqlite', '.sqlite3', '.db3'],
+  qcc_files: ['.qcc'],
 };
 
 function fileExtensionLabel(mode) {
   if (mode === 'sqlite_files') return '.db / .sqlite / .sqlite3 / .db3';
+  if (mode === 'qcc_files') return '.qcc';
   return '.dbf / .mdt';
 }
 
@@ -63,7 +66,7 @@ export default function FileSystemBrowser({ open, mode, title, onCancel, onSelec
 
   if (!open) return null;
 
-  const isFileMode = mode === 'dbf_files' || mode === 'sqlite_files';
+  const isFileMode = mode === 'dbf_files' || mode === 'sqlite_files' || mode === 'qcc_files';
   const fileExtensions = FILE_EXTENSIONS_BY_MODE[mode] || [];
 
   function choose(entry) {

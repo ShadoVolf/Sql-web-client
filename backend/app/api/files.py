@@ -27,6 +27,7 @@ from app.db.adapters.sqlite import SQLITE_FOLDER_EXTENSIONS
 from app.services.audit import log_error, log_operation, resolve_request_user
 from app.services.dbf_upload import save_dbf_upload
 from app.services.mdb_upload import get_mdb_upload_limits, save_mdb_upload
+from app.services.qcc_viewer import QCC_EXTENSION
 from app.services.staging import (
     cleanup_staging,
     import_dbf_to_staging,
@@ -103,7 +104,8 @@ async def api_browse_filesystem(
         default="folders",
         description=(
             "folders - только папки; dbf_files - папки и файлы .dbf/.mdt; "
-            "sqlite_files - папки и файлы БД SQLite (.db, .sqlite, .sqlite3, .db3)"
+            "sqlite_files - папки и файлы БД SQLite (.db, .sqlite, .sqlite3, .db3); "
+            "qcc_files - папки и файлы .qcc (контроль качества кристаллов)"
         ),
     ),
 ) -> dict[str, Any]:
@@ -138,10 +140,14 @@ async def api_browse_filesystem(
         if current.is_file():
             current = current.parent
 
-        show_files = mode in ("dbf_files", "sqlite_files")
-        file_extensions: set[str] = (
-            SQLITE_FOLDER_EXTENSIONS if mode == "sqlite_files" else DBF_FILE_EXTENSIONS
-        )
+        show_files = mode in ("dbf_files", "sqlite_files", "qcc_files")
+        if mode == "sqlite_files":
+            file_extensions: set[str] = SQLITE_FOLDER_EXTENSIONS
+        elif mode == "qcc_files":
+            # Только .qcc: файлы контроля качества кристаллов (прочий Access - через «Файлы (.dbf/.mdb)»)
+            file_extensions = {QCC_EXTENSION}
+        else:
+            file_extensions = DBF_FILE_EXTENSIONS
         entries: list[dict[str, Any]] = []
         try:
             children = sorted(current.iterdir(), key=lambda p: p.name.lower())

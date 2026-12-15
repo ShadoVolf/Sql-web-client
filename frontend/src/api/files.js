@@ -8,7 +8,8 @@ export async function fetchConnections() {
 }
 
 // Обозреватель файловой системы сервера: выбор папки DBF или файла .mdt/.dbf.
-// mode: 'folders' - только папки; 'dbf_files' - папки и файлы .dbf/.mdt.
+// mode: 'folders' - только папки; 'dbf_files' - папки и файлы .dbf/.mdt;
+// 'sqlite_files' - файлы БД SQLite; 'qcc_files' - файлы .qcc (QCC-просмотр).
 export async function browseFileSystem(path = '', mode = 'folders') {
   const response = await api.get('/files/browse', {
     params: { path: path || undefined, mode },

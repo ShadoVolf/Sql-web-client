@@ -9,6 +9,7 @@ import FileConverter from './pages/FileConverter.jsx';
 import FileArchive from './pages/FileArchive.jsx';
 import SpecArchive from './pages/SpecArchive.jsx';
 import PsiArchive from './pages/PsiArchive.jsx';
+import QccViewer from './pages/QccViewer.jsx';
 import Files from './pages/Files.jsx';
 import FileSourcesView from './pages/FileSourcesView.jsx';
 import HttpFiles from './pages/HttpFiles.jsx';
@@ -66,6 +67,7 @@ export default function App() {
             <Route path="/file-sources" element={<FileSourcesView />} />
             <Route path="/file-bridge" element={<FileBridge />} />
             <Route path="/file-convert" element={<FileConverter />} />
+            <Route path="/qcc-viewer" element={<QccViewer />} />
             <Route path="/driver-write" element={<DriverWrite />} />
             <Route path="/jobs" element={<Jobs />} />
             <Route path="/sync" element={<Syncs />} />

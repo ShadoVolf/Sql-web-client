@@ -17,6 +17,7 @@ const sections = [
   { to: '/spec-archive', label: 'Архив спецификаций' },
   { to: '/psi-archive', label: 'Архив ПСИ | Протоколы' },
   { to: '/file-sources', label: 'Файлы просмотр' },
+  { to: '/qcc-viewer', label: 'QCC — настройки и спецификации' },
   { to: '/file-bridge', label: 'Файл ↔ БД' },
   { to: '/file-convert', label: 'Конвертер файлов' },
   { to: '/driver-write', label: 'Запись файлов' },
