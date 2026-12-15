@@ -29,6 +29,49 @@
 
 ### Исправлено
 
+- build(pyinstaller): исправлена exe-сборка - предупреждения
+  `collect_data_files/collect_dynamic_libs - skipping ... as it is not a
+  package` для apscheduler/passlib/ibm_db и неработающий в бандле драйвер
+  Db2 (2026-12-15, ветка feat/table-designer, issue #72). Диагностика:
+  PyInstaller печатает это предупреждение в двух неразличимых случаях -
+  (а) пакета НЕТ в окружении сборки, (б) пакет установлен как top-level
+  модуль (не каталог-пакет); у apscheduler/passlib случай (а) означал,
+  что exe не запустится вовсе (app/main.py импортирует планировщик и
+  авторизацию при старте), а ibm_db - всегда случай (б): это top-level
+  C-расширение (ibm_db.cpXXX-win_amd64.pyd + ibm_db_dbi.py), рядом с
+  которым лежат каталоги clidriver/ (клиентские библиотеки Db2, ~84 МБ)
+  и certs/, поэтому collect_all собирал только имя модуля, а clidriver
+  не попадал в exe никогда; кроме того, путь clidriver/bin в обычном
+  Python регистрирует _ibm_db_register_dll.py через .pth-файл
+  ibm_db_dll.pth из комплекта ibm_db (>= 3.4), а в exe .pth-файлы не
+  выполняются. Исправления в backend/sqlweb.spec: (1) проверка
+  обязательных пакетов (fastapi, uvicorn, sqlalchemy, apscheduler,
+  passlib, anyio, tzdata, pydantic, pydantic-settings, PyJWT) до
+  начала анализа - при отсутствии сборка прерывается с понятной
+  ошибкой «pip install -r requirements.txt» вместо молчаливого
+  предупреждения и сломанного exe; (2) опциональные пакеты
+  (pymssql, access_parser, psutil, websockets, httptools,
+  python_multipart, ibm_db) при отсутствии дают явное предупреждение
+  spec с указанием, какая функция будет недоступна; (3) clidriver/
+  и certs/ собираются вручную из каталога пакета ibm_db, путь
+  clidriver/bin в exe регистрирует новый runtime hook
+  backend/pyi_rth_ibm_db.py (os.add_dll_directory + PATH, как в
+  _ibm_db_register_dll.py из wheel); (4) добавлен hidden import
+  ibm_db_otel - C-расширение импортирует его динамически через
+  PyImport_ImportModule при ibm_db.connect, статический анализ это
+  не видит (без него подключение к Db2 в exe падает с
+  «No module named 'ibm_db_otel'» - обнаружено дым-тестом).
+  Проверено полной сборкой в чистом окружении (Linux, Python 3.12,
+  PyInstaller 6.22.3, полный requirements.txt + ibm_db 3.4):
+  предупреждений «as it is not a package» - 0, clidriver (121 МБ)
+  и certs в dist/SqlWebClient/_internal, дым-тест замороженного
+  сервера - GET /api/health 200, POST /api/auth/login 200 (JWT),
+  POST /api/connections/test к Db2 - драйверная ошибка
+  SQL30082N от IBM CLI (клиентские библиотеки в бандле работают,
+  ошибка сети/учетных данных, а не сборки), планировщик запущен.
+  Документация: docs/build-exe.md (новое руководство: окружение,
+  состав бандла, нормальные/ненормальные предупреждения, дым-тест,
+  частые ошибки), README (вариант 3, таблица документации).
 - Баг-фикс 3 задачи 22: кириллица в ссылках скачивания - UTF-8
   percent-кодирование (RFC 3986), а не cp1251 (2026-12-15, ветка
   feat/table-designer). Дефект из отчета: файлы без русских букв

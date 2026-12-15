@@ -117,7 +117,8 @@ ODBC Driver 18 для окружений, где он уже установле�
 ### Вариант 3. exe (PyInstaller, Windows)
 
 Сборка выполняется командой из `.github/workflows/release.yml` (job «exe»,
-без Node.js) либо вручную на Windows:
+без Node.js) либо вручную на Windows (полное руководство -
+[docs/build-exe.md](docs/build-exe.md)):
 
 ```powershell
 pip install -r backend/requirements.txt ibm_db pyinstaller
@@ -126,14 +127,25 @@ Copy-Item ..\frontend\dist dist\SqlWebClient\frontend-dist -Recurse
 # dist/SqlWebClient/SqlWebClient.exe; config.ini и data/ создаются рядом с exe при первом запуске
 ```
 
+Сборка требует полный набор requirements.txt: spec проверяет обязательные
+пакеты (fastapi, uvicorn, sqlalchemy, apscheduler, passlib, anyio, tzdata,
+pydantic, pydantic-settings, PyJWT) до начала анализа и прерывает сборку с
+понятной ошибкой, если что-то отсутствует - без них exe не запустился бы
+вообще (раньше это выглядело как молчаливые предупреждения
+`collect_data_files/collect_dynamic_libs - skipping ... as it is not a
+package` для apscheduler/passlib/ibm_db и неработающий exe).
+
 Состав exe фиксирует backend/sqlweb.spec: драйверы СУБД (pymssql - MSSQL
 по умолчанию, access_parser - чтение .mdb без Access Database Engine,
-psutil - монитор ресурсов; ibm_db с клиентскими библиотеками - при
-наличии пакета в окружении сборки), транспорт uvicorn[standard]
-(websockets для /api/ws, httptools), разбор multipart-форм
-(python-multipart) и база часовых поясов tzdata для планировщика (в
-Windows нет системной зоны zoneinfo). pyodbc не нужен: pymssql говорит с
-MSSQL по протоколу TDS и не требует Microsoft ODBC Driver.
+psutil - монитор ресурсов; ibm_db - при наличии пакета в окружении сборки
+в бандл кладутся клиентские библиотеки clidriver/ и certs/, путь
+clidriver/bin регистрирует runtime hook pyi_rth_ibm_db.py, а
+динамический импорт ibm_db_otel включен явно), транспорт
+uvicorn[standard] (websockets для /api/ws, httptools), разбор
+multipart-форм (python-multipart) и база часовых поясов tzdata для
+планировщика (в Windows нет системной зоны zoneinfo). pyodbc не нужен:
+pymssql говорит с MSSQL по протоколу TDS и не требует Microsoft ODBC
+Driver.
 
 Статика фронтенда ищется рядом с exe в каталоге `frontend-dist`
 (backend/sqlweb.spec ее не включает - скопируйте frontend/dist из репозитория,
@@ -235,6 +247,7 @@ reverse proxy (см. [docs/security.md](docs/security.md)).
 | [docs/psi-archive.md](docs/psi-archive.md) | архив ПСИ | Протоколы: перенос выбранных протоколов psidata/psidatatemp в архив и возврат |
 | [docs/qcc-viewer.md](docs/qcc-viewer.md) | просмотр файлов QCC: настройки (Setup) в форме «Параметр \| Значение» и спецификации (Tests) |
 | [docs/upgrade.md](docs/upgrade.md) | обновление версий, резервное копирование служебной БД, восстановление |
+| [docs/build-exe.md](docs/build-exe.md) | сборка exe (PyInstaller): окружение, состав бандла, предупреждения сборки, дым-тест, частые ошибки |
 | [docs/security.md](docs/security.md) | безопасность: ключи, JWT, HTTPS, роли |
 | [docs/testing.md](docs/testing.md) | тесты: юнит, интеграционные, нагрузочные, stability, soak |
 | [docs/schema.sql](docs/schema.sql) | DDL служебных таблиц |

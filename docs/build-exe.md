@@ -1,0 +1,121 @@
+# Сборка exe (PyInstaller, Windows)
+
+Руководство по сборке Windows-версии сервера Sql-web-client в один каталог
+`dist/SqlWebClient/` с исполняемым `SqlWebClient.exe`. Состав бандла
+фиксирует `backend/sqlweb.spec` (issue #72), релизная сборка выполняется
+автоматически (`.github/workflows/release.yml`, job «exe»).
+
+## 1. Подготовка окружения
+
+Сборка требует **полный** набор runtime-зависимостей плюс PyInstaller.
+Используйте чистую виртуальную среду, чтобы состав exe не зависел от
+случайных пакетов системного Python:
+
+```powershell
+python -m venv .venv-build
+.venv-build\Scripts\activate
+pip install -r backend/requirements.txt ibm_db pyinstaller
+```
+
+Обязательные пакеты (без них exe не запустится - приложение импортирует
+их при старте: `app/main.py` -> планировщик APScheduler, авторизация
+passlib/PyJWT, движки SQLAlchemy, config pydantic-settings):
+
+- `fastapi`, `uvicorn`, `sqlalchemy`, `apscheduler`, `passlib`, `anyio`,
+  `tzdata`, `pydantic`, `pydantic-settings`, `PyJWT` - все входят в
+  `backend/requirements.txt`;
+
+`backend/sqlweb.spec` проверяет их наличие до начала сборки: если пакет
+отсутствует, сборка прерывается с понятной ошибкой вида
+
+```
+[sqlweb.spec] ОШИБКА СБОРКИ: пакет 'apscheduler' не установлен в
+окружении сборки. Без него exe не запустится: приложение импортирует его
+при старте.
+[sqlweb.spec] Полный набор зависимостей: pip install -r backend/requirements.txt
+```
+
+Опциональные пакеты: при их отсутствии spec печатает предупреждение в лог
+(сборка продолжается, соответствующая функция будет недоступна в exe):
+
+- `pymssql` (MSSQL), `access_parser` (.mdb/.accdb), `psutil` (монитор
+  ресурсов), `websockets`/`httptools` (uvicorn[standard]),
+  `python_multipart` (загрузка файлов) - входят в `requirements.txt`;
+- `ibm_db` (IBM Db2) - в `requirements.txt` не входит, ставится отдельно
+  для релиза, как в `release.yml`.
+
+## 2. Сборка
+
+```powershell
+cd backend
+pyinstaller sqlweb.spec --noconfirm
+# результат: backend/dist/SqlWebClient/SqlWebClient.exe
+```
+
+Файлы рядом с exe (schema.sql и собранная статика фронтенда в spec не
+входят; `release.yml` делает это автоматически):
+
+```powershell
+cd ..
+Copy-Item docs\schema.sql backend\dist\SqlWebClient\docs\schema.sql
+Copy-Item frontend\dist backend\dist\SqlWebClient\frontend-dist -Recurse
+Copy-Item backend\config.ini.example backend\dist\SqlWebClient\config.ini.example
+```
+
+Каталог `tools/` копируется release.yml рядом с exe (нативный экспорт .mdb).
+
+## 3. Что кладет spec в бандл
+
+| Что | Как | Кому |
+| --- | --- | --- |
+| `uvicorn`, `sqlalchemy`, `apscheduler`, `passlib`, `anyio`, `tzdata` целиком (модули + данные) | `collect_all` | динамические импорты (диалекты SQLAlchemy, циклы событий uvicorn), часовые пояса zoneinfo |
+| `app.*` | `collect_submodules` + явные hidden imports (`app.main`, `app.api`, `app.db.adapters`) | запуск через `uvicorn.run("app.main:app")` |
+| лениво импортируемые драйверы: `pymssql`, `access_parser`, `psutil`, `websockets`, `httptools`, `python_multipart` (+ алиас `multipart`) | явные hidden imports | импорты внутри функций статический анализ видит не всегда |
+| `clidriver/` (клиентские библиотеки Db2, ~84 МБ) и `certs/` | вручную из каталога пакета `ibm_db` | драйвер Db2 (Этап 23) |
+| `ibm_db_otel` | явный hidden import | OTEL-контекст соединений: C-расширение импортирует его динамически через `PyImport_ImportModule` при `ibm_db.connect` - без него подключение к Db2 в exe падает с `No module named 'ibm_db_otel'` |
+| `pyi_rth_ibm_db.py` (runtime hook) | `runtime_hooks` | в обычном Python путь к `clidriver/bin` регистрирует `_ibm_db_register_dll.py` через `.pth`-файл `ibm_db_dll.pth` из комплекта ibm_db (>= 3.4); в exe `.pth` не выполняется, поэтому hook повторяет регистрацию: `os.add_dll_directory(clidriver/bin)` + PATH (Windows), LD_LIBRARY_PATH (Linux) - без него загрузка `DB2CLI64.dll` падает с WinError 126 |
+
+## 4. Предупреждения в логе сборки
+
+**Нормальные** (ожидаемы, на работу exe не влияют):
+
+- `WARNING: Hidden import "pysqlite2" not found!`,
+  `WARNING: Hidden import "MySQLdb" not found!` - зондирование диалектов
+  SQLAlchemy (приложение использует PyMySQL/pymssql/sqlite3);
+- `WARNING: Failed to collect submodules for 'sqlalchemy.ext.asyncio'`
+  (нет greenlet) - асинхронный SQLAlchemy приложением не используется;
+- платформенные `missing module` в `warn-sqlweb.txt` (user32, ole32 и
+  т.п. - системные библиотеки Windows).
+
+**Ненормальные**:
+
+- предупреждения `collect_data_files/collect_dynamic_libs - skipping
+  ... as it is not a package` для `apscheduler`/`passlib`/`ibm_db` из
+  старых сборок означали: PyInstaller не различает «пакета нет» и «это
+  top-level модуль». В spec это устранено - вместо них печатается
+  `[sqlweb.spec] ПРЕДУПРЕЖДЕНИЕ/ОШИБКА СБОРКИ` с именем пакета и
+  назначением. Если видите `ОШИБКА СБОРКИ` - установите пакет и
+  пересоберите; exe без обязательных пакетов не запускается вовсе.
+
+## 5. Дым-тест собранного exe
+
+1. Запустите `dist/SqlWebClient/SqlWebClient.exe` - создаются `config.ini`
+   и `data/` рядом с exe, сервер на порту из config.ini (по умолчанию 8000).
+2. `GET /api/health` -> `{"status":"ok",...}`.
+3. `POST /api/auth/login` (`{"login":"admin","password":"admin"}`) -> JWT -
+   passlib/bcrypt и PyJWT работают.
+4. В логе: `Планировщик запущен` (apscheduler + tzdata), `psutil=True`.
+5. Проверка Db2 (если ibm_db был установлен): страница «Подключения» -
+   «Проверить связь» к любому Db2-серверу. Драйверные ошибки
+   (`SQL30082N`, `SQL30081N`) означают, что клиентские библиотеки
+   работают - ошибка сети/учетных данных, а не сборки. Раньше на этом
+   месте было `No module named 'ibm_db_otel'` или падение загрузки DLL.
+
+## 6. Частые ошибки сборки
+
+| Ошибка | Причина | Решение |
+| --- | --- | --- |
+| `ОШИБКА СБОРКИ: пакет 'X' не установлен` | неполный набор зависимостей (например, ставили пакеты вручную, а не из requirements.txt) | `pip install -r backend/requirements.txt` |
+| `ПРЕДУПРЕЖДЕНИЕ: пакет 'ibm_db' не установлен` | драйвер Db2 не ставили - это опция | `pip install ibm_db`, если нужен Db2 в exe |
+| `нет каталога clidriver` | поврежденная установка ibm_db | `pip install --force-reinstall ibm_db` |
+| exe не стартует, в логе `ModuleNotFoundError` | собирали не из чистого окружения / вручную удаляли пакеты | пересоберите по разделам 1-2 |

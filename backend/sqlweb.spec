@@ -4,20 +4,106 @@
 # В FROZEN-режиме сервер ищет docs/schema.sql и frontend-dist/ рядом с exe
 # (см. app/core/config.py), их копирует .github/workflows/release.yml.
 #
+# Диагностика окружения сборки (исправление ложных предупреждений
+# "collect_data_files/collect_dynamic_libs - skipping ... as it is not a
+# package" для apscheduler/passlib/ibm_db, issue #72):
+# - PyInstaller печатает это предупреждение в двух неразличимых случаях:
+#   (а) пакета НЕТ в окружении сборки, (б) пакет установлен как top-level
+#   модуль (не каталог-пакет). У apscheduler/passlib случай (а) означает,
+#   что exe не запустится вовсе (app/main.py импортирует планировщик и
+#   авторизацию при старте), поэтому такие сборки пресекаются с понятной
+#   ошибкой вместо криптчных предупреждений;
+# - ibm_db - всегда случай (б): это top-level C-расширение
+#   (ibm_db.cpXXX-win_amd64.pyd / .so + ibm_db_dbi.py), а рядом лежат
+#   каталоги clidriver/ (клиентские библиотеки Db2) и certs/. collect_all
+#   для него собирает только имя модуля, а clidriver не попадал в exe
+#   никогда; кроме того, путь clidriver/bin в обычном Python регистрирует
+#   _ibm_db_register_dll.py через ibm_db_dll.pth, а в exe .pth-файлы не
+#   выполняются. Поэтому clidriver/certs собираются вручную, а регистрацию
+#   повторяет runtime hook pyi_rth_ibm_db.py (см. runtime_hooks ниже).
+#
 # Проверено сборкой и дым-тестом замороженного сервера: GET /api/health,
 # POST /api/auth/login (JWT), multipart-загрузка .mdb в /api/file-convert
-# (python_multipart + access_parser), GET /api/http-servers (задача 17).
+# (python_multipart + access_parser), GET /api/http-servers (задача 17);
+# clidriver Db2 подтвержден в dist/SqlWebClient/_internal (issue #72).
+
+import importlib.util
+import os
+import sys
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
+
+def module_info(name):
+    """(установлен, это_пакет, путь_модуля) без импорта самого модуля.
+
+    Зеркало логики PyInstaller is_package(): отсутствующий модуль и
+    top-level модуль (spec.submodule_search_locations пуст) - не пакет.
+    """
+    try:
+        spec = importlib.util.find_spec(name)
+    except Exception:
+        return (False, False, None)
+    if spec is None or (spec.origin is None and not spec.submodule_search_locations):
+        return (False, False, None)
+    is_package = bool(spec.submodule_search_locations)
+    return (True, is_package, spec.origin)
+
+
+def build_error(message):
+    """Прервать сборку с понятным сообщением (вместо сломанного exe)."""
+    raise SystemExit(
+        "\n\n[sqlweb.spec] ОШИБКА СБОРКИ: " + message
+        + "\n[sqlweb.spec] Полный набор зависимостей: "
+        + "pip install -r backend/requirements.txt\n"
+    )
+
+
+def build_warning(message):
+    """Предупреждение, видное в логе сборки (сборка продолжается)."""
+    print("\n[sqlweb.spec] ПРЕДУПРЕЖДЕНИЕ: " + message + "\n", file=sys.stderr)
+
+
 datas = []
 binaries = []
+
 # uvicorn.run("app.main:app") импортирует приложение по имени - нужен явный
 # hidden import; uvicorn/sqlalchemy/apscheduler грузят модули динамически
 # (диалекты, циклы событий), поэтому собираются целиком
 hiddenimports = ["app.main", "app.api", "app.db.adapters"]
 
-for package in ("uvicorn", "sqlalchemy", "apscheduler", "passlib", "anyio"):
+# --- Обязательные пакеты: без них замороженный сервер не запустится ---
+# app/main.py при старте импортирует fastapi, sqlalchemy (движки),
+# apscheduler (app/services/scheduler.py), passlib (app/core/auth.py),
+# pydantic/pydantic-settings (config), PyJWT (decode_access_token);
+# anyio - транспорт starlette/uvicorn; tzdata - база часовых поясов
+# zoneinfo: на Windows системной базы нет, без нее планировщик падает
+# с ZoneInfoNotFoundError. Отсутствие любого из них в окружении сборки -
+# ошибка сборки с понятным текстом (раньше это было молчаливое
+# "skipping data collection ... as it is not a package" и неработающий exe).
+REQUIRED_PACKAGES = (
+    "fastapi",
+    "uvicorn",
+    "sqlalchemy",
+    "apscheduler",
+    "passlib",
+    "anyio",
+    "tzdata",
+    "pydantic",
+    "pydantic_settings",
+    "jwt",  # PyJWT
+)
+for package in REQUIRED_PACKAGES:
+    installed, _, _ = module_info(package)
+    if not installed:
+        build_error(
+            f"пакет '{package}' не установлен в окружении сборки. "
+            "Без него exe не запустится: приложение импортирует его при старте."
+        )
+
+# collect_all для пакетов, которые грузят модули динамически (или содержат
+# данные: tzdata - файлы зон). Все они обязательны и проверены выше.
+for package in ("uvicorn", "sqlalchemy", "apscheduler", "passlib", "anyio", "tzdata"):
     pkg_datas, pkg_binaries, pkg_hidden = collect_all(package)
     datas += pkg_datas
     binaries += pkg_binaries
@@ -26,9 +112,26 @@ for package in ("uvicorn", "sqlalchemy", "apscheduler", "passlib", "anyio"):
 hiddenimports += collect_submodules("app")
 
 # --- Драйверы и библиотеки, импортируемые ЛЕНИВО (внутри функций) ---
-# Анализ PyInstaller видит такие импорты не всегда, поэтому фиксируем явно;
-# при отсутствии пакета в окружении сборки запись лишь даст предупреждение
-# в warn-файле и не сломает сборку:
+# Анализ PyInstaller видит такие импорты не всегда, поэтому фиксируем явно.
+# Пакеты опциональны для сборки: без пакета соответствующая функция
+# недоступна в exe (приложение вернет понятную ошибку драйвера), сборка
+# продолжается с предупреждением в логе.
+OPTIONAL_PACKAGES = {
+    "pymssql": "MSSQL - драйвер по умолчанию (Этап 22), app/db/adapters/mssql.py",
+    "access_parser": "чистый Python-парсер .mdb/.accdb (Этап 16), mdb_adapter.py",
+    "psutil": "монитор ресурсов (опционален, Этап 12)",
+    "websockets": "uvicorn[standard]: транспорт WebSocket (/api/ws)",
+    "httptools": "uvicorn[standard]: HTTP-парсер",
+    "python_multipart": "starlette: разбор multipart-форм (загрузка файлов)",
+}
+for package, purpose in OPTIONAL_PACKAGES.items():
+    installed, _, _ = module_info(package)
+    if not installed:
+        build_warning(
+            f"пакет '{package}' не установлен в окружении сборки - "
+            f"в exe будет недоступно: {purpose}."
+        )
+
 hiddenimports += [
     "pymssql",  # MSSQL - драйвер по умолчанию (Этап 22), app/db/adapters/mssql.py
     "access_parser",  # чистый Python-парсер .mdb/.accdb (Этап 16), mdb_adapter.py
@@ -39,19 +142,59 @@ hiddenimports += [
     "multipart",  # прежнее имя пакета python-multipart (алиас до 0.0.20)
 ]
 
-# --- Опциональные пакеты: собираются, только если установлены ---
-# tzdata - база часовых поясов для zoneinfo: на Windows системной базы нет,
-# без tzdata в exe планировщик (app/services/scheduler.py, ZoneInfo) падает
-# с ZoneInfoNotFoundError. ibm_db/ibm_db_dbi - драйвер Db2 (Этап 23): ставится
-# для Windows-релиза (.github/workflows/release.yml), collect_all тащит и
-# клиентские библиотеки clidriver из каталога пакета. При отсутствии пакета
-# collect_all - no-op c предупреждением, сборка продолжается.
-for optional in ("tzdata", "ibm_db"):
-    opt_datas, opt_binaries, opt_hidden = collect_all(optional)
-    datas += opt_datas
-    binaries += opt_binaries
-    hiddenimports += opt_hidden
-hiddenimports += ["ibm_db_dbi"]  # DBI-слой Db2 (import в app/db/adapters/db2.py)
+# --- IBM Db2 (Этап 23): драйвер ibm_db, опционален в окружении сборки ---
+# ibm_db - НЕ пакет, а top-level C-расширение: в site-packages лежат
+# ibm_db.cpXXX-win_amd64.pyd (Linux: ibm_db.cpython-XXX.so), ibm_db_dbi.py
+# и рядом каталоги clidriver/ (клиентские библиотеки Db2, ~84 МБ) и certs/.
+# collect_all('ibm_db') здесь бесполезен (собирает только имя модуля,
+# предупреждение "as it is not a package"), поэтому все собираем вручную.
+ibm_installed, ibm_is_package, ibm_origin = module_info("ibm_db")
+if ibm_installed:
+    if ibm_is_package or ibm_origin is None:
+        # Неожиданная раскладка (пакет вместо top-level модуля): оставляем
+        # collect_all как страховку, clidriver соберется из каталога пакета.
+        ibm_datas, ibm_binaries, ibm_hidden = collect_all("ibm_db")
+        datas += ibm_datas
+        binaries += ibm_binaries
+        hiddenimports += ibm_hidden
+    else:
+        ibm_dir = os.path.dirname(os.path.abspath(ibm_origin))
+        # 1. Клиентские библиотеки Db2: весь каталог clidriver как данные
+        # (бинарники внутри будут найдены загрузчиком через runtime hook
+        # pyi_rth_ibm_db.py, который регистрирует clidriver/bin в PATH и
+        # os.add_dll_directory - аналог _ibm_db_register_dll.py из wheel).
+        clidriver_dir = os.path.join(ibm_dir, "clidriver")
+        if os.path.isdir(clidriver_dir):
+            datas.append((clidriver_dir, "clidriver"))
+        else:
+            build_warning(
+                f"у пакета ibm_db ({ibm_dir}) нет каталога clidriver - "
+                "подключение к Db2 из exe будет недоступно. Переустановите: "
+                "pip install --force-reinstall ibm_db"
+            )
+        # 2. Сертификаты TLS (certs/ibm_certs.pem) для защищенных соединений.
+        certs_dir = os.path.join(ibm_dir, "certs")
+        if os.path.isdir(certs_dir):
+            datas.append((certs_dir, "certs"))
+        # 3. Спутниковые бинарники рядом с модулем (ibm_db.dll у старых
+        # версий); сам C-расширение включит анализ по hiddenimports.
+        for fname in sorted(os.listdir(ibm_dir)):
+            lower = fname.lower()
+            if lower.startswith("ibm_db") and lower.endswith((".dll", ".pyd", ".so")):
+                binaries.append((os.path.join(ibm_dir, fname), "."))
+    hiddenimports += ["ibm_db", "ibm_db_dbi"]
+    # ibm_db_otel: C-расширение импортирует его динамически через
+    # PyImport_ImportModule при установке соединения (OTEL-контекст,
+    # apply_otel_context) - статический анализ это не видит, без
+    # hidden import подключение к Db2 в exe падает с
+    # "No module named 'ibm_db_otel'" (проверено дым-тестом, issue #72).
+    hiddenimports += ["ibm_db_otel"]
+else:
+    build_warning(
+        "пакет 'ibm_db' не установлен в окружении сборки - в exe будет "
+        "недоступно: драйвер IBM Db2 (app/db/adapters/db2.py). Для сборки "
+        "с Db2: pip install ibm_db (как в .github/workflows/release.yml)."
+    )
 
 a = Analysis(
     ["run.py"],
@@ -60,7 +203,7 @@ a = Analysis(
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],
-    runtime_hooks=[],
+    runtime_hooks=["pyi_rth_ibm_db.py"],
     excludes=["tkinter"],
     noarchive=False,
 )
