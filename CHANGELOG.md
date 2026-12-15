@@ -6,6 +6,37 @@
 
 ### Добавлено
 
+- Сборка exe без IDE одной командой: build_exe.bat (PyInstaller) и
+  build_nuitka.cmd (Nuitka standalone) в корне репозитория
+  (2026-12-15, ветка feat/table-designer). Повод: рассинхрон окружений
+  сборки - pyinstaller запускался из глобального Python на C:
+  (`C:\...\Python312`), в то время как pip ставил пакеты в venv проекта
+  на другом диске (`D:\Python\Client\Sql-web-client`): «Requirement
+  already satisfied» относится к venv, а сборка падала с «пакет
+  'apscheduler' не установлен в окружении сборки». Оба скрипта создают
+  изолированный venv `.venv-build` в корне из найденного Python 3.11+
+  (`py -3`, иначе `python`, с проверкой версии) и выполняют все вызовы
+  pip/python только через `.venv-build\Scripts\python.exe` - PATH и
+  активные venv на сборку больше не влияют, проектный venv и
+  глобальный Python не затрагиваются. build_exe.bat: установка
+  requirements.txt + pyinstaller + ibm_db, PyInstaller
+  (backend/sqlweb.spec), копирование рядом с exe того же состава, что
+  release.yml (docs/schema.sql, frontend-dist, config.ini.example,
+  README.md, tools/), напоминание сделать git pull, если sqlweb.spec в
+  локальной копии устарел (нет ensure_packages), режим clean;
+  переводы строк CRLF (*.bat/*.cmd зафиксированы в .gitattributes).
+  build_nuitka.cmd: тот же venv, Nuitka standalone с набором пакетов,
+  зеркалящим sqlweb.spec (--assume-yes-for-downloads для авто-установки
+  C-компилятора MinGW64, --lto=no для скорости первой сборки, условный
+  --include-package=multipart), входная точка backend/nuitka_main.py -
+  run.py + регистрация clidriver Db2 из каталога сборки (аналог runtime
+  hook pyi_rth_ibm_db.py; sys.frozen выставляется явно при
+  `__compiled__`, чтобы config.py резолвил config.ini/schema.sql/
+  frontend-dist рядом с exe как в PyInstaller); clidriver копируется в
+  dist из ibm_db в .venv-build. Результаты (.venv-build/,
+  backend/dist-nuitka/) в .gitignore. Документация: docs/build-exe.md,
+  раздел 1 и таблица частых ошибок (раздел 7).
+
 - Вкладка «QCC — настройки и спецификации» (2026-12-15, ветка
   feat/table-designer): просмотр файлов контроля качества кристаллов
   .qcc (базы Access, установки PK408) в форме таблицы настроек и
@@ -41,7 +72,7 @@
   access_parser -> access-parser). Ошибка сборки остается только если
   pip не удался (нет сети/доступа к PyPI). Опциональные пакеты
   доустанавливаются так же, ibm_db не доустанавливается намеренно
-  (~84 МБ clidriver). Документация: docs/build-exe.md, раздел 1.
+  (~84 МБ clidriver). Документация: docs/build-exe.md, раздел 2.
 - лог: поток «ERROR access_parser: Error while parsing MSysObjects
   table chunk.» при открытии .mdb/.accdb воспринимался как поломка базы
   (2026-12-15, ветка feat/table-designer). Разбор исходников

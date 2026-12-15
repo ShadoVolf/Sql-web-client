@@ -1,15 +1,61 @@
-# Сборка exe (PyInstaller, Windows)
+# Сборка exe (PyInstaller / Nuitka, Windows)
 
 Руководство по сборке Windows-версии сервера Sql-web-client в один каталог
 `dist/SqlWebClient/` с исполняемым `SqlWebClient.exe`. Состав бандла
 фиксирует `backend/sqlweb.spec` (issue #72), релизная сборка выполняется
-автоматически (`.github/workflows/release.yml`, job «exe»).
+автоматически (`.github/workflows/release.yml`, job «exe»). Для сборки
+без IDE служат скрипты `build_exe.bat` (PyInstaller) и `build_nuitka.cmd`
+(Nuitka) в корне репозитория - раздел 1.
 
-## 1. Подготовка окружения
+## 1. Быстрая сборка одной командой (build_exe.bat / build_nuitka.cmd)
+
+Скрипты в корне репозитория собирают exe без IDE и без ручной подготовки
+окружения. Изолированный venv `.venv-build` в корне создается сам из
+найденного Python 3.11+ (`py -3`, иначе `python`, с проверкой версии):
+
+```bat
+build_exe.bat          :: PyInstaller: backend\dist\SqlWebClient\SqlWebClient.exe
+build_exe.bat clean    :: удалить .venv-build и результаты сборки PyInstaller
+build_nuitka.cmd       :: Nuitka standalone: backend\dist-nuitka\nuitka_main.dist\SqlWebClient.exe
+build_nuitka.cmd clean
+```
+
+Скрипты закрывают типовой сценарий, в котором сборка падала с «пакет
+'apscheduler' не установлен в окружении сборки» при рассинхроне дисков:
+`pyinstaller` запускался из глобального Python на C: (`C:\...\Python312`),
+а `pip install` ставил пакеты в venv проекта на другом диске
+(например `D:\Python\Client\Sql-web-client`) - «Requirement already
+satisfied» относится к venv, а сборка идет по глобальному окружению.
+build_exe.bat и build_nuitka.cmd никогда не полагаются на PATH и активные
+venv: каждый вызов pip/python идет через `.venv-build\Scripts\python.exe`,
+поэтому в сборку попадает ровно то окружение, куда скрипт поставил
+`requirements.txt + pyinstaller + ibm_db` (для Nuitka - `+ nuitka`).
+
+После сборки скрипт копирует рядом с exe тот же состав, что и
+`release.yml`: `docs\schema.sql`, `frontend-dist\` (статика коммитится в
+репозиторий), `config.ini.example`, `README.md`, `tools\` (нативный
+экспорт .mdb). Если `backend\sqlweb.spec` в локальной копии устарел
+(в нем нет проверки `ensure_packages`), скрипт напоминает сделать
+`git pull` - сборка при этом все равно проходит на зависимостях из
+шага 3.
+
+**build_nuitka.cmd** собирает тот же сервер компилятором Nuitka
+(standalone). Точка входа - `backend/nuitka_main.py`: это `run.py` плюс
+регистрация клиентских библиотек Db2 из каталога сборки (аналог runtime
+hook `pyi_rth_ibm_db.py`; при запуске исходником из backend файл ведет
+себя как `run.py`). Первый запуск долгий (15-45 минут): Nuitka скачивает
+C-компилятор (MinGW64) и компилирует Python в C; `--lto=no` заметно
+сокращает время сборки ценой размера/скорости exe. Набор включаемых
+пакетов зеркалирует `sqlweb.spec` (раздел 4). clidriver копируется в
+dist из пакета `ibm_db` в `.venv-build`; регистрация в путях поиска DLL
+происходит при старте exe. Повторные сборки быстрее за счет ccache.
+
+## 2. Подготовка окружения (вручную)
 
 Сборка требует **полный** набор runtime-зависимостей плюс PyInstaller.
 Используйте чистую виртуальную среду, чтобы состав exe не зависел от
-случайных пакетов системного Python:
+случайных пакетов системного Python (build_exe.bat делает это же
+автоматически):
 
 ```powershell
 python -m venv .venv-build
@@ -62,7 +108,7 @@ spec печатает предупреждение в лог (сборка пр�
   локальной дымовой сборки он обычно не нужен): для сборки с Db2
   установите его заранее, как в `release.yml`.
 
-## 2. Сборка
+## 3. Сборка
 
 ```powershell
 cd backend
@@ -82,7 +128,7 @@ Copy-Item backend\config.ini.example backend\dist\SqlWebClient\config.ini.exampl
 
 Каталог `tools/` копируется release.yml рядом с exe (нативный экспорт .mdb).
 
-## 3. Что кладет spec в бандл
+## 4. Что кладет spec в бандл
 
 | Что | Как | Кому |
 | --- | --- | --- |
@@ -93,7 +139,7 @@ Copy-Item backend\config.ini.example backend\dist\SqlWebClient\config.ini.exampl
 | `ibm_db_otel` | явный hidden import | OTEL-контекст соединений: C-расширение импортирует его динамически через `PyImport_ImportModule` при `ibm_db.connect` - без него подключение к Db2 в exe падает с `No module named 'ibm_db_otel'` |
 | `pyi_rth_ibm_db.py` (runtime hook) | `runtime_hooks` | в обычном Python путь к `clidriver/bin` регистрирует `_ibm_db_register_dll.py` через `.pth`-файл `ibm_db_dll.pth` из комплекта ibm_db (>= 3.4); в exe `.pth` не выполняется, поэтому hook повторяет регистрацию: `os.add_dll_directory(clidriver/bin)` + PATH (Windows), LD_LIBRARY_PATH (Linux) - без него загрузка `DB2CLI64.dll` падает с WinError 126 |
 
-## 4. Предупреждения в логе сборки
+## 5. Предупреждения в логе сборки
 
 **Нормальные** (ожидаемы, на работу exe не влияют):
 
@@ -115,7 +161,7 @@ Copy-Item backend\config.ini.example backend\dist\SqlWebClient\config.ini.exampl
   назначением. Если видите `ОШИБКА СБОРКИ` - установите пакет и
   пересоберите; exe без обязательных пакетов не запускается вовсе.
 
-## 5. Дым-тест собранного exe
+## 6. Дым-тест собранного exe
 
 1. Запустите `dist/SqlWebClient/SqlWebClient.exe` - создаются `config.ini`
    и `data/` рядом с exe, сервер на порту из config.ini (по умолчанию 8000).
@@ -129,11 +175,12 @@ Copy-Item backend\config.ini.example backend\dist\SqlWebClient\config.ini.exampl
    работают - ошибка сети/учетных данных, а не сборки. Раньше на этом
    месте было `No module named 'ibm_db_otel'` или падение загрузки DLL.
 
-## 6. Частые ошибки сборки
+## 7. Частые ошибки сборки
 
 | Ошибка | Причина | Решение |
 | --- | --- | --- |
-| `ОШИБКА СБОРКИ: пакет 'X' не установлен` | неполный набор зависимостей (например, ставили пакеты вручную, а не из requirements.txt) | `pip install -r backend/requirements.txt` |
+| `ОШИБКА СБОРКИ: пакет 'X' не установлен`, хотя `pip install X` отвечает «Requirement already satisfied» | pyinstaller и pip работают в разных окружениях: venv проекта на другом диске (например D:), а pyinstaller запускается из глобального Python на C: | собирайте через `build_exe.bat` из корня репозитория - он ставит зависимости в изолированный `.venv-build` и запускает PyInstaller только через `.venv-build\Scripts\python.exe` (раздел 1) |
+| `ОШИБКА СБОРКИ: пакет 'X' не установлен` | неполный набор зависимостей (например, ставили пакеты вручную, а не из requirements.txt) | `pip install -r backend/requirements.txt` (или просто `build_exe.bat` - раздел 1) |
 | `ПРЕДУПРЕЖДЕНИЕ: пакет 'ibm_db' не установлен` | драйвер Db2 не ставили - это опция | `pip install ibm_db`, если нужен Db2 в exe |
 | `нет каталога clidriver` | поврежденная установка ibm_db | `pip install --force-reinstall ibm_db` |
 | exe не стартует, в логе `ModuleNotFoundError` | собирали не из чистого окружения / вручную удаляли пакеты | пересоберите по разделам 1-2 |
