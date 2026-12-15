@@ -13,7 +13,14 @@
 #   модуль (не каталог-пакет). У apscheduler/passlib случай (а) означает,
 #   что exe не запустится вовсе (app/main.py импортирует планировщик и
 #   авторизацию при старте), поэтому такие сборки пресекаются с понятной
-#   ошибкой вместо криптчных предупреждений;
+#   ошибкой вместо криптных предупреждений;
+# - отсутствующие пакеты spec сначала пытается ДОУСТАНОВИТЬ сам через
+#   pip (sys.executable -m pip install) - pyinstaller исполняет spec тем
+#   же интерпретатором, которым запущен, поэтому установка попадает в
+#   то же окружение; автоустановка закрывает типовой сценарий «запустил
+#   pyinstaller в свежем venv/системном Python - получил ошибку про
+#   apscheduler». Если pip не удался (нет сети/доступа к PyPI), сборка
+#   прерывается прежней понятной ошибкой с ручной командой;
 # - ibm_db - всегда случай (б): это top-level C-расширение
 #   (ibm_db.cpXXX-win_amd64.pyd / .so + ibm_db_dbi.py), а рядом лежат
 #   каталоги clidriver/ (клиентские библиотеки Db2) и certs/. collect_all
@@ -22,17 +29,63 @@
 #   _ibm_db_register_dll.py через ibm_db_dll.pth, а в exe .pth-файлы не
 #   выполняются. Поэтому clidriver/certs собираются вручную, а регистрацию
 #   повторяет runtime hook pyi_rth_ibm_db.py (см. runtime_hooks ниже).
+#   ibm_db не доустанавливается автоматически: пакет тянет ~84 МБ
+#   clidriver, для локальной дымовой сборки он обычно не нужен.
 #
 # Проверено сборкой и дым-тестом замороженного сервера: GET /api/health,
 # POST /api/auth/login (JWT), multipart-загрузка .mdb в /api/file-convert
 # (python_multipart + access_parser), GET /api/http-servers (задача 17);
 # clidriver Db2 подтвержден в dist/SqlWebClient/_internal (issue #72).
 
+import importlib
 import importlib.util
 import os
+import subprocess
 import sys
 
 from PyInstaller.utils.hooks import collect_all, collect_submodules
+
+# Имена модулей, у которых имя пакета на PyPI отличается (pip бы нормализовал
+# регистр и дефисы, но не эти случаи); 'jwt' на PyPI - вообще другой пакет.
+PIP_NAME_OVERRIDES = {
+    "jwt": "PyJWT",
+    "pydantic_settings": "pydantic-settings",
+    "pymysql": "PyMySQL",
+    "access_parser": "access-parser",
+}
+
+
+def pip_name(module):
+    """Имя пакета на PyPI по имени импортируемого модуля."""
+    return PIP_NAME_OVERRIDES.get(module, module)
+
+
+def ensure_packages(modules):
+    """Доустановить отсутствующие пакеты в окружение сборки через pip.
+
+    Возвращает список модулей, которые остались отсутствующими после
+    попытки. Ошибка pip (нет сети, нет доступа к PyPI) не прерывает сборку:
+    вызывающая сторона сама решает - обязательный пакет дает build_error,
+    опциональный печатает предупреждение.
+    """
+    if not modules:
+        return []
+    names = [pip_name(m) for m in modules]
+    print(
+        "\n[sqlweb.spec] В окружении сборки отсутствуют пакеты: "
+        + ", ".join(names) + ". Автоустановка через pip ..."
+    )
+    try:
+        subprocess.check_call(
+            [sys.executable, "-m", "pip", "install", "--disable-pip-version-check"]
+            + names
+        )
+    except Exception as exc:  # noqa: BLE001 - любая ошибка pip = ручная установка
+        print(f"[sqlweb.spec] pip install не удался: {exc}", file=sys.stderr)
+    # Появившиеся пакеты нужно увидеть importlib: сбрасываем кэши поиска
+    # (FileFinder кэширует содержимое каталогов site-packages).
+    importlib.invalidate_caches()
+    return [m for m in modules if not module_info(m)[0]]
 
 
 def module_info(name):
@@ -109,12 +162,15 @@ REQUIRED_PACKAGES = (
     "dbf",  # app/db/adapters/dbf_adapter.py (top-level, adapters/__init__)
     "openpyxl",  # app/services/export.py (top-level через api/logs, api/queries)
 )
-for package in REQUIRED_PACKAGES:
-    installed, _, _ = module_info(package)
-    if not installed:
+missing_required = [p for p in REQUIRED_PACKAGES if not module_info(p)[0]]
+if missing_required:
+    missing_required = ensure_packages(missing_required)
+    if missing_required:
         build_error(
-            f"пакет '{package}' не установлен в окружении сборки. "
-            "Без него exe не запустится: приложение импортирует его при старте."
+            f"пакет(ы) '{', '.join(pip_name(p) for p in missing_required)}' "
+            "не установлен(ы) в окружении сборки даже после автоустановки "
+            "pip (нет сети или доступа к PyPI?). Без них exe не запустится: "
+            "приложение импортирует их при старте. Установите вручную."
         )
 
 # collect_all для пакетов, которые грузят модули динамически (или содержат
@@ -147,13 +203,14 @@ OPTIONAL_PACKAGES = {
     "httptools": "uvicorn[standard]: HTTP-парсер",
     "python_multipart": "starlette: разбор multipart-форм (загрузка файлов)",
 }
-for package, purpose in OPTIONAL_PACKAGES.items():
-    installed, _, _ = module_info(package)
-    if not installed:
-        build_warning(
-            f"пакет '{package}' не установлен в окружении сборки - "
-            f"в exe будет недоступно: {purpose}."
-        )
+missing_optional = [p for p in OPTIONAL_PACKAGES if not module_info(p)[0]]
+if missing_optional:
+    missing_optional = ensure_packages(missing_optional)
+for package in missing_optional:
+    build_warning(
+        f"пакет '{package}' не установлен в окружении сборки (автоустановка "
+        f"pip не удалась) - в exe будет недоступно: {OPTIONAL_PACKAGES[package]}."
+    )
 
 hiddenimports += [
     "pymssql",  # MSSQL - драйвер по умолчанию (Этап 22), app/db/adapters/mssql.py

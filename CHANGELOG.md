@@ -29,6 +29,20 @@
 
 ### Исправлено
 
+- build(pyinstaller): сборка обрывалась ошибкой «пакет 'apscheduler' не
+  установлен в окружении сборки», если pyinstaller запущен в venv/Python
+  без runtime-зависимостей (2026-12-15, ветка feat/table-designer).
+  sqlweb.spec теперь сначала сам доустанавливает отсутствующие пакеты
+  через `sys.executable -m pip install` (pyinstaller исполняет spec тем
+  же интерпретатором, которым запущен, поэтому установка попадает в то
+  же окружение; уже установленные пакеты не трогаются - без --upgrade,
+  имена модулей переводятся в имена пакетов PyPI: jwt -> PyJWT,
+  pydantic_settings -> pydantic-settings, pymysql -> PyMySQL,
+  access_parser -> access-parser). Ошибка сборки остается только если
+  pip не удался (нет сети/доступа к PyPI). Опциональные пакеты
+  доустанавливаются так же, ibm_db не доустанавливается намеренно
+  (~84 МБ clidriver). Документация: docs/build-exe.md, раздел 1.
+
 - build(pyinstaller): exe падал при запуске с `ModuleNotFoundError: No
   module named 'pydantic_settings'` (2026-12-15, ветка
   feat/table-designer, issue #79). Причина: сборка spec a401560
