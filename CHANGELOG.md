@@ -42,6 +42,21 @@
   pip не удался (нет сети/доступа к PyPI). Опциональные пакеты
   доустанавливаются так же, ibm_db не доустанавливается намеренно
   (~84 МБ clidriver). Документация: docs/build-exe.md, раздел 1.
+- лог: поток «ERROR access_parser: Error while parsing MSysObjects
+  table chunk.» при открытии .mdb/.accdb воспринимался как поломка базы
+  (2026-12-15, ветка feat/table-designer). Разбор исходников
+  access-parser 0.0.6 показал: сообщение пишется в parse_lvprop() при
+  неразобранном куске доп. метаданных LvProp (форматы колонок), который
+  библиотека сама пропускает, - данные таблиц парсятся штатно; строка
+  «INFO access_parser: DataBase version 0» означает Jet 3 (Access 97):
+  VERSION_3 = 0x00, а не «версия не распознана». В app/core/logging.py
+  добавлен AccessParserNoiseFilter (подключается в setup_logging к
+  logger'у access_parser): первое вхождение некритичного сообщения
+  понижается до WARNING с пояснением, повторы подавляются (каждый 25-й
+  печатается со счетчиком), «DataBase version 0» снабжается
+  расшифровкой «(Jet 3 / Access 97)»; прочие записи access_parser
+  проходят без изменений. Тесты: tests/unit/test_logging_noise.py,
+  7 тестов.
 
 - build(pyinstaller): exe падал при запуске с `ModuleNotFoundError: No
   module named 'pydantic_settings'` (2026-12-15, ветка
