@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import get_settings
+from app.models.http_servers import HttpFileItem
 
 
 # --------------------------------------------------------------------------
@@ -52,6 +53,37 @@ def _prepare_measure_db(path: Path) -> None:
                 VALUES
                 ('112226', 'msk_name_1001.db', '2024-05-01 10:00:00', '192.168.1.50', 0),
                 ('112225', 'msk_name_1000.db', '2024-04-28 09:30:00', '192.168.1.50', 1);
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _prepare_measure_db_numeric(path: Path) -> None:
+    """База, где Machine и dater - числа (как MSSQL: Machine INTEGER = 8).
+
+    Регрессия задачи 21: раньше числовая Установка ломала список файлов
+    ошибкой pydantic string_type (int вместо str).
+    """
+    conn = sqlite3.connect(path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE files (
+                ID      INTEGER PRIMARY KEY,
+                Name    TEXT NOT NULL,
+                dater   INTEGER,
+                Size    INTEGER,
+                Machine INTEGER,
+                Path    TEXT,
+                Archive INTEGER DEFAULT 0
+            );
+            INSERT INTO files (ID, Name, dater, Size, Machine, Path, Archive)
+                VALUES
+                (112226, 'msk_name_1001.db', 20240501, 20480, 8, 'Archives/2024/05', 0),
+                (112225, 'msk_name_1000.db', 20240428, 10240, 8, 'Archives/2024/04', 1),
+                (112224, 'old_file.db',      NULL,     512,   NULL, 'Archives/2024/04', 0);
             """
         )
         conn.commit()
@@ -317,6 +349,61 @@ def test_list_db_files_and_check_in_db(
     )
     assert by_id.json()["exists"] is True
     assert by_id.json()["file_log_rows"][0]["name"] == "msk_name_1000.db"
+
+
+def test_list_db_files_numeric_machine_and_date(
+    client: TestClient, tmp_path: Path
+) -> None:
+    """Задача 21: Machine/dater - числа в БД -> в ответе строки, не 500.
+
+    Раньше падало pydantic ValidationError string_type (machine=8, int),
+    воспроизводит GET /api/http-servers/files из баг-репорта.
+    """
+    measure_db = tmp_path / "measure_numeric.db"
+    _prepare_measure_db_numeric(measure_db)
+    conn_id = client.post(
+        "/api/connections",
+        json={"name": "измерения", "kind": "sqlite", "params": {"file_path": str(measure_db)}},
+    ).json()["id"]
+
+    listing = client.get(
+        "/api/http-servers/files",
+        params={"connection_id": conn_id, "page_size": 10},
+    )
+    assert listing.status_code == 200
+    body = listing.json()
+    assert body["total"] == 3
+    by_name = {item["name"]: item for item in body["items"]}
+    # число 8 приходит строкой, NULL остается None
+    assert by_name["msk_name_1001.db"]["machine"] == "8"
+    assert by_name["msk_name_1001.db"]["date"] == "20240501"
+    assert by_name["old_file.db"]["machine"] is None
+    assert by_name["old_file.db"]["date"] is None
+
+    # сортировка по числовой Установке (desc: числа, затем NULL) не ломается
+    machine_sorted = client.get(
+        "/api/http-servers/files",
+        params={"connection_id": conn_id, "sort": "machine", "sort_order": "desc"},
+    )
+    assert machine_sorted.status_code == 200
+    assert [item["machine"] for item in machine_sorted.json()["items"]] == ["8", "8", None]
+
+
+def test_http_file_item_coerces_numeric_columns() -> None:
+    """Схема HttpFileItem сама приводит числа к строке (machine=8, int)."""
+    item = HttpFileItem(
+        file_id=112226, name="msk_name_1001.db", date=20240501, machine=8, archive=0
+    )
+    assert item.machine == "8"
+    assert item.date == "20240501"
+
+    empty = HttpFileItem(machine=None, date=None)
+    assert empty.machine is None
+    assert empty.date is None
+
+    text = HttpFileItem(machine="W2200-1", date="2024-05-01 10:00:00")
+    assert text.machine == "W2200-1"
+    assert text.date == "2024-05-01 10:00:00"
 
 
 # --------------------------------------------------------------------------

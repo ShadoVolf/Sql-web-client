@@ -468,22 +468,27 @@ def list_db_files(
     for row in result.rows:
         file_name = str(cell(row, name_col) or "")
         file_path = str(cell(row, path_col) or "") if path_col else ""
+        date_value = cell(row, date_col) if date_col else None
         size_value = cell(row, size_col) if size_col else None
+        machine_value = cell(row, machine_col) if machine_col else None
         size_kb: float | None = None
         if size_value is not None:
             try:
                 size_kb = round(float(size_value) / 1024, 1)
             except (TypeError, ValueError):
                 size_kb = None
+        # Установка (Machine) и дата изменения бывают числовыми в БД
+        # (MSSQL: Machine INTEGER = 8), а HttpFileItem ждет строку (задача 21):
+        # приводим на месте, None не трогаем - как Name и Path
         items.append(
             {
                 "file_id": None if id_col is None else cell(row, id_col),
                 "name": file_name,
                 "path": file_path,
-                "date": cell(row, date_col) if date_col else None,
+                "date": None if date_value is None else str(date_value),
                 "size": size_value,
                 "size_kb": size_kb,
-                "machine": cell(row, machine_col) if machine_col else None,
+                "machine": None if machine_value is None else str(machine_value),
                 "archive": cell(row, archive_col) if archive_col else None,
                 "download_url": build_download_url(base_url, file_path, file_name) if base_url else "",
             }

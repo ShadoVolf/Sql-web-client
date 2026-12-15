@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class HttpServerCreate(BaseModel):
@@ -70,6 +70,18 @@ class HttpFileItem(BaseModel):
     machine: str | None = None
     archive: Any = None
     download_url: str = ""
+
+    @field_validator("date", "machine", mode="before")
+    @classmethod
+    def _coerce_text_columns(cls, value: Any) -> Any:
+        """Колонки «Установка» (Machine/Machine_Type) и дата изменения
+        (dater/Date) в разных БД бывают числовыми (MSSQL: Machine INTEGER = 8),
+        а pydantic v2 не приводит int к str автоматически - раньше числовое
+        значение ломало GET /api/http-servers/files ошибкой string_type
+        (задача 21). Нестрочные значения приводятся к строке, None не меняется."""
+        if value is None or isinstance(value, str):
+            return value
+        return str(value)
 
 
 class HttpFilesListResponse(BaseModel):

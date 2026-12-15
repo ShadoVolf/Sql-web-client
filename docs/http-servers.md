@@ -59,6 +59,13 @@
 `Name`. Имя таблицы переопределяется параметром `file_meta_table`
 (по умолчанию `files`).
 
+Значения колонок **Установка** (`Machine`/`Machine_Type`) и **дата
+изменения** (`dater`/`Date`) всегда возвращаются строками: в разных БД эти
+колонки бывают числовыми (MSSQL: `Machine INTEGER`), числа приводятся к
+строке (`8` -> `"8"`), `NULL` остается `null` (задача 21: раньше числовая
+колонка `Machine` ломала `GET /api/http-servers/files` ошибкой 500
+pydantic `string_type` - pydantic v2 не приводит int к str сам).
+
 ## 3. Скачивание, распаковка, подключение источников
 
 Скачивание повторяет защиту загрузки .mdb (Этап 16):
@@ -150,4 +157,4 @@
 | `frontend/src/api/httpServers.js` | REST-клиент |
 | `frontend/src/components/HttpServersPanel.jsx` | карточка на странице «Настройки» |
 | `frontend/src/pages/HttpFiles.jsx` | вкладка «Файлы с HTTP-сервера» |
-| `backend/tests/unit/test_http_servers.py` | тесты (7 сценариев) |
+| `backend/tests/unit/test_http_servers.py` | тесты (9 сценариев) |
