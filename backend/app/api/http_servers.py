@@ -210,9 +210,10 @@ async def api_list_db_files(
 
     Если задан server_id, каждая строка содержит готовую ссылку на
     скачивание <base_url>/<Path>/<имя-до-точки>.zip (построена по колонкам
-    Path и Name; без Path - <base_url>/Archive/<установка>/<имя-до-точки>.zip,
-    установка - machine_name из machines по числовому Machine или
-    нечисловое Machine, задача 22) и имя установки в machine_name.
+    Path и Name; без Path - <base_url>/Archive/<Dir>/<имя-до-точки>.zip,
+    папка архива - machines.Dir по числовому Machine: Dir - папка на
+    сервере, Name - только подпись в machine_name) и имя установки в
+    machine_name (machines.Name, как GetMachineByID в колонке «Установка»).
     """
     pool_manager = _get_pool_manager(request)
 
@@ -312,9 +313,9 @@ async def api_download_file(
     и подключает распакованные файлы как источники данных.
 
     Ссылка строится как в списке файлов: <base_url>/<Path>/<Name>.zip,
-    без Path - <base_url>/Archive/<установка>/<Name>.zip, где установка -
-    machine_name (machines по числовому Machine, как GetMachineByID) или
-    нечисловое Machine (задача 22).
+    без Path - <base_url>/Archive/<Dir>/<Name>.zip, где папка архива -
+    machines.Dir по числовому Machine (Name - только подпись «Установка»;
+    при заданном connection_id машины читаются из выбранной БД).
 
     При заданном connection_id дополнительно проверяет наличие файла в
     выбранной БД (журнал saunders + таблица files) - итог в поле db_check.
@@ -341,7 +342,6 @@ async def api_download_file(
                         path=payload.path,
                         file_id=payload.file_id,
                         machine=payload.machine or "",
-                        machine_name=payload.machine_name or "",
                         adapter=db,
                         kind=with_adapter.kind,
                         database=payload.database,
@@ -355,7 +355,6 @@ async def api_download_file(
             path=payload.path,
             file_id=payload.file_id,
             machine=payload.machine or "",
-            machine_name=payload.machine_name or "",
             connect=payload.connect,
         )
 

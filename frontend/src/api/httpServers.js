@@ -101,16 +101,16 @@ export async function checkFileInDb({ connectionId, database, name, fileId }) {
 
 // Скачать выбранный файл с сервера приложений, распаковать zip и подключить
 // распакованные файлы как источники данных; connectionId задает БД для
-// проверки наличия файла (db_check в ответе); machine/machineName -
-// Установка строки таблицы Files: без Path ссылка строится как
-// <base_url>/Archive/<установка>/<маска>.zip (задача 22)
+// проверки наличия файла (db_check в ответе); machine - Установка строки
+// таблицы Files (значение колонки Machine): без Path ссылка строится как
+// <base_url>/Archive/<Dir>/<маска>.zip, где Dir - папка архива из
+// machines (Name - только подпись «Установка», Dir - папка на сервере)
 export async function downloadArchiveFile({
   serverId,
   name,
   path,
   fileId,
   machine,
-  machineName,
   connectionId,
   database,
   connect = true,
@@ -120,7 +120,6 @@ export async function downloadArchiveFile({
     path: path || '',
     file_id: fileId !== undefined && fileId !== null ? String(fileId) : null,
     machine: machine !== undefined && machine !== null ? String(machine) : null,
-    machine_name: machineName || null,
     connection_id: connectionId || null,
     database: database || null,
     connect,

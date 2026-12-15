@@ -16,19 +16,26 @@ import {
 // - список файлов берется из таблицы Files выбранной БД (ID, Название,
 //   Дата изменения, Размер, Установка, Path - как ArchiveData.getTable);
 // - колонка «Установка» показывает имя установки: machine_name из таблицы
-//   machines по числовому Machine (как GetMachineByID в ArchiveFiles.jsp:
-//   Machine = 8 -> Saunders2), нечисловое Machine - как есть;
+//   machines по числовому Machine (machines.Name, как GetMachineByID в
+//   ArchiveFiles.jsp: Machine = 8 -> Saunders2), нечисловое Machine -
+//   как есть;
 // - колонка «Ссылка» - прямая ссылка на zip-архив файла, как колонка
 //   «Ссылка» в ArchiveFiles.jsp: с Path - <base_url>/<Path>/<Name>.zip
-//   (Path из БД пишется двойными слэшами «//Archive//<сервер>» в
+//   (Path из БД пишется двойными слэшами «//Archive//<Dir>» в
 //   CompressFile.WriteToArchiveTable, ссылка нормализуется -
 //   http://mes1:8080/Archive/Saunders1/261225_L.zip); без Path (таблица
-//   files Main колонки Path не имеет) - <base_url>/Archive/<установка>/
-//   <имя-до-точки>.zip, как складывает файлы CompressFile.addMask по маске
-//   Files.getMask: 151226ch2.mdb -> http://mes1:8080/Archive/Saunders2/
-//   151226ch2.zip (задача 22); открывается в новой вкладке браузером,
-//   как «Скачать» в Main - авторизация на сайте не нужна: в web.xml Main
-//   нет security-constraint, архив отдается как статика;
+//   files Main колонки Path не имеет) - <base_url>/Archive/<Dir>/
+//   <имя-до-точки>.zip, где Dir - папка архива машины из machines
+//   (updateServerDir -> CompressFile: Dir не Name - Name = «W2200(72739)»
+//   это подпись, Dir = «W2200» - папка на сервере: 141226-2ch1.mdb ->
+//   http://mes1:8080/Archive/W2200/141226-2ch1.zip); кириллица в имени
+//   кодируется байтами cp1251, как браузер на странице Main
+//   (Windows-1251): послб -> %EF%EE%F1%EB%E1; открывается в новой вкладке
+//   браузером, как «Скачать» в Main - авторизация на сайте не нужна:
+//   в web.xml Main нет security-constraint, архив /Archive/... отдается
+//   как статика (ссылки, открытые прямо в браузере, не проверяются;
+//   при отказе сервера «Скачать и подключить» повторяет запрос с UTF-8
+//   кодировкой - Tomcat 8 по умолчанию декодирует URI как UTF-8);
 // - выбранный файл скачивается с сервера приложений по той же ссылке,
 //   распаковывается (zip) и подключается как источник данных
 //   (.db - SQLite, .dbf/.mdt - DBF, .mdb - Access);
@@ -227,7 +234,6 @@ export default function HttpFiles() {
         path: file.path,
         fileId: file.file_id,
         machine: file.machine,
-        machineName: file.machine_name,
         connectionId,
         database,
         connect: true,
