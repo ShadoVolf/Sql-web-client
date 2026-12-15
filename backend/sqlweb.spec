@@ -276,6 +276,36 @@ else:
         "с Db2: pip install ibm_db (как в .github/workflows/release.yml)."
     )
 
+# --- Стаб стабильного ABI (python3.dll) и CRT-рантайм: не-системные DLL ---
+# Расширения, собранные под стабильный ABI (PEP-384) - например _rust.pyd
+# из cryptography и _bcrypt.pyd из bcrypt (колеса cp311-abi3-win_amd64) -
+# линкуются против python3.dll, тонкого форвардера к python312.dll. Это НЕ
+# системная DLL: в чистой Windows ее нет, она обязана лежать в бандле рядом
+# с python312.dll. У cryptography 51.0.1 (декабрь 2026) таблица импортов
+# _rust.pyd: python3.dll, VCRUNTIME140.dll и системные библиотеки
+# (bcrypt/CRYPT32/WS2_32/ADVAPI32/USER32/KERNEL32/ntdll/api-ms-win-crt-*),
+# OpenSSL вшит статически. Если стаб не попал в бандл, exe падает при
+# импорте _rust: "ImportError: DLL load failed while importing _rust: Не
+# найден указанный модуль" (воспроизведено на сборке 2026-12-15 из
+# .venv-build, exe стартовал и падал до поднятия сервера). Автоанализ
+# зависимостей PyInstaller рассчитывает разрешить python3.dll из
+# sys.base_prefix, но не гарантирует этого (venv-особенности,
+# embeddable-сборки Python) - укладываем стаб и CRT-рантайм явно. На
+# POSIX у PEP-384 отдельного стаба нет (libpython3.X.so собирается
+# анализом), ветка только для Windows.
+if sys.platform.startswith("win"):
+    for runtime_dll in ("python3.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
+        runtime_path = os.path.join(sys.base_prefix, runtime_dll)
+        if os.path.isfile(runtime_path):
+            binaries.append((runtime_path, "."))
+        else:
+            build_warning(
+                f"в базовом окружении Python ({sys.base_prefix}) нет "
+                f"{runtime_dll} - ABI3-расширения (cryptography/_rust, "
+                "bcrypt) могут не загрузиться в exe. Нужен полный CPython "
+                "с python.org (не embeddable-дистрибутив)."
+            )
+
 a = Analysis(
     ["run.py"],
     pathex=["."],
@@ -306,6 +336,30 @@ if missing_in_graph:
         "проверьте установку (pip install -r backend/requirements.txt), "
         "версию PyInstaller и warn-файл сборки."
     )
+
+# --- Проверка бинарников бандла: стаб ABI3 и CRT-рантайм (Windows) ---
+# a.pure (выше) отвечает за модули Python, но импорт _rust.pyd падает и при
+# отсутствии зависимой DLL. python3.dll - не системная библиотека: если ее
+# нет в бандле, "DLL load failed while importing _rust" гарантирован
+# (см. комментарий перед Analysis). Сверяем фактический состав a.binaries
+# и прерываем сборку с понятным текстом вместо сломанного exe.
+if sys.platform.startswith("win"):
+    bundled_dlls = {os.path.basename(dest) for dest, _src in a.binaries}
+    missing_dlls = [
+        dll
+        for dll in ("python3.dll", "vcruntime140.dll")
+        if dll not in bundled_dlls
+    ]
+    if missing_dlls:
+        build_error(
+            "PyInstaller не включил в bundle обязательные DLL: "
+            + ", ".join(missing_dlls)
+            + " - ABI3-расширения (cryptography/_rust, bcrypt) в exe не "
+            "загрузятся ('DLL load failed while importing _rust'). "
+            "Базовый интерпретатор сборки должен быть полным CPython с "
+            "python.org (build_exe.bat находит его сам и создает "
+            ".venv-build от него)."
+        )
 
 pyz = PYZ(a.pure)
 

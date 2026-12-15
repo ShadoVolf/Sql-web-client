@@ -60,6 +60,26 @@
 
 ### Исправлено
 
+- запуск exe падал при импорте cryptography: «ImportError: DLL load
+  failed while importing _rust: Не найден указанный модуль»
+  (2026-12-15, ветка feat/table-designer). Причина: `_rust.pyd`
+  (cryptography 51, колесо cp311-abi3-win_amd64) и `_bcrypt.pyd`
+  (bcrypt) собираются под стабильный ABI (PEP-384) и линкуются против
+  `python3.dll` - тонкого форвардера к `python312.dll`; это не системная
+  DLL, и если она не попала в бандл, LoadLibrary расширения падает
+  именно с «DLL load failed». Сборка exe при этом проходит успешно,
+  падение - при старте сервера до поднятия порта. Таблица импортов
+  проверена на реальном колесе cryptography 51.0.1 (objdump): python3.dll,
+  VCRUNTIME140.dll и системные bcrypt/CRYPT32/WS2_32/ADVAPI32/USER32/
+  KERNEL32/ntdll/api-ms-win-crt-*; OpenSSL вшит статически (отдельных
+  libssl/libcrypto в колесе нет). sqlweb.spec укладывает `python3.dll`,
+  `vcruntime140.dll` и `vcruntime140_1.dll` в бандл явно из
+  `sys.base_prefix` (ветка только для Windows; отсутствующий файл -
+  предупреждение сборки) и после Analysis проверяет фактический состав
+  `a.binaries`: нет `python3.dll`/`vcruntime140.dll` - сборка прерывается
+  с понятным текстом вместо сломанного exe. Проверено полной сборкой и
+  дым-тестом замороженного сервера (cryptography 51.0.1): GET /api/health,
+  POST /api/auth/login (bcrypt+JWT), «Планировщик запущен».
 - build(pyinstaller): сборка обрывалась ошибкой «пакет 'apscheduler' не
   установлен в окружении сборки», если pyinstaller запущен в venv/Python
   без runtime-зависимостей (2026-12-15, ветка feat/table-designer).

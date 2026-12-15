@@ -136,6 +136,7 @@ Copy-Item backend\config.ini.example backend\dist\SqlWebClient\config.ini.exampl
 | `app.*` | `collect_submodules` + явные hidden imports (`app.main`, `app.api`, `app.db.adapters`) | запуск через `uvicorn.run("app.main:app")` |
 | лениво импортируемые драйверы: `pymssql`, `access_parser`, `psutil`, `websockets`, `httptools`, `python_multipart` (+ алиас `multipart`) | явные hidden imports | импорты внутри функций статический анализ видит не всегда |
 | `clidriver/` (клиентские библиотеки Db2, ~84 МБ) и `certs/` | вручную из каталога пакета `ibm_db` | драйвер Db2 (Этап 23) |
+| `python3.dll` + `vcruntime140.dll`/`vcruntime140_1.dll` (Windows) | явно из `sys.base_prefix` + пост-проверка `a.binaries` | ABI3-расширения (`_rust.pyd` cryptography 51, `_bcrypt.pyd` bcrypt) линкуются против стаба PEP-384 `python3.dll` - это НЕ системная DLL, без нее в exe `DLL load failed while importing _rust` (раздел 7) |
 | `ibm_db_otel` | явный hidden import | OTEL-контекст соединений: C-расширение импортирует его динамически через `PyImport_ImportModule` при `ibm_db.connect` - без него подключение к Db2 в exe падает с `No module named 'ibm_db_otel'` |
 | `pyi_rth_ibm_db.py` (runtime hook) | `runtime_hooks` | в обычном Python путь к `clidriver/bin` регистрирует `_ibm_db_register_dll.py` через `.pth`-файл `ibm_db_dll.pth` из комплекта ibm_db (>= 3.4); в exe `.pth` не выполняется, поэтому hook повторяет регистрацию: `os.add_dll_directory(clidriver/bin)` + PATH (Windows), LD_LIBRARY_PATH (Linux) - без него загрузка `DB2CLI64.dll` падает с WinError 126 |
 
@@ -179,6 +180,7 @@ Copy-Item backend\config.ini.example backend\dist\SqlWebClient\config.ini.exampl
 
 | Ошибка | Причина | Решение |
 | --- | --- | --- |
+| exe стартует и сразу падает: `ImportError: DLL load failed while importing _rust: Не найден указанный модуль` | ABI3-стаб `python3.dll` (PEP-384) не попал в бандл: расширения cryptography (`_rust.pyd`) и bcrypt (`_bcrypt.pyd`) линкуются против него. Сборка exe при этом проходит успешно, падение - при старте до поднятия порта | обновите репозиторий (`git pull`) и пересоберите `build_exe.bat`: spec укладывает стаб и CRT-рантайм из `sys.base_prefix` явно и прерывает сборку, если DLL не собралась (2026-12-15) |
 | `ОШИБКА СБОРКИ: пакет 'X' не установлен`, хотя `pip install X` отвечает «Requirement already satisfied» | pyinstaller и pip работают в разных окружениях: venv проекта на другом диске (например D:), а pyinstaller запускается из глобального Python на C: | собирайте через `build_exe.bat` из корня репозитория - он ставит зависимости в изолированный `.venv-build` и запускает PyInstaller только через `.venv-build\Scripts\python.exe` (раздел 1) |
 | `ОШИБКА СБОРКИ: пакет 'X' не установлен` | неполный набор зависимостей (например, ставили пакеты вручную, а не из requirements.txt) | `pip install -r backend/requirements.txt` (или просто `build_exe.bat` - раздел 1) |
 | `ПРЕДУПРЕЖДЕНИЕ: пакет 'ibm_db' не установлен` | драйвер Db2 не ставили - это опция | `pip install ibm_db`, если нужен Db2 в exe |
