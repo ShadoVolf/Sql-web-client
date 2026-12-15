@@ -119,11 +119,20 @@ ODBC Driver 18 для окружений, где он уже установле�
 без Node.js) либо вручную на Windows:
 
 ```powershell
-pip install -r backend/requirements.txt pyodbc ibm_db pyinstaller
+pip install -r backend/requirements.txt ibm_db pyinstaller
 cd backend && pyinstaller sqlweb.spec
 Copy-Item ..\frontend\dist dist\SqlWebClient\frontend-dist -Recurse
 # dist/SqlWebClient/SqlWebClient.exe; config.ini и data/ создаются рядом с exe при первом запуске
 ```
+
+Состав exe фиксирует backend/sqlweb.spec: драйверы СУБД (pymssql - MSSQL
+по умолчанию, access_parser - чтение .mdb без Access Database Engine,
+psutil - монитор ресурсов; ibm_db с клиентскими библиотеками - при
+наличии пакета в окружении сборки), транспорт uvicorn[standard]
+(websockets для /api/ws, httptools), разбор multipart-форм
+(python-multipart) и база часовых поясов tzdata для планировщика (в
+Windows нет системной зоны zoneinfo). pyodbc не нужен: pymssql говорит с
+MSSQL по протоколу TDS и не требует Microsoft ODBC Driver.
 
 Статика фронтенда ищется рядом с exe в каталоге `frontend-dist`
 (backend/sqlweb.spec ее не включает - скопируйте frontend/dist из репозитория,

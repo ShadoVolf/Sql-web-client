@@ -328,6 +328,30 @@
   dbf, W2200 -> sqlite, неизвестный тип, неизвестный формат). Полный
   прогон: 621 тест, 0 падений.
 
+- Подготовка sqlweb.spec (PyInstaller) к exe-сборке ветки feat/table-designer
+  (2026-12-15). Спецификация фиксирует явно лениво импортируемые модули,
+  которые статический анализ PyInstaller может пропустить: pymssql (драйвер
+  MSSQL по умолчанию, Этап 22), access_parser (чтение .mdb/.accdb, Этап
+  16), psutil (монитор ресурсов, Этап 12), websockets/httptools
+  (uvicorn[standard]: транспорт WebSocket /api/ws и HTTP-парсер),
+  python_multipart + прежний алиас multipart (starlette: разбор
+  multipart-форм - загрузка .mdb/.dbf/файлов измерений). Условный
+  collect_all добавлен для tzdata (база часовых поясов zoneinfo: на Windows
+  системной базы нет, и планировщик без tzdata внутри exe падает с
+  ZoneInfoNotFoundError) и ibm_db/ibm_db_dbi с клиентскими библиотеками
+  clidriver (Db2, ставится только для Windows-релиза release.yml; при
+  отсутствии пакета - no-op с предупреждением). tzdata перенесен из
+  транзитивных зависимостей (APScheduler -> tzlocal -> tzdata только на
+  Windows) в requirements.txt - сборка exe больше не зависит от случайного
+  набора установленных пакетов. README: исправлена команда ручной сборки
+  exe (pyodbc удален - драйвером MSSQL по умолчанию стал pymssql, Этап 22)
+  и описан состав бандла. Спецификация проверена полной сборкой и
+  дым-тестом замороженного сервера (Linux): GET /api/health, POST
+  /api/auth/login (JWT), multipart-загрузка .mdb в /api/file-convert с
+  конвертацией в CSV (python_multipart + access_parser), GET
+  /api/http-servers (задача 17), psutil=True в мониторе ресурсов; в
+  warn-файле нет критичных missing module.
+
 
 ### Исправлено
 

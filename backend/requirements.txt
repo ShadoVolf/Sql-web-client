@@ -6,6 +6,11 @@ gunicorn>=22.0
 pydantic>=2.7
 pydantic-settings>=2.3
 
+# База часовых поясов для zoneinfo (планировщик, Этап 5): в Linux есть
+# системная /usr/share/zoneinfo, а Windows-сборке exe (sqlweb.spec) пакет
+# tzdata нужен внутри бандла - без него ZoneInfoNotFoundError
+tzdata>=2024.1
+
 # Служебная БД и работа с СУБД
 SQLAlchemy>=2.0
 PyMySQL>=1.1
