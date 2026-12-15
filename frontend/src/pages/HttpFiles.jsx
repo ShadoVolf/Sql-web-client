@@ -15,8 +15,13 @@ import {
 //
 // - список файлов берется из таблицы Files выбранной БД (ID, Название,
 //   Дата изменения, Размер, Установка, Path - как ArchiveData.getTable);
-// - выбранный файл скачивается с сервера приложений по ссылке
-//   <base_url>/<Path>/<Name> (в Main - NPK2ServerConstants.FTP_PATH),
+// - колонка «Ссылка» - прямая ссылка <base_url>/<Path>/<Name>, как
+//   колонка «Ссылка» (<a href=FTP_PATH+Path+"/"+Name>Скачать</a>) в
+//   ArchiveFiles.jsp: Path из БД пишется двойными слэшами
+//   («//Archive//<сервер>» в CompressFile.WriteToArchiveTable), поэтому
+//   ссылка нормализуется - http://mes1:8080/Archive/Saunders1/261225_L.zip;
+//   открывается в новой вкладке браузером, как «Скачать» в Main;
+// - выбранный файл скачивается с сервера приложений по той же ссылке,
 //   распаковывается (zip) и подключается как источник данных
 //   (.db - SQLite, .dbf/.mdt - DBF, .mdb - Access);
 // - кнопка «Проверить в БД» ищет файл в выбранной БД (журнал saunders +
@@ -402,6 +407,7 @@ export default function HttpFiles() {
                     <th>Дата изменения</th>
                     <th>Размер</th>
                     <th>Установка</th>
+                    <th>Ссылка</th>
                     <th>Архив</th>
                     <th>В БД</th>
                     <th className="text-end">Действия</th>
@@ -422,6 +428,30 @@ export default function HttpFiles() {
                         <td className="small">{textValue(file.date)}</td>
                         <td className="small">{fileSizeText(file.size)}</td>
                         <td className="small">{textValue(file.machine)}</td>
+                        <td className="small">
+                          {file.download_url ? (
+                            <>
+                              <a
+                                href={file.download_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                title={`Открыть ${file.download_url} в новой вкладке, как «Скачать» в ArchiveFiles.jsp`}
+                              >
+                                Скачать
+                              </a>
+                              <div
+                                className="small text-muted text-break"
+                                title={file.download_url}
+                              >
+                                {file.download_url}
+                              </div>
+                            </>
+                          ) : (
+                            <span className="small text-muted" title="Выберите сервер приложений">
+                              —
+                            </span>
+                          )}
+                        </td>
                         <td>
                           {Number(file.archive) ? (
                             <span className="badge text-bg-secondary">в архиве</span>

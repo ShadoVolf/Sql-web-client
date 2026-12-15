@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import get_settings
 from app.models.http_servers import HttpFileItem
+from app.services.http_servers import build_download_url
 
 
 # --------------------------------------------------------------------------
@@ -404,6 +405,110 @@ def test_http_file_item_coerces_numeric_columns() -> None:
     text = HttpFileItem(machine="W2200-1", date="2024-05-01 10:00:00")
     assert text.machine == "W2200-1"
     assert text.date == "2024-05-01 10:00:00"
+
+
+def test_build_download_url_like_archive_files_jsp() -> None:
+    """Ссылка как в Main/ArchiveFiles.jsp: FTP_PATH + Path + "/" + Name.
+
+    Main пишет Path в archive_files двойными слэшами
+    («//Archive//<сервер>» в CompressFile.WriteToArchiveTable), ссылка
+    нужна вида http://mes1:8080/Archive/Saunders1/261225_L.zip.
+    """
+    # Пример из задачи: base_url + Path (Main) + Name
+    url = build_download_url("http://mes1:8080", "//Archive//Saunders1", "261225_L.zip")
+    assert url == "http://mes1:8080/Archive/Saunders1/261225_L.zip"
+
+    # base_url с завершающим слэшем не удваивает его
+    assert (
+        build_download_url("http://mes1:8080/", "//Archive//Saunders1", "261225_L.zip")
+        == url
+    )
+
+    # Path с обратными слэшами (Windows-стиль) - то же звено, что и браузер
+    assert (
+        build_download_url("http://mes1:8080", "\\\\Archive\\\\Saunders1", "261225_L.zip")
+        == url
+    )
+    assert (
+        build_download_url("http://mes1:8080", "\\Archive\\Saunders1", "261225_L.zip")
+        == url
+    )
+
+    # пустой Path - файл в корне сервера
+    assert (
+        build_download_url("http://mes1:8080", "", "261225_L.zip")
+        == "http://mes1:8080/261225_L.zip"
+    )
+
+    # пробелы и кириллица кодируются (quote), слэши Path остаются разделителями
+    assert (
+        build_download_url("http://mes1:8080", "//Archive//Saunders 1", "москва 1001.zip")
+        == "http://mes1:8080/Archive/Saunders%201/%D0%BC%D0%BE%D1%81%D0%BA%D0%B2%D0%B0%201001.zip"
+    )
+
+
+def test_download_url_in_files_listing_like_main(
+    client: TestClient, archive_server: str, tmp_path: Path
+) -> None:
+    """GET /files: download_url для Path в стиле Main (//Archive//<сервер>).
+
+    Воспроизводит данные Main (CompressFile -> archive_files) в таблице
+    files выбранной БД: ссылка должна получиться
+    <base_url>/Archive/<сервер>/<Name> без двойных слэшей.
+    """
+    measure_db = tmp_path / "measure_main_style.db"
+    conn = sqlite3.connect(measure_db)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE files (
+                ID      INTEGER PRIMARY KEY,
+                Name    TEXT NOT NULL,
+                dater   TEXT,
+                Size    INTEGER,
+                Machine TEXT,
+                Path    TEXT,
+                Archive INTEGER DEFAULT 0
+            );
+            INSERT INTO files (ID, Name, dater, Size, Machine, Path, Archive)
+                VALUES (301, '261225_L.zip', '26.12.25', 10240, 'Saunders1',
+                        '//Archive//Saunders1', 0);
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    conn_id = client.post(
+        "/api/connections",
+        json={"name": "main-style", "kind": "sqlite", "params": {"file_path": str(measure_db)}},
+    ).json()["id"]
+    server_id = client.post(
+        "/api/http-servers", json={"name": "НПК-2", "base_url": archive_server}
+    ).json()["id"]
+
+    listing = client.get(
+        "/api/http-servers/files",
+        params={"connection_id": conn_id, "server_id": server_id},
+    )
+    assert listing.status_code == 200
+    item = listing.json()["items"][0]
+    assert item["name"] == "261225_L.zip"
+    assert item["path"] == "//Archive//Saunders1"  # Path из БД не меняется
+    assert item["download_url"] == f"{archive_server}/Archive/Saunders1/261225_L.zip"
+
+    # скачивание идет по той же нормализованной ссылке
+    # (архив на «сервере» лежит по пути из Path: <корень>/Archive/Saunders1/<Name>)
+    zip_dir = tmp_path / "Archive" / "Saunders1"
+    zip_dir.mkdir(parents=True, exist_ok=True)
+    _make_zip(zip_dir / "261225_L.zip", {"261225_L.db": _sqlite_bytes()})
+    response = client.post(
+        f"/api/http-servers/{server_id}/download",
+        json={"name": "261225_L.zip", "path": "//Archive//Saunders1", "connect": True},
+    )
+    assert response.status_code == 200
+    assert response.json()["url"] == f"{archive_server}/Archive/Saunders1/261225_L.zip"
+    assert response.json()["connections_created"] == 1
 
 
 # --------------------------------------------------------------------------

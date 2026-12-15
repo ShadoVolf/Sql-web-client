@@ -329,13 +329,25 @@ def check_http_availability(
 
 
 def build_download_url(base_url: str, path: str, name: str) -> str:
-    """Ссылка на файл: <base_url>/<Path>/<Name>, как ArchiveFiles.jsp.
+    """Ссылка на файл: <base_url>/<Path>/<Name>, как ArchiveFiles.jsp (Main).
 
-    Сегменты кодируются по отдельности (quote), слэши в Path сохраняются
-    как разделители; имя файла кодируется целиком, включая пробелы.
+    В Main ссылка строится как NPK2ServerConstants.FTP_PATH + Path + "/" +
+    Name (ArchiveFiles.jsp), где Path пишется в archive_files двойными
+    слэшами («//Archive//<сервер>» в CompressFile.WriteToArchiveTable), а
+    роль FTP_PATH играет base_url сервера приложений. Пример:
+    base_url=http://mes1:8080, Path=//Archive//Saunders1,
+    Name=261225_L.zip -> http://mes1:8080/Archive/Saunders1/261225_L.zip.
+
+    Обратные слэши Path («\\Archive\\<сервер>») приводятся к обычным - их
+    браузер в ссылках и так трактует как разделители; пустые сегменты и
+    лишние слэши убираются. Сегменты кодируются по отдельности (quote),
+    слэши в Path сохраняются как разделители; имя файла кодируется
+    целиком, включая пробелы.
     """
     base = str(base_url or "").strip().rstrip("/")
-    clean_path = str(path or "").strip().strip("/")
+    # Path в БД бывает «//Archive//<сервер>» (CompressFile) или с обратными
+    # слэшами - нормализуем к одиночным прямым разделителям
+    clean_path = str(path or "").strip().replace("\\", "/").strip("/")
     segments = [urllib.parse.quote(seg) for seg in clean_path.split("/") if seg]
     clean_name = urllib.parse.quote(str(name or "").strip())
     if not clean_name:
