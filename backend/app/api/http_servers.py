@@ -3,9 +3,10 @@
 Серверы настраиваются на странице «Настройки» (карточка «Серверы приложений
 (HTTP)»): адрес, опциональный токен, таймаут. Список файлов берется из
 таблицы Files выбранной БД (как ArchiveFiles.jsp проекта Main), выбранный
-файл скачивается с сервера по ссылке <base_url>/<Path>/<Name>, распаковывается
-(zip) и подключается как источник данных; дополнительно проверяется наличие
-файла в выбранной БД (журнал saunders + таблица files).
+файл скачивается с сервера по ссылке <base_url>/<Path>/<имя-до-точки>.zip
+(без Path - <base_url>/Archive/<установка>/<имя-до-точки>.zip, задача 22),
+распаковывается (zip) и подключается как источник данных; дополнительно
+проверяется наличие файла в выбранной БД (журнал saunders + таблица files).
 """
 
 from __future__ import annotations
@@ -207,8 +208,11 @@ async def api_list_db_files(
 ) -> HttpFilesListResponse:
     """Файлы из таблицы Files выбранной БД - как таблица ArchiveFiles.jsp.
 
-    Если задан server_id, каждая строка содержит готовую ссылку на скачивание
-    <base_url>/<Path>/<Name> (построена по колонкам Path и Name).
+    Если задан server_id, каждая строка содержит готовую ссылку на
+    скачивание <base_url>/<Path>/<имя-до-точки>.zip (построена по колонкам
+    Path и Name; без Path - <base_url>/Archive/<установка>/<имя-до-точки>.zip,
+    установка - machine_name из machines по числовому Machine или
+    нечисловое Machine, задача 22) и имя установки в machine_name.
     """
     pool_manager = _get_pool_manager(request)
 
@@ -304,8 +308,13 @@ async def api_check_file_in_db(payload: HttpFileCheckPayload, request: Request) 
 async def api_download_file(
     server_id: int, payload: HttpFileDownloadPayload, request: Request
 ) -> HttpFileDownloadResponse:
-    """Скачивает выбранный файл с сервера приложений (<base_url>/<path>/<name>),
-    распаковывает zip и подключает распакованные файлы как источники данных.
+    """Скачивает выбранный файл с сервера приложений, распаковывает zip
+    и подключает распакованные файлы как источники данных.
+
+    Ссылка строится как в списке файлов: <base_url>/<Path>/<Name>.zip,
+    без Path - <base_url>/Archive/<установка>/<Name>.zip, где установка -
+    machine_name (machines по числовому Machine, как GetMachineByID) или
+    нечисловое Machine (задача 22).
 
     При заданном connection_id дополнительно проверяет наличие файла в
     выбранной БД (журнал saunders + таблица files) - итог в поле db_check.
@@ -331,6 +340,8 @@ async def api_download_file(
                         name=payload.name,
                         path=payload.path,
                         file_id=payload.file_id,
+                        machine=payload.machine or "",
+                        machine_name=payload.machine_name or "",
                         adapter=db,
                         kind=with_adapter.kind,
                         database=payload.database,
@@ -343,6 +354,8 @@ async def api_download_file(
             name=payload.name,
             path=payload.path,
             file_id=payload.file_id,
+            machine=payload.machine or "",
+            machine_name=payload.machine_name or "",
             connect=payload.connect,
         )
 

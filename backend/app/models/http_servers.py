@@ -68,6 +68,7 @@ class HttpFileItem(BaseModel):
     size: Any = None
     size_kb: float | None = None
     machine: str | None = None
+    machine_name: str | None = None
     archive: Any = None
     download_url: str = ""
 
@@ -117,11 +118,20 @@ class HttpFileCheckResponse(BaseModel):
 
 
 class HttpFileDownloadPayload(BaseModel):
-    """Скачивание файла с сервера приложений: <base_url>/<path>/<name>."""
+    """Скачивание файла с сервера приложений.
+
+    Ссылка строится как в списке файлов: <base_url>/<Path>/<Name>.zip;
+    без Path - <base_url>/Archive/<установка>/<Name>.zip, где установка -
+    machine_name (имя из machines) или нечисловое Machine (задача 22).
+    """
 
     name: str = Field(..., min_length=1, max_length=300)
     path: str = Field(default="", max_length=500)
     file_id: str | None = Field(default=None, max_length=100)
+    # Установка строки таблицы Files: Machine (значение колонки) и/или ее
+    # имя из machines (machine_name) - для папки архива без Path
+    machine: str | None = Field(default=None, max_length=200)
+    machine_name: str | None = Field(default=None, max_length=200)
     # Проверка наличия файла в выбранной БД (если задано)
     connection_id: int | None = None
     database: str | None = None

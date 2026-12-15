@@ -5,13 +5,17 @@
 (``web/WEB-INF/src/ArchiveFiles.jsp``):
 
 - таблица архива: ``files`` выбранной БД - колонки ID, Name, dater, Size,
-  Machine, Path (как ``ArchiveData.getTable``); ссылка на скачивание
-  строится как ``<base_url>/<Path>/<Name>`` - в Main это
-  ``NPK2ServerConstants.FTP_PATH + Path + "/" + Name``;
+  Machine, Path (как ``ArchiveData.getTable``); ссылка на скачивание -
+  как в ArchiveFiles.jsp (``server_dyr + Path + "/" + Name``): файлы лежат
+  на сервере приложений в zip-архивах (``CompressFile.addMask`` упаковывает
+  файлы по маске имени - ``Files.getMask`` - в ``<маска>.zip``), поэтому имя
+  в ссылке всегда приводится к ``.zip``, а без Path ссылка строится как
+  ``<base_url>/Archive/<установка>/<маска>.zip`` - папка установки берется из
+  таблицы ``machines`` по числовому Machine (как ``GetMachineByID``);
 - серверы приложений хранятся в служебной БД (таблица ``http_servers``),
   токен шифруется Fernet и не возвращается API;
 - скачивание ограничено по размеру и свободному месту (как загрузка .mdb),
-  zip распаковывается с защитой от zip-slip и zip-бомб;
+  скачанный zip распаковывается с защитой от zip-slip и zip-бомб;
 - распакованные файлы подключаются как источники: .db/.sqlite - SQLite,
   .dbf/.mdt - DBF, .mdb/.accdb/.qcc/.run - Access (авто-регистрация
   подключений по образцу загрузки файлов);
@@ -60,6 +64,11 @@ from app.services.sql_dialect import (
 # Таблицы БД по умолчанию (как в ArchiveFiles.jsp и Temperature_Measure)
 DEFAULT_FILE_META_TABLE = "files"
 DEFAULT_FILE_LOG_TABLE = "saunders"
+# Таблица установок Main (machines: ID -> Name, как GetMachineByID)
+DEFAULT_MACHINE_TABLE = "machines"
+# Корень файлового архива на сервере приложений: CompressFile пишет
+# Path = «//Archive//<сервер>» - префикс «Archive» постоянная часть ссылки
+ARCHIVE_URL_ROOT = "Archive"
 
 # Максимальное число записей в zip и каталоге распаковки
 _MAX_ARCHIVE_ENTRIES = 2000
@@ -328,34 +337,126 @@ def check_http_availability(
     }
 
 
-def build_download_url(base_url: str, path: str, name: str) -> str:
-    """Ссылка на файл: <base_url>/<Path>/<Name>, как ArchiveFiles.jsp (Main).
+def _machine_folder(machine: str, machine_names: dict[str, str] | None) -> str:
+    """Папка архива установки по значению Machine - как GetMachineByID (Main).
 
-    В Main ссылка строится как NPK2ServerConstants.FTP_PATH + Path + "/" +
-    Name (ArchiveFiles.jsp), где Path пишется в archive_files двойными
-    слэшами («//Archive//<сервер>» в CompressFile.WriteToArchiveTable), а
-    роль FTP_PATH играет base_url сервера приложений. Пример:
-    base_url=http://mes1:8080, Path=//Archive//Saunders1,
-    Name=261225_L.zip -> http://mes1:8080/Archive/Saunders1/261225_L.zip.
+    В Main имя установки для колонки «Установка» и папки архива берется из
+    таблицы machines по числовому Machine (ArchiveFiles.jsp:
+    GetMachineByID.get(Machine), Machine INTEGER = 8 -> Saunders2).
+    Нечисловое значение - само имя установки (Saunders1, W2200-1);
+    числовой ID без machines - папку не угадать (пустая строка).
+    """
+    raw = str(machine or "").strip()
+    if not raw:
+        return ""
+    mapped = (machine_names or {}).get(raw.casefold())
+    if mapped:
+        return mapped
+    return "" if raw.isdigit() else raw
 
-    Обратные слэши Path («\\Archive\\<сервер>») приводятся к обычным - их
-    браузер в ссылках и так трактует как разделители; пустые сегменты и
-    лишние слэши убираются. Сегменты кодируются по отдельности (quote),
-    слэши в Path сохраняются как разделители; имя файла кодируется
-    целиком, включая пробелы.
+
+def _load_machine_names(
+    adapter: ConnectionAdapter,
+    *,
+    kind: str,
+    database: str | None = None,
+) -> dict[str, str]:
+    """Соответствие ID -> Name из таблицы machines (как GetMachineByID).
+
+    Ключи - строковые ID без учета регистра. Таблицы machines нет в базе -
+    пустое соответствие, не ошибка: ссылки строятся без папки установки.
+    """
+    resolved = _resolve_table(adapter, DEFAULT_MACHINE_TABLE, database)
+    if resolved is None:
+        return {}
+    try:
+        columns = {
+            c.name.casefold(): c.name
+            for c in adapter.list_columns(resolved, database=database)
+        }
+        id_col = _pick(columns, "ID", "Machine_ID")
+        name_col = _pick(columns, "Name", "Machine")
+        if not id_col or not name_col:
+            return {}
+        qualified = qualify_table(kind, resolved, database=database)
+        result = adapter.select(
+            f"SELECT {quote_ident(kind, id_col)}, {quote_ident(kind, name_col)} "
+            f"FROM {qualified}"
+        )
+    except Exception:  # noqa: BLE001 - без machines ссылки строятся без папки
+        return {}
+    mapping: dict[str, str] = {}
+    for row in result.rows[:2000]:
+        if row[0] is None or row[1] is None:
+            continue
+        key = str(row[0]).strip().casefold()
+        value = str(row[1]).strip()
+        if key and value:
+            mapping[key] = value
+    return mapping
+
+
+def build_download_url(
+    base_url: str,
+    path: str,
+    name: str,
+    machine: str = "",
+    machine_name: str = "",
+    machine_names: dict[str, str] | None = None,
+) -> str:
+    """Ссылка на файл архива: <base_url>/[Archive/<установка>/]<маска>.zip.
+
+    Как в Main (ArchiveFiles.jsp): server_dyr + Path + "/" + Name, где
+    Path пишется в archive_files двойными слэшами («//Archive//<сервер>»
+    в CompressFile.WriteToArchiveTable), а роль server_dyr играет base_url
+    сервера приложений. Файлы лежат на сервере в zip-архивах:
+    CompressFile.addMask упаковывает файлы по маске имени (Files.getMask -
+    имя до первой точки) в «<маска>.zip», поэтому имя в ссылке всегда
+    приводится к zip: 151226ch2.mdb -> 151226ch2.zip (таблица files Main
+    хранит исходное имя, archive_files - уже .zip; .zip не меняется).
+
+    Папка архива:
+    - Path из строки БД (archive_files: «//Archive//Saunders1»):
+      нормализуется - обратные слэши приводятся к прямым (браузер в
+      ссылках Main трактует их так же), пустые сегменты убираются;
+    - без Path (таблица files Main: колонки Path нет) -
+      «Archive/<установка>» (задача 22): папка = machine_name (имя
+      установки из machines, GetMachineByID: Machine = 8 ->
+      Saunders2) или нечисловое значение Machine; числовой Machine без
+      machines - только корень «Archive».
+
+    Сегменты кодируются по отдельности (quote), слэши в Path остаются
+    разделителями; имя файла кодируется целиком, включая пробелы.
+    Примеры: base_url=http://mes1:8080,
+    Path=//Archive//Saunders1, Name=261225_L.zip ->
+    http://mes1:8080/Archive/Saunders1/261225_L.zip;
+    без Path, Machine=8 (machines: 8 -> Saunders2), Name=151226ch2.mdb ->
+    http://mes1:8080/Archive/Saunders2/151226ch2.zip.
     """
     base = str(base_url or "").strip().rstrip("/")
-    # Path в БД бывает «//Archive//<сервер>» (CompressFile) или с обратными
-    # слэшами - нормализуем к одиночным прямым разделителям
-    clean_path = str(path or "").strip().replace("\\", "/").strip("/")
-    segments = [urllib.parse.quote(seg) for seg in clean_path.split("/") if seg]
-    clean_name = urllib.parse.quote(str(name or "").strip())
-    if not clean_name:
+    raw_name = str(name or "").strip()
+    if not raw_name:
         raise AppError(
             code="invalid_file_name",
             message="Имя файла не может быть пустым",
             http_status=400,
         )
+    # zip-имя: Files.getMask (имя до первой точки) + ".zip" - так файлы
+    # физически лежат на сервере приложений (CompressFile.addMask)
+    if raw_name.casefold().endswith(".zip"):
+        zip_name = raw_name
+    else:
+        mask = raw_name.split(".", 1)[0].strip()
+        zip_name = f"{mask or raw_name}.zip"
+    # Path в БД бывает «//Archive//<сервер>» (CompressFile) или с обратными
+    # слэшами - нормализуем к одиночным прямым разделителям; без Path
+    # восстанавливаем «Archive/<папка установки>» (задача 22)
+    clean_path = str(path or "").strip().replace("\\", "/").strip("/")
+    if not clean_path:
+        folder = str(machine_name or "").strip() or _machine_folder(machine, machine_names)
+        clean_path = "/".join(part for part in (ARCHIVE_URL_ROOT, folder) if part)
+    segments = [urllib.parse.quote(seg) for seg in clean_path.split("/") if seg]
+    clean_name = urllib.parse.quote(zip_name)
     parts = [base, *segments, clean_name]
     return "/".join(part for part in parts if part)
 
@@ -445,6 +546,11 @@ def list_db_files(
         "path": path_col,
     }
     order_col = sort_columns.get(sort, id_col) or id_col or name_col
+    # Имена установок из machines (GetMachineByID): для колонки «Установка»
+    # и папки архива в ссылках без Path (задача 22)
+    machine_names: dict[str, str] = {}
+    if machine_col is not None:
+        machine_names = _load_machine_names(adapter, kind=kind, database=database)
     where_parts: list[str] = []
     where_params: list[Any] = []
     if search.strip() and name_col:
@@ -492,6 +598,12 @@ def list_db_files(
         # Установка (Machine) и дата изменения бывают числовыми в БД
         # (MSSQL: Machine INTEGER = 8), а HttpFileItem ждет строку (задача 21):
         # приводим на месте, None не трогаем - как Name и Path
+        machine_raw = "" if machine_value is None else str(machine_value).strip()
+        # Имя установки для отображения и папки архива: machines.ID -> Name
+        # (как GetMachineByID в ArchiveFiles.jsp); нечисловое Machine - уже имя
+        machine_name = machine_names.get(machine_raw.casefold(), "") or (
+            "" if machine_raw.isdigit() else machine_raw
+        )
         items.append(
             {
                 "file_id": None if id_col is None else cell(row, id_col),
@@ -501,8 +613,19 @@ def list_db_files(
                 "size": size_value,
                 "size_kb": size_kb,
                 "machine": None if machine_value is None else str(machine_value),
+                "machine_name": machine_name or None,
                 "archive": cell(row, archive_col) if archive_col else None,
-                "download_url": build_download_url(base_url, file_path, file_name) if base_url else "",
+                "download_url": (
+                    build_download_url(
+                        base_url,
+                        file_path,
+                        file_name,
+                        machine=machine_raw,
+                        machine_name=machine_name,
+                    )
+                    if base_url
+                    else ""
+                ),
             }
         )
     return {
@@ -706,15 +829,28 @@ def download_archive_file(
     *,
     path: str,
     name: str,
+    machine: str = "",
+    machine_name: str = "",
+    machine_names: dict[str, str] | None = None,
 ) -> tuple[Path, int, str]:
     """Скачивает zip-архив с сервера приложений в downloads_dir.
 
     Возвращает (локальный путь, размер в байтах, итоговый URL). Лимиты -
     как у загрузки .mdb: максимальный размер, резерв свободного места,
-    атомарная запись через временный файл.
+    атомарная запись через временный файл. Локальный файл всегда получает
+    расширение .zip - по ссылке скачивается zip-архив файла измерений
+    (CompressFile.addMask в Main), исходное расширение (например .mdb)
+    остается у файла внутри архива.
     """
     settings = get_settings()
-    url = build_download_url(server.base_url, path, name)
+    url = build_download_url(
+        server.base_url,
+        path,
+        name,
+        machine=machine,
+        machine_name=machine_name,
+        machine_names=machine_names,
+    )
     downloads_dir = ensure_downloads_dir()
     max_bytes = max(1, settings.http_download_max_mb) * 1024 * 1024
     min_free_bytes = max(0, settings.http_download_min_free_space_mb) * 1024 * 1024
@@ -736,7 +872,8 @@ def download_archive_file(
         headers["Authorization"] = f"Bearer {server.token}"
     request = urllib.request.Request(url, headers=headers, method="GET")
     safe_stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(name).stem).strip("._") or "archive"
-    target_name = f"{safe_stem}_{uuid.uuid4().hex[:8]}{Path(name).suffix.lower() or '.zip'}"
+    # локальное имя - всегда .zip: по ссылке лежит zip-архив файла
+    target_name = f"{safe_stem}_{uuid.uuid4().hex[:8]}.zip"
     temp_path = downloads_dir / f".tmp_{target_name}"
     final_path = downloads_dir / target_name
     written = 0
@@ -942,6 +1079,8 @@ def download_and_register(
     name: str,
     path: str = "",
     file_id: Any = None,
+    machine: str = "",
+    machine_name: str = "",
     adapter: ConnectionAdapter | None = None,
     kind: str | None = None,
     database: str | None = None,
@@ -953,10 +1092,25 @@ def download_and_register(
 
     Проверка наличия файла в выбранной БД выполняется до скачивания (по
     адаптеру, если он передан) и попадает в итог - пользователь видит,
-    был ли файл уже загружен в БД.
+    был ли файл уже загружен в БД. Ссылка строится как в списке файлов:
+    без Path - <base_url>/Archive/<установка>/<маска>.zip, папка
+    установки - machine_name или имя из machines по числовому Machine
+    (задача 22: files хранит исходное имя 151226ch2.mdb, а на сервере
+    лежит 151226ch2.zip в папке /Archive/Saunders2).
     """
     started = monotonic()
-    zip_path, size_bytes, url = download_archive_file(server, path=path, name=name)
+    resolved_name = str(machine_name or "").strip()
+    machine_names: dict[str, str] | None = None
+    if not resolved_name and adapter is not None and kind is not None:
+        machine_names = _load_machine_names(adapter, kind=kind, database=database)
+    zip_path, size_bytes, url = download_archive_file(
+        server,
+        path=path,
+        name=name,
+        machine=machine,
+        machine_name=resolved_name,
+        machine_names=machine_names,
+    )
     db_check: dict[str, Any] | None = None
     if adapter is not None and kind is not None:
         db_check = check_file_in_db(

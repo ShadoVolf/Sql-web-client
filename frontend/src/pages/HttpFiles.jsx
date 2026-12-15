@@ -15,12 +15,20 @@ import {
 //
 // - список файлов берется из таблицы Files выбранной БД (ID, Название,
 //   Дата изменения, Размер, Установка, Path - как ArchiveData.getTable);
-// - колонка «Ссылка» - прямая ссылка <base_url>/<Path>/<Name>, как
-//   колонка «Ссылка» (<a href=FTP_PATH+Path+"/"+Name>Скачать</a>) в
-//   ArchiveFiles.jsp: Path из БД пишется двойными слэшами
-//   («//Archive//<сервер>» в CompressFile.WriteToArchiveTable), поэтому
-//   ссылка нормализуется - http://mes1:8080/Archive/Saunders1/261225_L.zip;
-//   открывается в новой вкладке браузером, как «Скачать» в Main;
+// - колонка «Установка» показывает имя установки: machine_name из таблицы
+//   machines по числовому Machine (как GetMachineByID в ArchiveFiles.jsp:
+//   Machine = 8 -> Saunders2), нечисловое Machine - как есть;
+// - колонка «Ссылка» - прямая ссылка на zip-архив файла, как колонка
+//   «Ссылка» в ArchiveFiles.jsp: с Path - <base_url>/<Path>/<Name>.zip
+//   (Path из БД пишется двойными слэшами «//Archive//<сервер>» в
+//   CompressFile.WriteToArchiveTable, ссылка нормализуется -
+//   http://mes1:8080/Archive/Saunders1/261225_L.zip); без Path (таблица
+//   files Main колонки Path не имеет) - <base_url>/Archive/<установка>/
+//   <имя-до-точки>.zip, как складывает файлы CompressFile.addMask по маске
+//   Files.getMask: 151226ch2.mdb -> http://mes1:8080/Archive/Saunders2/
+//   151226ch2.zip (задача 22); открывается в новой вкладке браузером,
+//   как «Скачать» в Main - авторизация на сайте не нужна: в web.xml Main
+//   нет security-constraint, архив отдается как статика;
 // - выбранный файл скачивается с сервера приложений по той же ссылке,
 //   распаковывается (zip) и подключается как источник данных
 //   (.db - SQLite, .dbf/.mdt - DBF, .mdb - Access);
@@ -218,6 +226,8 @@ export default function HttpFiles() {
         name: file.name,
         path: file.path,
         fileId: file.file_id,
+        machine: file.machine,
+        machineName: file.machine_name,
         connectionId,
         database,
         connect: true,
@@ -427,7 +437,7 @@ export default function HttpFiles() {
                         </td>
                         <td className="small">{textValue(file.date)}</td>
                         <td className="small">{fileSizeText(file.size)}</td>
-                        <td className="small">{textValue(file.machine)}</td>
+                        <td className="small">{textValue(file.machine_name || file.machine)}</td>
                         <td className="small">
                           {file.download_url ? (
                             <>

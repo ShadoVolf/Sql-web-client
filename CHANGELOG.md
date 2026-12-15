@@ -381,6 +381,52 @@
 
 ### Исправлено
 
+- Задача 22 - ссылки на скачивание файлов с HTTP-сервера указывали не
+  на те файлы: на сервер уходила ссылка вида `http://MES1:8080/
+  151226ch2.mdb`, а должна `http://mes1:8080/Archive/Saunders2/
+  151226ch2.zip` (баг-фикс задачи 17, 2026-12-15). Проверен эталон
+  Main (ветка mail_server_integration): файлы хранятся на сервере
+  приложений в zip-архивах - CompressFile.addMask упаковывает файлы по
+  маске имени (Files.getMask - имя до первой точки) в `<маска>.zip`, а
+  ссылка в ArchiveFiles.jsp строится как server_dyr (WEB_FILES_ARCHIVE)
+  + Path + "/" + Name, где таблица archive_files хранит
+  Name=`<маска>.zip` и Path=`//Archive//<сервер>` (папка - ServerFileDirectory
+  программы, Saunders2), тогда как таблица files хранит исходное имя
+  (`151226ch2.mdb`) и числовой Machine_Type, колонки Path не имея.
+  Исправление (build_download_url, services/http_servers.py): (1) имя
+  в ссылке всегда приводится к `<имя-до-точки>.zip` (151226ch2.mdb ->
+  151226ch2.zip, .zip не меняется) - как файлы физически лежат на
+  сервере; (2) при пустом Path/отсутствии колонки папка восстанавливается
+  как `Archive/<установка>`: установка - machine_name из таблицы
+  machines по числовому Machine (как GetMachineByID в ArchiveFiles.jsp:
+  Machine=8 -> Saunders2; колонки ID/Name подбираются по факту, таблицы
+  нет - не ошибка) или нечисловое Machine (Saunders1, W2200-1); числовой
+  Machine без machines - корень `Archive`; (3) GET /api/http-servers/
+  files возвращает новое поле machine_name (имя установки для колонки
+  «Установка», HttpFileItem), колонка показывает имя, а не число;
+  (4) POST /download принимает machine/machine_name (HttpFileDownloadPayload)
+  и строит ту же ссылку - маршрут и фронтенд передают их (HttpFiles.jsx,
+  httpServers.js); локальный файл сохраняется с расширением .zip -
+  исходное расширение (.mdb) остается у файла внутри архива; (5)
+  подтверждено по web.xml эталона: security-constraint/фильтров нет,
+  архив /Archive/... отдается Tomcat как статика - сайт-авторизация для
+  ссылок не нужна (опциональный Bearer-токен сервера, если задан,
+  по-прежнему отправляется). Скачанный zip распаковывается как раньше
+  (zip-slip/zip-бомба) и распакованные файлы подключаются как источники.
+  Тесты: tests/unit/test_http_servers.py - 4 новых сценария (15 всего):
+  build_download_url с папкой установки (machine_name/machines по
+  числовому Machine/нечисловое Machine/корень Archive/приоритет Path),
+  _machine_folder/_load_machine_names, GET /files с базой как в Main
+  (files без Path + machines: Machine=8 -> Saunders2 ->
+  /Archive/Saunders2/151226ch2.zip) и сквозной POST /download
+  (machine_name -> папка, machine=8 + БД с machines, числовой Machine
+  без machines -> /Archive); 2 прежних утверждения обновлены под
+  zip-имя (msk_name_1001.db -> msk_name_1001.zip в ссылке, пустой Path ->
+  корень Archive). Полный набор 739 проходит (6 skipped -
+  контейнеры/драйверы). Документация: docs/http-servers.md (раздел 2:
+  zip-имя, папка Archive/<установка>, machines, machine_name,
+  авторизация не нужна), PLAN 1.27 P34.12; dist пересобран.
+
 - Задача 21 - ошибка 500 на GET /api/http-servers/files при числовых
   колонках таблицы Files (баг-фикс задачи 17, 2026-12-15). В базах, где
   «Установка» - число (MSSQL: Machine INTEGER, значение 8), список файлов

@@ -216,7 +216,8 @@ CREATE TABLE IF NOT EXISTS app_settings (
 
 -- Серверы приложений (HTTP) - источники zip-архивов файлов измерений
 -- (задача 17, по образцу ArchiveFiles.jsp проекта Main): адрес сервера
--- используется как префикс ссылок <base_url>/<Path>/<Name>
+-- используется как префикс ссылок <base_url>/<Path>/<имя-до-точки>.zip,
+-- без Path - <base_url>/Archive/<установка>/<имя-до-точки>.zip (задача 22)
 CREATE TABLE IF NOT EXISTS http_servers (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     name             TEXT    NOT NULL UNIQUE,

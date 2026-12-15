@@ -58,7 +58,9 @@ export async function fetchHttpDownloadLimits() {
 }
 
 // Файлы из таблицы Files выбранной БД (как ArchiveFiles.jsp проекта Main);
-// при заданном serverId каждая строка содержит ссылку <base_url>/<Path>/<Name>
+// при заданном serverId каждая строка содержит ссылку <base_url>/<Path>/<Name>.zip,
+// без Path - <base_url>/Archive/<установка>/<Name>.zip (установка - machine_name
+// из machines по числовому Machine или нечисловое Machine, задача 22)
 export async function fetchDbFiles({
   connectionId,
   serverId,
@@ -99,12 +101,16 @@ export async function checkFileInDb({ connectionId, database, name, fileId }) {
 
 // Скачать выбранный файл с сервера приложений, распаковать zip и подключить
 // распакованные файлы как источники данных; connectionId задает БД для
-// проверки наличия файла (db_check в ответе)
+// проверки наличия файла (db_check в ответе); machine/machineName -
+// Установка строки таблицы Files: без Path ссылка строится как
+// <base_url>/Archive/<установка>/<маска>.zip (задача 22)
 export async function downloadArchiveFile({
   serverId,
   name,
   path,
   fileId,
+  machine,
+  machineName,
   connectionId,
   database,
   connect = true,
@@ -113,6 +119,8 @@ export async function downloadArchiveFile({
     name,
     path: path || '',
     file_id: fileId !== undefined && fileId !== null ? String(fileId) : null,
+    machine: machine !== undefined && machine !== null ? String(machine) : null,
+    machine_name: machineName || null,
     connection_id: connectionId || null,
     database: database || null,
     connect,

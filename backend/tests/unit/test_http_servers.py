@@ -1,6 +1,9 @@
 """Тесты серверов приложений HTTP: настройки, список файлов, скачивание
 zip-архивов, распаковка, подключение источников и проверка наличия файла
-в выбранной БД (задача 17)."""
+в выбранной БД (задача 17); ссылки на zip-архивы вида
+<base_url>/Archive/<установка>/<имя-до-точки>.zip и папка установки из
+machines по числовому Machine - как CompressFile/GetMachineByID в Main
+(задача 22)."""
 
 from __future__ import annotations
 
@@ -15,7 +18,11 @@ from fastapi.testclient import TestClient
 
 from app.core.config import get_settings
 from app.models.http_servers import HttpFileItem
-from app.services.http_servers import build_download_url
+from app.services.http_servers import (
+    _load_machine_names,
+    _machine_folder,
+    build_download_url,
+)
 
 
 # --------------------------------------------------------------------------
@@ -85,6 +92,43 @@ def _prepare_measure_db_numeric(path: Path) -> None:
                 (112226, 'msk_name_1001.db', 20240501, 20480, 8, 'Archives/2024/05', 0),
                 (112225, 'msk_name_1000.db', 20240428, 10240, 8, 'Archives/2024/04', 1),
                 (112224, 'old_file.db',      NULL,     512,   NULL, 'Archives/2024/04', 0);
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _prepare_main_files_db(path: Path) -> None:
+    """База как в Main: files без Path, Machine - число, есть machines.
+
+    Files.WriteToDBSyncFiles пишет в files исходное имя (151226ch2.mdb)
+    и Machine_Type (число, напр. 8), колонки Path в таблице нет - папку
+    архива дает GetMachineByID по таблице machines (8 -> Saunders2),
+    а на сервере приложений лежит /Archive/Saunders2/151226ch2.zip
+    (CompressFile.addMask упаковывает по маске Files.getMask).
+    """
+    conn = sqlite3.connect(path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE files (
+                ID      INTEGER PRIMARY KEY,
+                Name    TEXT NOT NULL,
+                dater   TEXT,
+                Size    INTEGER,
+                Machine INTEGER
+            );
+            CREATE TABLE machines (
+                ID   INTEGER PRIMARY KEY,
+                Name TEXT NOT NULL
+            );
+            INSERT INTO files (ID, Name, dater, Size, Machine)
+                VALUES
+                (151226, '151226ch2.mdb', '15.12.26 08:31:40', 10240, 8),
+                (151225, '261225_L.mdb',   '26.12.25 21:05:00', 20480, 9);
+            INSERT INTO machines (ID, Name)
+                VALUES (8, 'Saunders2'), (9, 'Saunders1');
             """
         )
         conn.commit()
@@ -287,7 +331,9 @@ def test_list_db_files_and_check_in_db(
         "/api/http-servers", json={"name": "НПК-2", "base_url": archive_server}
     ).json()["id"]
 
-    # список файлов: сортировка по ID по убыванию, ссылка <base>/<Path>/<Name>
+    # список файлов: сортировка по ID по убыванию, ссылка <base>/<Path>/
+    # <имя-до-точки>.zip - на сервере приложений файлы лежат в zip-архивах
+    # (CompressFile.addMask: msk_name_1001.db -> msk_name_1001.zip)
     listing = client.get(
         "/api/http-servers/files",
         params={"connection_id": conn_id, "server_id": server_id, "page_size": 10},
@@ -301,7 +347,7 @@ def test_list_db_files_and_check_in_db(
     assert first["path"] == "Archives/2024/05"
     assert first["size_kb"] == 20.0
     assert first["archive"] == 0
-    assert first["download_url"] == f"{archive_server}/Archives/2024/05/msk_name_1001.db"
+    assert first["download_url"] == f"{archive_server}/Archives/2024/05/msk_name_1001.zip"
 
     # поиск по имени
     found = client.get(
@@ -408,11 +454,13 @@ def test_http_file_item_coerces_numeric_columns() -> None:
 
 
 def test_build_download_url_like_archive_files_jsp() -> None:
-    """Ссылка как в Main/ArchiveFiles.jsp: FTP_PATH + Path + "/" + Name.
+    """Ссылка как в Main/ArchiveFiles.jsp: server_dyr + Path + "/" + Name.
 
     Main пишет Path в archive_files двойными слэшами
     («//Archive//<сервер>» в CompressFile.WriteToArchiveTable), ссылка
-    нужна вида http://mes1:8080/Archive/Saunders1/261225_L.zip.
+    нужна вида http://mes1:8080/Archive/Saunders1/261225_L.zip. Имя
+    всегда приводится к .zip - файлы на сервере приложений лежат
+    в zip-архивах (CompressFile.addMask, задача 22).
     """
     # Пример из задачи: base_url + Path (Main) + Name
     url = build_download_url("http://mes1:8080", "//Archive//Saunders1", "261225_L.zip")
@@ -434,10 +482,22 @@ def test_build_download_url_like_archive_files_jsp() -> None:
         == url
     )
 
-    # пустой Path - файл в корне сервера
+    # исходное имя (.mdb/.db) в ссылке превращается в zip-имя по маске
+    # Files.getMask - имя до первой точки (CompressFile.addMask)
+    assert (
+        build_download_url("http://mes1:8080", "//Archive//Saunders1", "261225_L.db")
+        == "http://mes1:8080/Archive/Saunders1/261225_L.zip"
+    )
+    # имя без расширения тоже получает .zip
+    assert (
+        build_download_url("http://mes1:8080", "//Archive//Saunders1", "261225_L")
+        == "http://mes1:8080/Archive/Saunders1/261225_L.zip"
+    )
+
+    # пустой Path без установки - корень архива /Archive (задача 22)
     assert (
         build_download_url("http://mes1:8080", "", "261225_L.zip")
-        == "http://mes1:8080/261225_L.zip"
+        == "http://mes1:8080/Archive/261225_L.zip"
     )
 
     # пробелы и кириллица кодируются (quote), слэши Path остаются разделителями
@@ -445,6 +505,97 @@ def test_build_download_url_like_archive_files_jsp() -> None:
         build_download_url("http://mes1:8080", "//Archive//Saunders 1", "москва 1001.zip")
         == "http://mes1:8080/Archive/Saunders%201/%D0%BC%D0%BE%D1%81%D0%BA%D0%B2%D0%B0%201001.zip"
     )
+
+
+def test_build_download_url_archive_folder_by_machine() -> None:
+    """Задача 22: без Path ссылка - <base>/Archive/<установка>/<маска>.zip.
+
+    Пример из баг-репорта: на сервер уходило
+    http://MES1:8080/151226ch2.mdb, а должно
+    http://mes1:8080/Archive/Saunders2/151226ch2.zip - папку дает machine_name
+    (machines по числовому Machine, как GetMachineByID) или нечисловое Machine.
+    """
+    expected = "http://mes1:8080/Archive/Saunders2/151226ch2.zip"
+
+    # имя установки передано явно (из колонки machine_name списка файлов)
+    assert (
+        build_download_url("http://mes1:8080", "", "151226ch2.mdb", machine_name="Saunders2")
+        == expected
+    )
+    # числовой Machine + таблица machines (8 -> Saunders2)
+    assert (
+        build_download_url(
+            "http://mes1:8080",
+            "",
+            "151226ch2.mdb",
+            machine="8",
+            machine_names={"8": "Saunders2"},
+        )
+        == expected
+    )
+    # machine_name важнее словаря machines
+    assert (
+        build_download_url(
+            "http://mes1:8080",
+            "",
+            "151226ch2.mdb",
+            machine="8",
+            machine_name="Saunders2",
+            machine_names={"8": "Другая"},
+        )
+        == expected
+    )
+    # нечисловое Machine - само имя установки (Saunders1, W2200-1)
+    assert (
+        build_download_url("http://mes1:8080", "", "261225_L.mdb", machine="Saunders1")
+        == "http://mes1:8080/Archive/Saunders1/261225_L.zip"
+    )
+    # числовой Machine без machines - только корень архива
+    assert (
+        build_download_url("http://mes1:8080", "", "261225_L.mdb", machine="8")
+        == "http://mes1:8080/Archive/261225_L.zip"
+    )
+    # совсем без Machine - тоже корень архива
+    assert (
+        build_download_url("http://mes1:8080", "", "261225_L.mdb")
+        == "http://mes1:8080/Archive/261225_L.zip"
+    )
+    # Path из БД важнее установки: папку берем из Path, а не из Machine
+    assert (
+        build_download_url(
+            "http://mes1:8080",
+            "//Archive//Saunders1",
+            "261225_L.mdb",
+            machine="8",
+            machine_name="Saunders2",
+        )
+        == "http://mes1:8080/Archive/Saunders1/261225_L.zip"
+    )
+
+
+def test_machine_folder_helpers() -> None:
+    """Задача 22: _machine_folder/_load_machine_names - как GetMachineByID."""
+    assert _machine_folder("8", {"8": "Saunders2"}) == "Saunders2"
+    assert _machine_folder("Saunders1", None) == "Saunders1"  # нечисловое - как есть
+    assert _machine_folder("W2200-1", {}) == "W2200-1"
+    assert _machine_folder("8", {}) == ""  # число без machines - не угадать
+    assert _machine_folder("", {"8": "Saunders2"}) == ""
+    assert _machine_folder(None, None) == ""
+    # пробелы убираются, ключ словаря без учета регистра
+    assert _machine_folder(" 8 ", {"8": "Saunders2"}) == "Saunders2"
+
+    # _load_machine_names: без таблицы machines - пусто, не ошибка
+    class _NoTables:
+        def list_tables(self, database=None):  # noqa: ANN001, N802
+            return []
+
+        def list_columns(self, table, database=None):  # noqa: ANN001, N802
+            raise AssertionError("не должно дойти до колонок")
+
+        def select(self, sql, params=None):  # noqa: ANN001, ARG002, N802
+            raise AssertionError("не должно дойти до select")
+
+    assert _load_machine_names(_NoTables(), kind="sqlite") == {}
 
 
 def test_download_url_in_files_listing_like_main(
@@ -508,6 +659,109 @@ def test_download_url_in_files_listing_like_main(
     )
     assert response.status_code == 200
     assert response.json()["url"] == f"{archive_server}/Archive/Saunders1/261225_L.zip"
+    assert response.json()["connections_created"] == 1
+
+
+def test_list_db_files_archive_folder_from_machines(
+    client: TestClient, archive_server: str, tmp_path: Path
+) -> None:
+    """Задача 22: files без Path + числовой Machine -> ссылка через machines.
+
+    Как в Main: Files.WriteToDBSyncFiles пишет в files исходное имя
+    (151226ch2.mdb) и числовой Machine_Type, колонки Path нет. Ссылка
+    должна строиться через имя установки из machines (GetMachineByID:
+    8 -> Saunders2) и zip-маску имени - как складывает файлы
+    CompressFile.addMask: /Archive/Saunders2/151226ch2.zip.
+    """
+    measure_db = tmp_path / "main_files.db"
+    _prepare_main_files_db(measure_db)
+    conn_id = client.post(
+        "/api/connections",
+        json={"name": "main-files", "kind": "sqlite", "params": {"file_path": str(measure_db)}},
+    ).json()["id"]
+    server_id = client.post(
+        "/api/http-servers", json={"name": "НПК-2", "base_url": archive_server}
+    ).json()["id"]
+
+    listing = client.get(
+        "/api/http-servers/files",
+        params={"connection_id": conn_id, "server_id": server_id, "page_size": 10},
+    )
+    assert listing.status_code == 200
+    body = listing.json()
+    assert body["total"] == 2
+    by_name = {item["name"]: item for item in body["items"]}
+
+    # строка из баг-репорта: 151226ch2.mdb, Machine=8 -> Saunders2
+    first = by_name["151226ch2.mdb"]
+    assert first["machine"] == "8"
+    assert first["machine_name"] == "Saunders2"
+    assert first["path"] == ""  # колонки Path в таблице нет -> папка из machines
+    assert first["download_url"] == f"{archive_server}/Archive/Saunders2/151226ch2.zip"
+
+    second = by_name["261225_L.mdb"]
+    assert second["machine_name"] == "Saunders1"
+    assert second["download_url"] == f"{archive_server}/Archive/Saunders1/261225_L.zip"
+
+
+def test_download_route_machine_folder(
+    client: TestClient, archive_server: str, tmp_path: Path
+) -> None:
+    """Задача 22: POST /download строит ссылку по Machine/machine_name.
+
+    Пример из баг-репорта: на сервер уходило http://MES1:8080/151226ch2.mdb,
+    а должно http://mes1:8080/Archive/Saunders2/151226ch2.zip. Папку дает
+    machine_name или machines по числовому Machine (через connection_id);
+    числовой Machine без machines - корень архива /Archive. Скачанный zip
+    распаковывается, исходное расширение (.mdb) - у файла внутри архива.
+    """
+    server_id = client.post(
+        "/api/http-servers", json={"name": "НПК-2", "base_url": archive_server}
+    ).json()["id"]
+    # архив на «сервере приложений»: /Archive/Saunders2/151226ch2.zip
+    zip_dir = tmp_path / "Archive" / "Saunders2"
+    zip_dir.mkdir(parents=True, exist_ok=True)
+    _make_zip(zip_dir / "151226ch2.zip", {"151226ch2.db": _sqlite_bytes()})
+
+    # 1) machine_name из списка файлов -> папка установки
+    response = client.post(
+        f"/api/http-servers/{server_id}/download",
+        json={"name": "151226ch2.mdb", "machine_name": "Saunders2", "connect": True},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["url"] == f"{archive_server}/Archive/Saunders2/151226ch2.zip"
+    assert body["connections_created"] == 1
+    assert body["extracted"][0]["filename"] == "151226ch2.db"  # распакован исходный файл
+
+    # 2) числовой Machine + БД с machines (connection_id) -> папка из machines
+    measure_db = tmp_path / "main_files.db"
+    _prepare_main_files_db(measure_db)
+    conn_id = client.post(
+        "/api/connections",
+        json={"name": "main-files", "kind": "sqlite", "params": {"file_path": str(measure_db)}},
+    ).json()["id"]
+    response = client.post(
+        f"/api/http-servers/{server_id}/download",
+        json={
+            "name": "151226ch2.mdb",
+            "machine": "8",
+            "connection_id": conn_id,
+            "connect": False,
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["url"] == f"{archive_server}/Archive/Saunders2/151226ch2.zip"
+
+    # 3) числовой Machine без machines - корень архива /Archive
+    root_dir = tmp_path / "Archive"
+    _make_zip(root_dir / "261225_L.zip", {"261225_L.db": _sqlite_bytes()})
+    response = client.post(
+        f"/api/http-servers/{server_id}/download",
+        json={"name": "261225_L.mdb", "machine": "404", "connect": True},
+    )
+    assert response.status_code == 200
+    assert response.json()["url"] == f"{archive_server}/Archive/261225_L.zip"
     assert response.json()["connections_created"] == 1
 
 
