@@ -255,10 +255,19 @@ def build_select_sql(
     *,
     limit: int,
     offset: int,
+    quote_columns: bool = True,
 ) -> SqlStatement:
-    """SELECT страницы строк."""
+    """SELECT страницы строк.
+
+    quote_columns=False - элементы columns уже собраны как SQL-выражения
+    (например, 'NULL AS "blob"' для пропуска BLOB-колонок, Этап 36) и
+    используются как есть, без экранирования.
+    """
     if columns:
-        select_list = ", ".join(quote_ident(kind, name) for name in columns)
+        if quote_columns:
+            select_list = ", ".join(quote_ident(kind, name) for name in columns)
+        else:
+            select_list = ", ".join(columns)
     else:
         select_list = "*"
     order = build_order_by(kind, sorts)

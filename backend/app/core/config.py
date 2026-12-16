@@ -275,6 +275,11 @@ class Settings(BaseSettings):
     query_default_timeout_ms: int = 30000
     query_max_timeout_ms: int = 120000
 
+    # Редактор BLOB-полей (Этап 36): максимум одного значения BLOB,
+    # которое сервер читает из БД и принимает на запись. Лимит проверяется
+    # по исходным байтам (base64 в JSON раздувается ~4/3).
+    blob_max_bytes: int = 64 * 1024 * 1024
+
     # Файловые источники и staging SQLite (Этап 4)
     staging_dir: Path = BASE_DIR / "data" / "staging"
     staging_ttl_hours: int = 24

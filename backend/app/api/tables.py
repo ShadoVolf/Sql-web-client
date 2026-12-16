@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import re
 from dataclasses import asdict
 from time import monotonic
@@ -41,11 +42,15 @@ from app.services.pool import ConnectionPoolManager
 from app.services.table_maintenance import drop_table, truncate_table
 from app.services.tables import (
     apply_changes,
+    decode_base64_or_error,
     describe_table,
     export_table_csv,
     export_table_xlsx,
+    read_blob_cell,
     read_table,
+    write_blob_cell,
 )
+from app.models.tables import BlobCellRequest, BlobCellResponse, BlobWriteRequest, BlobWriteResponse
 
 router = APIRouter(
     prefix="/api/connections",
@@ -68,6 +73,7 @@ def _to_response(page: object) -> TableRowsResponse:
         database=page.database,
         columns=[ColumnItemResponse(**asdict(column)) for column in page.columns],
         primary_key=list(page.primary_key),
+        blob_columns=list(page.blob_columns),
         rows=page.rows,
         total=page.total,
         page=page.page,
@@ -227,6 +233,145 @@ async def api_apply_changes(
                 error_code=getattr(exc, "code", None),
                 exc=exc,
                 context={"object": object_name},
+            )
+            raise
+
+    return await asyncio.to_thread(_run)
+
+
+@router.post(
+    "/{connection_id}/blob",
+    response_model=BlobCellResponse,
+)
+async def api_read_blob_cell(
+    connection_id: int,
+    payload: BlobCellRequest,
+    request: Request,
+) -> BlobCellResponse:
+    """Читает одну BLOB-ячейку по ключу строки (Этап 36: редактор BLOB).
+
+    Страница строк не читает BLOB-колонки (заглушка вместо содержимого);
+    этот эндпоинт подгружает значение точечно, когда оператор открыл
+    редактор BLOB. Доступен любой роли: чтение, как и строки таблицы.
+    """
+    actor = resolve_request_user(request)
+    object_name = format_object_name(payload.table, payload.database)
+
+    def _run() -> BlobCellResponse:
+        pool_mgr = _get_pool_manager(request)
+        try:
+            config = get_connection_config(connection_id)
+            with measure_access(connection_id, "read_blob"):
+                with pool_mgr.checkout(connection_id, config) as db:
+                    cell = read_blob_cell(
+                        db,
+                        kind=config.kind,
+                        table=payload.table,
+                        column=payload.column,
+                        key=payload.key,
+                        database=payload.database,
+                    )
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="blob_read",
+                object_name=format_object_name(cell.table, payload.database),
+                details={
+                    "column": cell.column,
+                    "is_null": cell.is_null,
+                    "size_bytes": len(cell.data),
+                },
+                duration_ms=cell.duration_ms,
+            )
+            return BlobCellResponse(
+                table=cell.table,
+                column=cell.column,
+                is_null=cell.is_null,
+                data_base64=base64.b64encode(cell.data).decode("ascii"),
+                size_bytes=len(cell.data),
+                duration_ms=cell.duration_ms,
+            )
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="tables.blob_read",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"object": object_name, "column": payload.column},
+            )
+            raise
+
+    return await asyncio.to_thread(_run)
+
+
+@router.post(
+    "/{connection_id}/blob/write",
+    response_model=BlobWriteResponse,
+    dependencies=[Depends(require_editor)],
+)
+async def api_write_blob_cell(
+    connection_id: int,
+    payload: BlobWriteRequest,
+    request: Request,
+) -> BlobWriteResponse:
+    """Записывает одну BLOB-ячейку (base64 или NULL) из редактора BLOB.
+
+    Одна ячейка - одна транзакция. Требуется роль editor: как и любые
+    другие правки данных таблицы.
+    """
+    actor = resolve_request_user(request)
+    object_name = format_object_name(payload.table, payload.database)
+
+    def _run() -> BlobWriteResponse:
+        pool_mgr = _get_pool_manager(request)
+        try:
+            config = get_connection_config(connection_id)
+            value: bytes | None
+            if payload.is_null:
+                value = None
+            else:
+                value = decode_base64_or_error(payload.data_base64)
+            with measure_access(connection_id, "write_blob"):
+                with pool_mgr.checkout(connection_id, config) as db:
+                    cell = write_blob_cell(
+                        db,
+                        kind=config.kind,
+                        table=payload.table,
+                        column=payload.column,
+                        key=payload.key,
+                        value=value,
+                        database=payload.database,
+                    )
+            log_operation(
+                user=actor,
+                connection_id=connection_id,
+                action="blob_write",
+                object_name=format_object_name(cell.table, payload.database),
+                details={
+                    "column": cell.column,
+                    "is_null": cell.is_null,
+                    "size_bytes": len(cell.data),
+                },
+                duration_ms=cell.duration_ms,
+            )
+            return BlobWriteResponse(
+                table=cell.table,
+                column=cell.column,
+                is_null=cell.is_null,
+                size_bytes=len(cell.data),
+                duration_ms=cell.duration_ms,
+            )
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="tables.blob_write",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"object": object_name, "column": payload.column},
             )
             raise
 
