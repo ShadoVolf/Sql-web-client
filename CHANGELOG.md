@@ -79,6 +79,14 @@
 
 ### Исправлено
 
+- ruff check app tests падал в CI ветки (15 ошибок, 2026-12-16,
+  накоплены до фикса ID-колонок, с ним не связаны): I001 -
+  несортированные импорты (11 файлов), F811 - дубль функции
+  filter_plan_tables в sync_database.py (удален старый экземпляр),
+  B023 - замыкание переменной цикла file_id_families в
+  measure_files.py (значение привязано параметром page_result),
+  F841/UP035/B905 - прочие. black переформатировал 32 файла.
+  Юнит-набор после правок: 746 passed, 1 skipped.
 - колонки с «ID» в имени не редактировались в режиме таблицы
   (2026-12-16). Причина: грид (TableEditor.jsx, buildColumnDefs)
   помечал `editable: false` каждую колонку, входящую в первичный
@@ -96,7 +104,12 @@
   подставит DEFAULT/IDENTITY. Тесты:
   tests/unit/test_table_changes.py::test_update_primary_key_column
   (изменение ключа id: 2 -> 20 через UPDATE по исходному ключу),
-  полный юнит-набор 746 passed / 1 skipped.
+  полный юнит-набор 746 passed / 1 skipped. Версия приложения поднята
+  до 1.2.4 (видна в `GET /api/health`) - по ней можно убедиться, что
+  сервер перезапущен на исправленном коде. Релиз v1.0.4: гит-тег
+  v1.0.4 запускает Release workflow (docker-образ GHCR + exe
+  PyInstaller one-directory Windows x64 + GitHub Release с архивом
+  SqlWebClient-1.0.4-windows-x64.zip).
 - CI-сборка exe релиза v1.0.3 обрывалась после этапа Analysis
   (прогон 49565186687, 2026-12-15, job «exe (PyInstaller, Windows x64)»):
   в пост-проверке состава бандла (sqlweb.spec) кортежи a.binaries
