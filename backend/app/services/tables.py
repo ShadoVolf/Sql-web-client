@@ -12,8 +12,8 @@ from decimal import Decimal
 from time import monotonic
 from typing import Any
 
-from app.core.errors import AppError
 from app.core.config import get_settings
+from app.core.errors import AppError
 from app.db.adapters.base import (
     ColumnInfo,
     ConnectionAdapter,
@@ -281,9 +281,7 @@ def read_table(
             if name in blob_set:
                 # нечитаемое BLOB-поле; NULL BLOB отличается по флагу
                 item[name] = (
-                    BLOB_NULL_PLACEHOLDER
-                    if isnull_flags.get(name, False)
-                    else BLOB_PLACEHOLDER
+                    BLOB_NULL_PLACEHOLDER if isnull_flags.get(name, False) else BLOB_PLACEHOLDER
                 )
             else:
                 item[name] = json_safe(value)
@@ -342,9 +340,7 @@ def _select_list_with_blob_placeholders(
         if column.name in blobs:
             parts.append(f"NULL AS {quoted}")
             if with_null_flag:
-                parts.append(
-                    f"({quoted} IS NULL) AS {blob_isnull_alias(kind, column.name)}"
-                )
+                parts.append(f"({quoted} IS NULL) AS {blob_isnull_alias(kind, column.name)}")
         else:
             parts.append(quoted)
     return parts
@@ -717,9 +713,7 @@ def export_table_csv(
     select_stmt = build_select_sql(
         kind,
         qualified,
-        _select_list_with_blob_placeholders(
-            kind, columns, blob_columns, with_null_flag=False
-        ),
+        _select_list_with_blob_placeholders(kind, columns, blob_columns, with_null_flag=False),
         where_parts,
         where_params,
         order,
@@ -775,9 +769,7 @@ def export_table_xlsx(
     select_stmt = build_select_sql(
         kind,
         qualified,
-        _select_list_with_blob_placeholders(
-            kind, columns, blob_columns, with_null_flag=False
-        ),
+        _select_list_with_blob_placeholders(kind, columns, blob_columns, with_null_flag=False),
         where_parts,
         where_params,
         order,

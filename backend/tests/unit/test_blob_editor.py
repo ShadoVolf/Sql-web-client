@@ -33,9 +33,7 @@ def _prepare(path: Path) -> None:
             (2, "second", None, b"PNG-data"),
             (3, "third", b"", b"also-binary"),
         ]
-        conn.executemany(
-            "INSERT INTO docs (id, title, payload, preview) VALUES (?, ?, ?, ?)", rows
-        )
+        conn.executemany("INSERT INTO docs (id, title, payload, preview) VALUES (?, ?, ?, ?)", rows)
         conn.commit()
     finally:
         conn.close()
@@ -242,9 +240,7 @@ def test_write_blob_cell_validation(client: TestClient) -> None:
     assert bad_b64.json()["error"]["code"] == "value_validation"
 
 
-def test_blob_size_limit_enforced(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_blob_size_limit_enforced(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Значение больше BLOB_MAX_BYTES отклоняется на чтении и записи."""
     target = tmp_path / "big.db"
     _prepare(target)

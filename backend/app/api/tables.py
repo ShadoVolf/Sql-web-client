@@ -25,6 +25,10 @@ from app.models.table_designer import (
     TruncateTableResponse,
 )
 from app.models.tables import (
+    BlobCellRequest,
+    BlobCellResponse,
+    BlobWriteRequest,
+    BlobWriteResponse,
     SortSpec,
     TableChangeRequest,
     TableChangeResponse,
@@ -50,7 +54,6 @@ from app.services.tables import (
     read_table,
     write_blob_cell,
 )
-from app.models.tables import BlobCellRequest, BlobCellResponse, BlobWriteRequest, BlobWriteResponse
 
 router = APIRouter(
     prefix="/api/connections",
