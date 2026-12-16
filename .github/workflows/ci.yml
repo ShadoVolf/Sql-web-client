@@ -78,3 +78,26 @@ jobs:
         run: pip install -r backend/requirements.txt httpx websockets
       - name: scripts/soak_test.py (60 c)
         run: python scripts/soak_test.py --duration 60s --workers 4
+
+  frontend:
+    name: Фронтенд (ESLint + сборка)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Установка зависимостей
+        run: npm ci
+      # no-undef ловит класс регрессии v1.0.4: buildColumnDefs использовала
+      # переменную, удаленную из сигнатуры (ReferenceError при рендере,
+      # пустое окно вместо таблицы); Vite такой код собирает молча.
+      - name: ESLint
+        run: npm run lint
+      - name: Vite-сборка
+        run: npm run build

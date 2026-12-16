@@ -161,7 +161,7 @@ export async function copyTextToClipboard(text) {
   document.body.appendChild(area);
   area.focus();
   area.select();
-  let ok = false;
+  let ok;
   try {
     ok = document.execCommand('copy');
   } catch (err) {

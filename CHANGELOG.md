@@ -79,6 +79,31 @@
 
 ### Исправлено
 
+- регрессия v1.0.4: таблицы данных не открывались в режиме редактора -
+  при выборе таблицы из дерева интерфейс выводил пустое окно
+  (2026-12-16). Причина: в фиксе ID-колонок из сигнатуры
+  buildColumnDefs (TableEditor.jsx) был удален третий параметр
+  editable, а его использование в теле функции осталось (колонка
+  селектора с чекбоксами, `if (editable && defs.length > 0)`) -
+  ReferenceError: editable is not defined при первом рендере
+  TableEditor, React снимал компонент, грид не строился. Vite-сборка
+  такой код пропускает (синтаксис валиден), юнит-тесты backend
+  фронтенд не покрывают - битый bundle index-SuIzTHbo.js попал в
+  frontend/dist и в релиз v1.0.4. Исправление: параметр editable
+  возвращен в сигнатуру и вызов (и в deps useMemo) - колонки
+  первичного ключа («ID») остались редактируемыми, как задумано
+  в v1.0.4, селектор строк работает. Профилактика: в проект добавлен
+  ESLint (flat config, no-undef через eslint:recommended, плагин
+  eslint-plugin-react-hooks: rules-of-hooks error, exhaustive-deps
+  warn, no-unused-vars warn - легаси-шум не блокирует), скрипт
+  npm run lint и отдельная задача «Фронтенд (ESLint + сборка)»
+  в CI (setup-node 20, npm ci, npm run lint, npm run build);
+  no-undef на регрессии v1.0.4 срабатывает (проверено на старом
+  коде), новый bundle index-CmHAE1PI.js пересобран. Версия приложения
+  поднята до 1.2.5 (видна в `GET /api/health`). Релиз: тег v1.0.5
+  (Release workflow: docker GHCR + exe PyInstaller one-directory
+  Windows x64 + GitHub Release с архивом
+  SqlWebClient-1.0.5-windows-x64.zip).
 - ruff check app tests падал в CI ветки (15 ошибок, 2026-12-16,
   накоплены до фикса ID-колонок, с ним не связаны): I001 -
   несортированные импорты (11 файлов), F811 - дубль функции

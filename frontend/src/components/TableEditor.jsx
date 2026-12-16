@@ -56,7 +56,7 @@ function isBoolType(dataType) {
   return /bool|bit/i.test(dataType || '');
 }
 
-function buildColumnDefs(columns, primaryKey) {
+function buildColumnDefs(columns, primaryKey, editable) {
   const pkNames = new Set(primaryKey);
   const defs = columns.map((column) => {
     const def = {
@@ -453,7 +453,14 @@ export default function TableEditor({ tab, snapshot, saveSnapshot, active }) {
     await loadPages(pagesLoaded + 1, { silent: true });
   }, [loadPages, pagesLoaded, unsavedCount]);
 
-  const columnDefs = useMemo(() => buildColumnDefs(columns, primaryKey), [columns, primaryKey]);
+  // editable - третий аргумент обязателен: он управляет колонкой-селектором
+  // (чекбоксы выбора строк) ниже. Удаление параметра в v1.0.4 оставило
+  // использование editable в теле без определения - ReferenceError при
+  // первом рендере таблицы и пустое окно вместо грида.
+  const columnDefs = useMemo(
+    () => buildColumnDefs(columns, primaryKey, editable),
+    [columns, primaryKey, editable]
+  );
 
   return (
     <div className="d-flex flex-column h-100">
