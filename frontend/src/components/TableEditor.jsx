@@ -56,20 +56,24 @@ function isBoolType(dataType) {
   return /bool|bit/i.test(dataType || '');
 }
 
-function buildColumnDefs(columns, primaryKey, editable) {
+function buildColumnDefs(columns, primaryKey) {
   const pkNames = new Set(primaryKey);
   const defs = columns.map((column) => {
     const def = {
       field: column.name,
       headerName: column.name,
-      headerTooltip: pkNames.has(column.name) ? 'Первичный ключ (не редактируется)' : column.data_type,
-      editable: !pkNames.has(column.name),
+      // Колонки первичного ключа (ID) редактируются наравне с остальными:
+      // сервер ищет строку по исходным значениям ключа, а изменение ключа
+      // уходит колонкой в values. Прежний запрет (editable: false для PK)
+      // блокировал правку колонок с «ID» в имени, которые в базах
+      // пользователя почти всегда первичные. Сам флаг editable не задается
+      // на уровне колонки: он наследуется из defaultColDef DataGrid
+      // (editable: !readOnly) и действует одинаково для всех колонок.
+      headerTooltip: pkNames.has(column.name)
+        ? 'Первичный ключ (редактируется; сервер найдет строку по исходному значению)'
+        : column.data_type,
       minWidth: 120,
     };
-    if (pkNames.has(column.name)) {
-      def.maxWidth = 180;
-      def.flex = 0;
-    }
     if (isNumberType(column.data_type)) {
       def.cellEditor = 'agNumberCellEditor';
       def.valueParser = (params) => {
@@ -449,7 +453,7 @@ export default function TableEditor({ tab, snapshot, saveSnapshot, active }) {
     await loadPages(pagesLoaded + 1, { silent: true });
   }, [loadPages, pagesLoaded, unsavedCount]);
 
-  const columnDefs = useMemo(() => buildColumnDefs(columns, primaryKey, editable), [columns, primaryKey, editable]);
+  const columnDefs = useMemo(() => buildColumnDefs(columns, primaryKey), [columns, primaryKey]);
 
   return (
     <div className="d-flex flex-column h-100">
