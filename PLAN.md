@@ -969,3 +969,55 @@ qcc (Спецификации): сделать в форме таблицы на
       исходное display_name), view-connection, browse qcc_files
 - [x] P35.9 Документация: docs/qcc-viewer.md, README (возможности +
       таблица docs), CHANGELOG (Добавлено), PLAN 1.30; dist пересобран
+
+## 7.22. Этап 36. BLOB-поля: отложенная загрузка и редактор одного поля
+
+Повод: при загрузке таблиц с BLOB-полями страницы строк читали двоичные
+значения целиком - таблицы с VARBINARY/BLOB колонками открывались
+минутами. Задачи пользователя: 1) минимум - не загружать BLOB-поля при
+загрузке таблиц; 2) в идеале - кнопка «Открыть» на колонке с BLOB-полем и
+редактор поля с типами BIN, Текст, рисунок (разные), Python-скрипт,
+Java-скрипт, PDF; открывается одно поле с возможностью загрузки туда
+файла любого типа; по умолчанию тип BIN, дальше пользователь выбирает
+сам.
+
+- [x] P36.1 Бэкенд, задача 1: страница строк не читает BLOB-колонки -
+      SELECT собирает NULL AS <blob> (build_select_sql с параметром
+      quote_columns=False для готовых SQL-выражений), рядом служебный
+      флаг (col IS NULL) AS __blob_isnull__col - отличает NULL BLOB от
+      заполненного без чтения данных; в строках заглушки
+      __blob__/__blob_null__, ответ /rows дополнен полем blob_columns
+      (семейство binary из values.py); полнотекстовый поиск пропускает
+      BLOB-колонки; CSV/XLSX-экспорт ставит <BLOB>; пакет /changes
+      отклоняет заглушки (value_validation)
+- [x] P36.2 Бэкенд, задача 2: точечный доступ к ячейке -
+      POST /api/connections/{id}/blob (чтение base64, роль viewer) и
+      POST .../blob/write (запись base64/NULL, роль editor, одна ячейка -
+      одна транзакция, _key_clause тот же, что в apply_changes;
+      неоднозначный ключ - ambiguous_row); лимит BLOB_MAX_BYTES
+      (config.py, 64 МБ, превышение - 413 blob_too_large); журналирование
+      blob_read/blob_write в operation_log, ошибки - error_log
+      (tables.blob_*)
+- [x] P36.3 Фронтенд, задача 1: BLOB-колонки грида (из blob_columns)
+      нередактируемые, ячейка - кнопка «BLOB · Открыть»/«NULL · Открыть»
+      (BlobCellButton, cellRendererParams.onOpen со строкой грида);
+      заглушки не идут в INSERT/UPDATE пакета (insertValues, save,
+      rowDiffers), новая строка получает NULL-заглушку; blobColumns входит
+      в снапшот вкладки
+- [x] P36.4 Фронтенд, задача 2: BlobEditorDialog - представления BIN
+      (hex-дамп 4 КБ), Текст UTF-8 (редактируемый, лимит 2 МБ), Рисунок
+      (PNG/JPEG/GIF/WebP/BMP/ICO, object URL), Python-скрипт,
+      Java-скрипт (моноширинный текст), PDF (iframe); тип по умолчанию
+      BIN, автоподсказка по магическим числам и маркерам кода; «Загрузить
+      файл…» (любой тип), «Скачать» (расширение по типу), «Сохранить в
+      поле» (base64, кодирование порциями 32 КБ), «Записать NULL»; новая
+      строка - сначала «Сохранить» (нужен ключ в БД); после записи -
+      тихий перечит текущих страниц; api/tables.js readBlobCell/
+      writeBlobCell (timeout 120 с); стили blob-cell-btn,
+      blob-editor-content/image/pdf
+- [x] P36.5 Тесты unit/test_blob_editor.py (9): заглушки и blob_columns,
+      NULL/заполненное, поиск мимо BLOB, заглушка не проходит в /changes,
+      CSV с <BLOB>, чтение base64, запись байтов и NULL, валидация
+      (не-BLOB колонка, нет строки, плохой base64), лимит BLOB_MAX_BYTES
+- [x] P36.6 Документация: docs/blob-editor.md, README (возможности +
+      таблица docs), CHANGELOG (Добавлено), PLAN 7.22; dist пересобран
