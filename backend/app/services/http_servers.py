@@ -57,8 +57,8 @@ from app.services.connections import (
 from app.services.sql_dialect import (
     build_count_sql,
     build_select_sql,
-    like_escape_clause,
     escape_like,
+    like_escape_clause,
     placeholder,
     qualify_table,
     quote_ident,
@@ -221,9 +221,7 @@ def update_http_server(
 ) -> dict[str, Any]:
     """Изменение сервера; token=None - не менять, token='' - удалить."""
     with service_db_session(db_path) as conn:
-        existing = conn.execute(
-            "SELECT * FROM http_servers WHERE id = ?", (server_id,)
-        ).fetchone()
+        existing = conn.execute("SELECT * FROM http_servers WHERE id = ?", (server_id,)).fetchone()
         if existing is None:
             raise AppError(
                 code="http_server_not_found",
@@ -237,13 +235,17 @@ def update_http_server(
                 message="Имя сервера приложений не может быть пустым",
                 http_status=400,
             )
-        new_url = _validate_base_url(base_url) if base_url is not None else str(existing["base_url"])
+        new_url = (
+            _validate_base_url(base_url) if base_url is not None else str(existing["base_url"])
+        )
         if token is not None:
             new_encrypted = encrypt_secret(token) if token else None
         else:
             new_encrypted = existing["encrypted_token"]
         new_timeout = (
-            float(timeout_seconds) if timeout_seconds is not None else float(existing["timeout_seconds"])
+            float(timeout_seconds)
+            if timeout_seconds is not None
+            else float(existing["timeout_seconds"])
         )
         try:
             conn.execute(
@@ -392,8 +394,7 @@ def _load_machine_info(
         return {}
     try:
         columns = {
-            c.name.casefold(): c.name
-            for c in adapter.list_columns(resolved, database=database)
+            c.name.casefold(): c.name for c in adapter.list_columns(resolved, database=database)
         }
         id_col = _pick(columns, "ID", "Machine_ID")
         name_col = _pick(columns, "Name", "Machine")
@@ -424,8 +425,7 @@ def _load_machine_info(
 # unreserved + sub-delims + «:» и «@») - скобки в именах папок
 # («W2200(72739)») и дефисы остаются как есть, без %28%29
 _URL_SEGMENT_SAFE = frozenset(
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
-    "-._~!$&'()*+,;=:@"
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" "-._~!$&'()*+,;=:@"
 )
 
 
@@ -625,9 +625,7 @@ def list_db_files(
     where_params: list[Any] = []
     if search.strip() and name_col:
         ph = placeholder(kind)
-        where_parts.append(
-            f"{quote_ident(kind, name_col)} LIKE {ph} {like_escape_clause(kind)}"
-        )
+        where_parts.append(f"{quote_ident(kind, name_col)} LIKE {ph} {like_escape_clause(kind)}")
         where_params.append(f"%{escape_like(search.strip())}%")
     qualified = qualify_table(kind, resolved, database=database)
     count_stmt = build_count_sql(kind, qualified, where_parts, where_params)
@@ -635,7 +633,11 @@ def list_db_files(
     select_stmt = build_select_sql(
         kind,
         qualified,
-        [col for col in (id_col, name_col, date_col, size_col, machine_col, path_col, archive_col) if col],
+        [
+            col
+            for col in (id_col, name_col, date_col, size_col, machine_col, path_col, archive_col)
+            if col
+        ],
         where_parts,
         where_params,
         [(order_col, sort_order)],
@@ -673,9 +675,8 @@ def list_db_files(
         # GetMachineByID в ArchiveFiles.jsp); нечисловое Machine - уже имя.
         # Папку архива в ссылке это НЕ определяет - папка из machines.Dir
         machine_info = machines.get(machine_raw.casefold()) or {}
-        machine_name = (
-            str(machine_info.get("name") or "").strip()
-            or ("" if machine_raw.isdigit() else machine_raw)
+        machine_name = str(machine_info.get("name") or "").strip() or (
+            "" if machine_raw.isdigit() else machine_raw
         )
         items.append(
             {
@@ -796,7 +797,8 @@ def check_file_in_db(
     meta_resolved = _resolve_table(adapter, file_meta_table, database)
     if meta_resolved:
         meta_columns = {
-            c.name.casefold(): c.name for c in adapter.list_columns(meta_resolved, database=database)
+            c.name.casefold(): c.name
+            for c in adapter.list_columns(meta_resolved, database=database)
         }
         meta_id_col = _pick(meta_columns, "ID", "File_ID")
         meta_name_col = _pick(meta_columns, "Name", "FileName")
@@ -953,7 +955,10 @@ def download_archive_file(
                 f"(резерв минимум {settings.http_download_min_free_space_mb} МБ)"
             ),
             http_status=507,
-            details={"free_bytes": free_before, "min_free_space_mb": settings.http_download_min_free_space_mb},
+            details={
+                "free_bytes": free_before,
+                "min_free_space_mb": settings.http_download_min_free_space_mb,
+            },
         )
 
     headers = {"User-Agent": "sql-web-client/archive-download"}
@@ -967,9 +972,7 @@ def download_archive_file(
 
     def _fetch_to_temp(request_url: str) -> int:
         request = urllib.request.Request(request_url, headers=headers, method="GET")
-        with urllib.request.urlopen(
-            request, timeout=max(1.0, server.timeout_seconds)
-        ) as response:
+        with urllib.request.urlopen(request, timeout=max(1.0, server.timeout_seconds)) as response:
             status = int(getattr(response, "status", None) or 200)
             if status >= 400:
                 raise AppError(
@@ -1010,9 +1013,7 @@ def download_archive_file(
     # в сообщениях об отказе поясняем, что кириллица имени пробована
     # в двух кодировках (для ASCII-имен вариант всегда один)
     encodings_note = (
-        " - кириллица имени пробована в UTF-8 и Windows-1251"
-        if len(candidates) > 1
-        else ""
+        " - кириллица имени пробована в UTF-8 и Windows-1251" if len(candidates) > 1 else ""
     )
 
     written = 0
@@ -1047,10 +1048,7 @@ def download_archive_file(
             if failure == "empty":
                 raise AppError(
                     code="http_download_empty",
-                    message=(
-                        f"Сервер приложений вернул пустой файл: {url}"
-                        f"{encodings_note}"
-                    ),
+                    message=(f"Сервер приложений вернул пустой файл: {url}" f"{encodings_note}"),
                     http_status=502,
                 )
             raise AppError(
@@ -1081,8 +1079,7 @@ def download_archive_file(
         raise AppError(
             code="http_download_failed",
             message=(
-                f"Сервер приложений ответил HTTP {exc.code} на запрос {url}"
-                f"{encodings_note}"
+                f"Сервер приложений ответил HTTP {exc.code} на запрос {url}" f"{encodings_note}"
             ),
             http_status=502,
         ) from exc

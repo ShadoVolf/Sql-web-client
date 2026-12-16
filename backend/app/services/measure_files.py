@@ -549,9 +549,7 @@ def list_files(
     ]
     # Семейство типа File_ID: строковая колонка сортируется с приведением
     # к числу, иначе порядок лексикографический (задача 7.1)
-    file_id_family = _column_families(adapter, table, database).get(
-        file_id_col.casefold()
-    )
+    file_id_family = _column_families(adapter, table, database).get(file_id_col.casefold())
 
     where_parts, where_params = _file_log_where(kind, columns, table, machines, filters)
     qualified = qualify_table(kind, table, database=database)
@@ -871,12 +869,15 @@ def list_file_rows(
         file_id_families = _column_families(adapter, candidate_table, database)
         qualified = qualify_table(kind, candidate_table, database=database)
 
+        file_id_family = file_id_families.get(file_id_col.casefold()) if file_id_col else None
+
         def page_result(
             where_parts: list[str],
             where_params: list[Any],
             *,
             columns=columns,
             file_id_col=file_id_col,
+            file_id_family=file_id_family,
             qualified=qualified,
         ) -> tuple[list[str], list[tuple], int]:
             count_stmt = build_count_sql(kind, qualified, where_parts, where_params)
@@ -886,12 +887,7 @@ def list_file_rows(
                 sorts: list[tuple[RawOrder | str, str]] = [(order, "asc")]
             else:
                 # Числовой порядок File_ID и для строковой колонки (задача 7.1)
-                sorts = _file_id_sorts(
-                    kind,
-                    file_id_col,
-                    file_id_families.get(file_id_col.casefold()) if file_id_col else None,
-                    "asc",
-                )
+                sorts = _file_id_sorts(kind, file_id_col, file_id_family, "asc")
             select_stmt = build_select_sql(
                 kind,
                 qualified,
@@ -1113,7 +1109,11 @@ NATIVE_EXPORT_MAX_ROWS = 200_000
 # W2200/Saunders -> .mdb, ТЧХ2200 -> .db (SQLite).
 EXPORT_FILE_FORMATS: dict[str, dict[str, str]] = {
     "dbf": {"extension": ".dbf", "media_type": "application/x-dbf", "label": "DBF (dBase III/IV)"},
-    "mdt": {"extension": ".mdt", "media_type": "application/x-dbf", "label": "MDT (аналог dBase IV)"},
+    "mdt": {
+        "extension": ".mdt",
+        "media_type": "application/x-dbf",
+        "label": "MDT (аналог dBase IV)",
+    },
     "mdb": {"extension": ".mdb", "media_type": "application/x-msaccess", "label": "Access .mdb"},
     "sqlite": {"extension": ".db", "media_type": "application/x-sqlite3", "label": "SQLite .db"},
     "csv": {"extension": ".csv", "media_type": "text/csv; charset=utf-8", "label": "CSV (UTF-8)"},
@@ -1122,7 +1122,11 @@ EXPORT_FILE_FORMATS: dict[str, dict[str, str]] = {
         "media_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "label": "XLSX (Excel)",
     },
-    "json": {"extension": ".json", "media_type": "application/json; charset=utf-8", "label": "JSON"},
+    "json": {
+        "extension": ".json",
+        "media_type": "application/json; charset=utf-8",
+        "label": "JSON",
+    },
 }
 
 # Полный список форматов выгрузки export_file_native: "native" + явные

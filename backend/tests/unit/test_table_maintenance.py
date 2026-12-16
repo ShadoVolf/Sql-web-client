@@ -22,8 +22,7 @@ from app.services.table_maintenance import (
 def _prepare(path: Path) -> None:
     conn = sqlite3.connect(path)
     try:
-        conn.executescript(
-            """
+        conn.executescript("""
             CREATE TABLE people (
                 id INTEGER PRIMARY KEY,
                 email TEXT NOT NULL,
@@ -31,8 +30,7 @@ def _prepare(path: Path) -> None:
             );
             INSERT INTO people (id, email, name) VALUES (1, 'a@b.c', 'Ann');
             INSERT INTO people (id, email, name) VALUES (2, 'd@e.f', 'Bob');
-            """
-        )
+            """)
         conn.commit()
     finally:
         conn.close()

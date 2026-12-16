@@ -41,9 +41,9 @@ from app.services.row_archive import (
     MAX_PREVIEW_LIMIT,
     RowArchivePair,
     RowArchiveParams,
-    preview_rows as _preview_rows,
-    run_row_archive as _run_row_archive,
 )
+from app.services.row_archive import preview_rows as _preview_rows
+from app.services.row_archive import run_row_archive as _run_row_archive
 
 # Таблицы по умолчанию (переопределяются tables в запросе)
 DEFAULT_PSI_TABLE = "psidata"
@@ -114,21 +114,13 @@ def _pairs(tables: dict[str, str] | None) -> list[RowArchivePair]:
     вторая - psidatatemp; строки обоих переносятся по одному ключу.
     """
     overrides = {str(k).strip().casefold(): str(v).strip() for k, v in (tables or {}).items()}
-    data = (
-        overrides.get("psidata")
-        or overrides.get("data")
-        or DEFAULT_PSI_TABLE
-    )
+    data = overrides.get("psidata") or overrides.get("data") or DEFAULT_PSI_TABLE
     data_archive = (
         overrides.get("psidata_archive")
         or overrides.get("data_archive")
         or (f"{data}_archive" if data != DEFAULT_PSI_TABLE else DEFAULT_PSI_ARCHIVE_TABLE)
     )
-    temp = (
-        overrides.get("psidatatemp")
-        or overrides.get("temp")
-        or DEFAULT_PSI_TEMP_TABLE
-    )
+    temp = overrides.get("psidatatemp") or overrides.get("temp") or DEFAULT_PSI_TEMP_TABLE
     temp_archive = (
         overrides.get("psidatatemp_archive")
         or overrides.get("temp_archive")

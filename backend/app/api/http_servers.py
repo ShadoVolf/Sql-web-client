@@ -71,7 +71,9 @@ async def api_list_http_servers() -> list[HttpServerResponse]:
     return [HttpServerResponse(**item) for item in servers]
 
 
-@router.post("", response_model=HttpServerResponse, status_code=201, dependencies=[Depends(require_admin)])
+@router.post(
+    "", response_model=HttpServerResponse, status_code=201, dependencies=[Depends(require_admin)]
+)
 async def api_create_http_server(payload: HttpServerCreate, request: Request) -> HttpServerResponse:
     """Создание сервера приложений (администратор)."""
     actor = resolve_request_user(request)
@@ -92,7 +94,9 @@ async def api_create_http_server(payload: HttpServerCreate, request: Request) ->
     return HttpServerResponse(**created)
 
 
-@router.put("/{server_id}", response_model=HttpServerResponse, dependencies=[Depends(require_admin)])
+@router.put(
+    "/{server_id}", response_model=HttpServerResponse, dependencies=[Depends(require_admin)]
+)
 async def api_update_http_server(
     server_id: int, payload: HttpServerUpdate, request: Request
 ) -> HttpServerResponse:
@@ -116,7 +120,9 @@ async def api_update_http_server(
     return HttpServerResponse(**updated)
 
 
-@router.delete("/{server_id}", response_model=HttpServerResponse, dependencies=[Depends(require_admin)])
+@router.delete(
+    "/{server_id}", response_model=HttpServerResponse, dependencies=[Depends(require_admin)]
+)
 async def api_delete_http_server(server_id: int, request: Request) -> HttpServerResponse:
     """Удаление сервера приложений (скачанные файлы не затрагиваются)."""
     actor = resolve_request_user(request)
@@ -138,7 +144,9 @@ async def api_delete_http_server(server_id: int, request: Request) -> HttpServer
 
 
 @router.post("/test", response_model=HttpServerAvailability, dependencies=[Depends(require_admin)])
-async def api_test_http_server_draft(payload: HttpServerTestPayload, request: Request) -> HttpServerAvailability:
+async def api_test_http_server_draft(
+    payload: HttpServerTestPayload, request: Request
+) -> HttpServerAvailability:
     """Проверка доступности адреса из формы (до сохранения)."""
     actor = resolve_request_user(request)
     result = await asyncio.to_thread(
@@ -157,7 +165,11 @@ async def api_test_http_server_draft(payload: HttpServerTestPayload, request: Re
     return HttpServerAvailability(**result)
 
 
-@router.post("/{server_id}/test", response_model=HttpServerAvailability, dependencies=[Depends(require_admin)])
+@router.post(
+    "/{server_id}/test",
+    response_model=HttpServerAvailability,
+    dependencies=[Depends(require_admin)],
+)
 async def api_test_http_server_saved(server_id: int, request: Request) -> HttpServerAvailability:
     """Проверка доступности сохраненного сервера приложений."""
     actor = resolve_request_user(request)
@@ -253,7 +265,9 @@ async def api_list_db_files(
 
 
 @router.post("/check-file", response_model=HttpFileCheckResponse)
-async def api_check_file_in_db(payload: HttpFileCheckPayload, request: Request) -> HttpFileCheckResponse:
+async def api_check_file_in_db(
+    payload: HttpFileCheckPayload, request: Request
+) -> HttpFileCheckResponse:
     """Проверка: есть ли файл в выбранной БД (saunders + files)."""
     actor = resolve_request_user(request)
     pool_manager = _get_pool_manager(request)

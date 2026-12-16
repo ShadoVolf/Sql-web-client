@@ -37,8 +37,8 @@ from app.services.audit import format_object_name, log_error, log_operation, res
 from app.services.connections import get_connection_config
 from app.services.create_table import create_table
 from app.services.metrics import measure_access
-from app.services.table_maintenance import drop_table, truncate_table
 from app.services.pool import ConnectionPoolManager
+from app.services.table_maintenance import drop_table, truncate_table
 from app.services.tables import (
     apply_changes,
     describe_table,
@@ -387,9 +387,7 @@ async def api_alter_table(
                 user=actor,
                 connection_id=connection_id,
                 action="table_alter",
-                object_name=format_object_name(
-                    result.new_table or result.table, payload.database
-                ),
+                object_name=format_object_name(result.new_table or result.table, payload.database),
                 details={
                     "statements": len(result.statements),
                     "dry_run": payload.dry_run,

@@ -27,7 +27,6 @@ from app.services.http_servers import (
     build_download_url,
 )
 
-
 # --------------------------------------------------------------------------
 # Вспомогательные: тестовая БД с таблицей files/saunders и локальный HTTP-сервер
 # --------------------------------------------------------------------------
@@ -37,8 +36,7 @@ def _prepare_measure_db(path: Path) -> None:
     """База с таблицей файлов по образцу ArchiveFiles.jsp (Main)."""
     conn = sqlite3.connect(path)
     try:
-        conn.executescript(
-            """
+        conn.executescript("""
             CREATE TABLE files (
                 ID      INTEGER PRIMARY KEY,
                 Name    TEXT NOT NULL,
@@ -64,8 +62,7 @@ def _prepare_measure_db(path: Path) -> None:
                 VALUES
                 ('112226', 'msk_name_1001.db', '2024-05-01 10:00:00', '192.168.1.50', 0),
                 ('112225', 'msk_name_1000.db', '2024-04-28 09:30:00', '192.168.1.50', 1);
-            """
-        )
+            """)
         conn.commit()
     finally:
         conn.close()
@@ -79,8 +76,7 @@ def _prepare_measure_db_numeric(path: Path) -> None:
     """
     conn = sqlite3.connect(path)
     try:
-        conn.executescript(
-            """
+        conn.executescript("""
             CREATE TABLE files (
                 ID      INTEGER PRIMARY KEY,
                 Name    TEXT NOT NULL,
@@ -95,8 +91,7 @@ def _prepare_measure_db_numeric(path: Path) -> None:
                 (112226, 'msk_name_1001.db', 20240501, 20480, 8, 'Archives/2024/05', 0),
                 (112225, 'msk_name_1000.db', 20240428, 10240, 8, 'Archives/2024/04', 1),
                 (112224, 'old_file.db',      NULL,     512,   NULL, 'Archives/2024/04', 0);
-            """
-        )
+            """)
         conn.commit()
     finally:
         conn.close()
@@ -115,8 +110,7 @@ def _prepare_main_files_db(path: Path) -> None:
     """
     conn = sqlite3.connect(path)
     try:
-        conn.executescript(
-            """
+        conn.executescript("""
             CREATE TABLE files (
                 ID      INTEGER PRIMARY KEY,
                 Name    TEXT NOT NULL,
@@ -141,8 +135,7 @@ def _prepare_main_files_db(path: Path) -> None:
                 (9, 'Saunders1', 'Saunders1'),
                 (2, 'W2200(72739)', 'W2200'),
                 (5, 'W5250(42358)', 'W5250');
-            """
-        )
+            """)
         conn.commit()
     finally:
         conn.close()
@@ -434,9 +427,7 @@ def test_list_db_files_and_check_in_db(
     assert by_id.json()["file_log_rows"][0]["name"] == "msk_name_1000.db"
 
 
-def test_list_db_files_numeric_machine_and_date(
-    client: TestClient, tmp_path: Path
-) -> None:
+def test_list_db_files_numeric_machine_and_date(client: TestClient, tmp_path: Path) -> None:
     """Задача 21: Machine/dater - числа в БД -> в ответе строки, не 500.
 
     Раньше падало pydantic ValidationError string_type (machine=8, int),
@@ -503,20 +494,11 @@ def test_build_download_url_like_archive_files_jsp() -> None:
     assert url == "http://mes1:8080/Archive/Saunders1/261225_L.zip"
 
     # base_url с завершающим слэшем не удваивает его
-    assert (
-        build_download_url("http://mes1:8080/", "//Archive//Saunders1", "261225_L.zip")
-        == url
-    )
+    assert build_download_url("http://mes1:8080/", "//Archive//Saunders1", "261225_L.zip") == url
 
     # Path с обратными слэшами (Windows-стиль) - то же звено, что и браузер
-    assert (
-        build_download_url("http://mes1:8080", "\\\\Archive\\\\Saunders1", "261225_L.zip")
-        == url
-    )
-    assert (
-        build_download_url("http://mes1:8080", "\\Archive\\Saunders1", "261225_L.zip")
-        == url
-    )
+    assert build_download_url("http://mes1:8080", "\\\\Archive\\\\Saunders1", "261225_L.zip") == url
+    assert build_download_url("http://mes1:8080", "\\Archive\\Saunders1", "261225_L.zip") == url
 
     # исходное имя (.mdb/.db) в ссылке превращается в zip-имя по маске
     # Files.getMask - имя до первой точки (CompressFile.addMask)
@@ -594,10 +576,7 @@ def test_quote_path_segment_utf8_default_and_cp1251_legacy() -> None:
     assert _quote_path_segment("26-6548_послб1") == "26-6548_%D0%BF%D0%BE%D1%81%D0%BB%D0%B11"
     assert _quote_path_segment("москва") == "%D0%BC%D0%BE%D1%81%D0%BA%D0%B2%D0%B0"
     # legacy: encoding="cp1251" - байты Windows-1251
-    assert (
-        _quote_path_segment("26-6548_послб1", encoding="cp1251")
-        == "26-6548_%EF%EE%F1%EB%E11"
-    )
+    assert _quote_path_segment("26-6548_послб1", encoding="cp1251") == "26-6548_%EF%EE%F1%EB%E11"
     assert _quote_path_segment("москва", encoding="cp1251") == "%EC%EE%F1%EA%E2%E0"
     # пробел - %20, % - %25 (не путается с процент-кодированием)
     assert _quote_path_segment("файл 100%.zip") == "%D1%84%D0%B0%D0%B9%D0%BB%20100%25.zip"
@@ -725,8 +704,7 @@ def test_download_url_in_files_listing_like_main(
     measure_db = tmp_path / "measure_main_style.db"
     conn = sqlite3.connect(measure_db)
     try:
-        conn.executescript(
-            """
+        conn.executescript("""
             CREATE TABLE files (
                 ID      INTEGER PRIMARY KEY,
                 Name    TEXT NOT NULL,
@@ -739,8 +717,7 @@ def test_download_url_in_files_listing_like_main(
             INSERT INTO files (ID, Name, dater, Size, Machine, Path, Archive)
                 VALUES (301, '261225_L.zip', '26.12.25', 10240, 'Saunders1',
                         '//Archive//Saunders1', 0);
-            """
-        )
+            """)
         conn.commit()
     finally:
         conn.close()
@@ -832,8 +809,7 @@ def test_list_db_files_archive_folder_from_machines(
     cyrillic = by_name["26-6548_послб1.mdb"]
     assert cyrillic["machine_name"] == "W5250(42358)"
     assert (
-        cyrillic["download_url"]
-        == f"{archive_server}/Archive/W5250/26-6548_"
+        cyrillic["download_url"] == f"{archive_server}/Archive/W5250/26-6548_"
         "%D0%BF%D0%BE%D1%81%D0%BB%D0%B11.zip"
     )
 
@@ -892,10 +868,7 @@ def test_download_route_machine_folder(
     )
     assert response.status_code == 200
     # Dir = W2200, а не Name = W2200(72739): папка без серийника
-    assert (
-        response.json()["url"]
-        == f"{archive_server}/Archive/W2200/141226-2ch1.zip"
-    )
+    assert response.json()["url"] == f"{archive_server}/Archive/W2200/141226-2ch1.zip"
 
     # 3) числовой Machine без machines - корень архива /Archive
     root_dir = tmp_path / "Archive"
@@ -950,8 +923,7 @@ def test_download_cyrillic_utf8_primary_and_cp1251_fallback(
     assert response.status_code == 200
     body = response.json()
     assert body["url"] == (
-        f"{archive_server}/Archive/W5250/26-6548_"
-        "%D0%BF%D0%BE%D1%81%D0%BB%D0%B11.zip"
+        f"{archive_server}/Archive/W5250/26-6548_" "%D0%BF%D0%BE%D1%81%D0%BB%D0%B11.zip"
     )
     assert body["connections_created"] == 1
     assert body["extracted"][0]["filename"] == "26-6548_послб1.db"
@@ -985,8 +957,7 @@ def test_download_cyrillic_utf8_primary_and_cp1251_fallback(
         body = response.json()
         # UTF-8 не понялась cp1251-сервером, сработал запасной вариант
         assert body["url"] == (
-            f"http://{legacy_host}:{legacy_port}/Archive/W5250/26-6548_"
-            "%EF%EE%F1%EB%E11.zip"
+            f"http://{legacy_host}:{legacy_port}/Archive/W5250/26-6548_" "%EF%EE%F1%EB%E11.zip"
         )
         assert body["connections_created"] == 1
         assert body["extracted"][0]["filename"] == "26-6548_послб1.db"
@@ -1070,7 +1041,9 @@ def test_download_extract_and_register(
     assert not extracted_path.exists()
 
 
-def test_download_zip_slip_protection(client: TestClient, archive_server: str, tmp_path: Path) -> None:
+def test_download_zip_slip_protection(
+    client: TestClient, archive_server: str, tmp_path: Path
+) -> None:
     server_id = client.post(
         "/api/http-servers", json={"name": "НПК-2", "base_url": archive_server}
     ).json()["id"]

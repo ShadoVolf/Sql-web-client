@@ -28,11 +28,11 @@ from app.api.http_servers import router as http_servers_router
 from app.api.jobs import router as jobs_router
 from app.api.logs import router as logs_router
 from app.api.measure_files import router as measure_files_router
-from app.api.queries import router as queries_router
 from app.api.psi_archive import router as psi_archive_router
 from app.api.qcc_viewer import router as qcc_viewer_router
-from app.api.sync import router as sync_router
+from app.api.queries import router as queries_router
 from app.api.spec_archive import router as spec_archive_router
+from app.api.sync import router as sync_router
 from app.api.system import router as system_router
 from app.api.table_archive import router as table_archive_router
 from app.api.tables import router as tables_router

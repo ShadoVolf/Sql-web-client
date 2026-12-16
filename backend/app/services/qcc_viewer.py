@@ -39,11 +39,12 @@ from __future__ import annotations
 import re
 import shutil
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 from time import monotonic
-from typing import Any, BinaryIO, Iterator
+from typing import Any, BinaryIO
 
 from app.core.config import get_settings
 from app.core.errors import AppError
@@ -278,6 +279,7 @@ def _test_label(column: str) -> str:
 # Форматирование значений
 # ---------------------------------------------------------------------------
 
+
 def is_empty_value(value: Any) -> bool:
     """True для пустого значения QCC: None или |число| >= 1e30."""
     if value is None:
@@ -330,6 +332,7 @@ def format_value(value: Any, *, boolean: bool = False) -> str:
 # Открытие QCC и чтение таблиц
 # ---------------------------------------------------------------------------
 
+
 @contextmanager
 def open_qcc(path: Path) -> Iterator[MdbAdapter]:
     """Открывает файл .qcc адаптером Access (без записи в БД подключений).
@@ -350,9 +353,7 @@ def open_qcc(path: Path) -> Iterator[MdbAdapter]:
             message=f"Файл QCC не найден: {clean}",
             http_status=404,
         )
-    adapter = MdbAdapter(
-        _qcc_config(clean)
-    )
+    adapter = MdbAdapter(_qcc_config(clean))
     try:
         adapter.connect()
         yield adapter
@@ -402,7 +403,10 @@ def _read_table(adapter: ConnectionAdapter, table: str) -> tuple[list[str], list
     result: list[dict[str, Any]] = []
     for row in rows:
         result.append(
-            {name: json_safe(row[idx] if idx < len(row) else None) for idx, name in enumerate(headers)}
+            {
+                name: json_safe(row[idx] if idx < len(row) else None)
+                for idx, name in enumerate(headers)
+            }
         )
     return headers, result
 
@@ -410,6 +414,7 @@ def _read_table(adapter: ConnectionAdapter, table: str) -> tuple[list[str], list
 # ---------------------------------------------------------------------------
 # Сборка представления: настройки + спецификации
 # ---------------------------------------------------------------------------
+
 
 def build_qcc_view(
     adapter: ConnectionAdapter, *, path: Path, display_name: str | None = None
@@ -482,7 +487,12 @@ def _settings_block(adapter: ConnectionAdapter) -> dict[str, Any]:
     """Таблица Setup в форме «Параметр | Значение» с разделами."""
     table = _resolve_qcc_table(adapter, QCC_SETTINGS_TABLES)
     if table is None:
-        return {"table": None, "note": "В файле нет таблицы настроек (Setup)", "total": 0, "sections": []}
+        return {
+            "table": None,
+            "note": "В файле нет таблицы настроек (Setup)",
+            "total": 0,
+            "sections": [],
+        }
 
     columns, rows = _read_table(adapter, table)
     row = rows[0] if rows else {}
@@ -601,6 +611,7 @@ def view_qcc_connection(adapter: ConnectionAdapter, *, file_path: Path) -> dict[
 # Загрузка QCC с компьютера и список загруженных
 # ---------------------------------------------------------------------------
 
+
 def qcc_upload_dir() -> Path:
     """Каталог загрузок просмотрщика: <upload_dir>/qcc."""
     root = get_settings().upload_dir
@@ -668,7 +679,10 @@ def save_qcc_upload(
                 f"(требуется резерв минимум {settings.mdb_min_free_space_mb} МБ)"
             ),
             http_status=507,
-            details={"free_bytes": free_before, "min_free_space_mb": settings.mdb_min_free_space_mb},
+            details={
+                "free_bytes": free_before,
+                "min_free_space_mb": settings.mdb_min_free_space_mb,
+            },
         )
 
     safe_stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(orig_name).stem).strip("._") or "qcc"
@@ -688,7 +702,10 @@ def save_qcc_upload(
                         code="file_too_large",
                         message=f"Размер файла превышает лимит {settings.mdb_max_upload_mb} МБ",
                         http_status=413,
-                        details={"max_upload_mb": settings.mdb_max_upload_mb, "size_bytes": written},
+                        details={
+                            "max_upload_mb": settings.mdb_max_upload_mb,
+                            "size_bytes": written,
+                        },
                     )
                 out.write(chunk)
         if written == 0:
@@ -706,7 +723,10 @@ def save_qcc_upload(
                     f"(резерв {settings.mdb_min_free_space_mb} МБ)"
                 ),
                 http_status=507,
-                details={"free_bytes": free_after, "min_free_space_mb": settings.mdb_min_free_space_mb},
+                details={
+                    "free_bytes": free_after,
+                    "min_free_space_mb": settings.mdb_min_free_space_mb,
+                },
             )
         temp_path.replace(final_path)
     except Exception:

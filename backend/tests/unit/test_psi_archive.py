@@ -248,14 +248,12 @@ def test_auto_create_archives(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     """auto_create: обе архивные таблицы создаются по образцу основных."""
     psi_db = tmp_path / "psi2.db"
     conn = sqlite3.connect(psi_db)
-    conn.executescript(
-        """
+    conn.executescript("""
         CREATE TABLE psidata (ID INTEGER PRIMARY KEY, ProtNum INTEGER, Product TEXT, Date TEXT, Result TEXT);
         CREATE TABLE psidatatemp (ID INTEGER PRIMARY KEY, ProtNum INTEGER, Point INTEGER, Value REAL);
         INSERT INTO psidata VALUES (1, 601, 'Изделие Д', '2026-01-01', 'passed');
         INSERT INTO psidatatemp VALUES (1, 601, 1, 5.5);
-        """
-    )
+        """)
     conn.commit()
     conn.close()
     monkeypatch.setenv("DATABASE_PATH", str(tmp_path / "service.db"))
@@ -278,7 +276,9 @@ def test_auto_create_archives(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         assert body["moved"] == 1
         assert body["failed"] == 0
         assert _rows(psi_db, "SELECT COUNT(*) FROM psidata_archive WHERE ProtNum = 601") == [(1,)]
-        assert _rows(psi_db, "SELECT COUNT(*) FROM psidatatemp_archive WHERE ProtNum = 601") == [(1,)]
+        assert _rows(psi_db, "SELECT COUNT(*) FROM psidatatemp_archive WHERE ProtNum = 601") == [
+            (1,)
+        ]
     get_settings.cache_clear()
 
 
@@ -304,9 +304,7 @@ def test_missing_archive_tables_fail_row(psi_env: dict) -> None:
     assert _rows(db, "SELECT COUNT(*) FROM psidatatemp WHERE ProtNum = 501") == [(2,)]
     errors = psi_env["client"].get("/api/logs/errors", params={"limit": 20})
     assert errors.status_code == 200
-    assert any(
-        "psi_archive" in (item.get("source") or "") for item in errors.json()["items"]
-    )
+    assert any("psi_archive" in (item.get("source") or "") for item in errors.json()["items"])
 
 
 def test_preview_restore_empty_archive(psi_env: dict) -> None:
@@ -356,16 +354,14 @@ def test_custom_table_names(psi_env: dict) -> None:
     """Переопределение таблиц: пары из пользовательских имен."""
     db = psi_env["db"]
     conn = sqlite3.connect(db)
-    conn.executescript(
-        """
+    conn.executescript("""
         CREATE TABLE "my psidata" (ID INTEGER PRIMARY KEY, ProtNum INTEGER, Product TEXT);
         CREATE TABLE "my psidata_archive" (ID INTEGER PRIMARY KEY, ProtNum INTEGER, Product TEXT);
         CREATE TABLE "my temp" (ID INTEGER PRIMARY KEY, ProtNum INTEGER, Point INTEGER);
         CREATE TABLE "my temp_archive" (ID INTEGER PRIMARY KEY, ProtNum INTEGER, Point INTEGER);
         INSERT INTO "my psidata" VALUES (1, 701, 'Изделие Е');
         INSERT INTO "my temp" VALUES (1, 701, 1);
-        """
-    )
+        """)
     conn.commit()
     conn.close()
     resp = psi_env["client"].post(

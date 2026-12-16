@@ -342,9 +342,7 @@ def test_runs_and_details_endpoints(client: TestClient, tmp_path: Path) -> None:
 # ---------- Синхронизация баз целиком: выбор таблиц (задача 21) ----------
 
 
-def test_database_plan_and_apply_with_table_selection(
-    client: TestClient, tmp_path: Path
-) -> None:
+def test_database_plan_and_apply_with_table_selection(client: TestClient, tmp_path: Path) -> None:
     src, dst = _create_sqlite_pair(client, tmp_path)
 
     # режим selected: план содержит только выбранную таблицу

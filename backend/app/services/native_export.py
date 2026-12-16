@@ -342,9 +342,7 @@ def export_tables_to_sqlite_bytes(tables: list[dict[str, Any]]) -> bytes:
                     col_defs.append(f'"{column.name}" {col_type}')
             if len(pk_names) > 1:
                 col_defs.append(
-                    "PRIMARY KEY ("
-                    + ", ".join(f'"{pk_name}"' for pk_name in pk_names)
-                    + ")"
+                    "PRIMARY KEY (" + ", ".join(f'"{pk_name}"' for pk_name in pk_names) + ")"
                 )
             conn.execute(f'CREATE TABLE "{name}" ({", ".join(col_defs)})')
             names = [column.name for column in table["columns"]]

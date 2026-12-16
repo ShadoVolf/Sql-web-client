@@ -307,9 +307,7 @@ def test_plan_all_mode_echoes_defaults(env: dict) -> None:
 
 def test_plan_except_blocked_excludes_issue_tables(env: dict) -> None:
     _add_mismatch_tables(env)
-    plan_all = plan_database_sync(
-        _src_spec(env), _dst_spec(env), env["pool"], db_path=env["db"]
-    )
+    plan_all = plan_database_sync(_src_spec(env), _dst_spec(env), env["pool"], db_path=env["db"])
     assert plan_all["summary"]["tables"] == 4
     assert plan_all["summary"]["with_issues"] == 1
     plan = plan_database_sync(

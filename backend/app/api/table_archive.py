@@ -38,7 +38,9 @@ def _ensure_visible(connection_id: int, request: Request) -> None:
     ensure_connection_access(stored, current_role(request))
 
 
-def _run_archive(request: Request, payload: TableArchiveRequest, actor: str) -> TableArchiveResponse:
+def _run_archive(
+    request: Request, payload: TableArchiveRequest, actor: str
+) -> TableArchiveResponse:
     pool_mgr = _get_pool_manager(request)
     try:
         # Источники: чтение DDL и (при запросе) данных.

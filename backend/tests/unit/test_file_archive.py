@@ -254,9 +254,7 @@ def test_archive_moves_rows_and_sets_flags(archive_env: dict) -> None:
     assert items[0]["status"] == "ok"
 
     # Данные архивного файла читаются из архивной таблицы (measure_files)
-    detail = archive_env["client"].get(
-        f"/api/measure-files/{archive_env['conn_id']}/files/201"
-    )
+    detail = archive_env["client"].get(f"/api/measure-files/{archive_env['conn_id']}/files/201")
     assert detail.status_code == 200
     assert detail.json()["archive"] == 1
     assert detail.json()["data_table"] == "tts100_archive"
@@ -368,7 +366,9 @@ def test_archive_auto_create_archive_table(archive_env: dict) -> None:
     assert _rows(db, 'SELECT COUNT(*) FROM "crystal data_archive" WHERE File_ID = 301') == [(2,)]
 
 
-def test_archive_read_only_connection_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_archive_read_only_connection_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Подключение только для чтения отклоняет архивацию."""
     measure_db = tmp_path / "ro.db"
     _prepare_db(measure_db)

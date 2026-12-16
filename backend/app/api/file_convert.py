@@ -19,6 +19,7 @@ import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Annotated, Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import Response
@@ -28,7 +29,6 @@ from app.core.config import get_settings
 from app.core.errors import AppError
 from app.services.audit import log_error, log_operation, resolve_request_user
 from app.services.file_convert import DBF_ENCODINGS, convert_file, formats_report
-from urllib.parse import quote
 
 router = APIRouter(prefix="/api/file-convert", tags=["file-convert"])
 
@@ -71,8 +71,7 @@ async def api_convert_file(
         raise AppError(
             code="file_too_large",
             message=(
-                f"Файл больше лимита ({settings.mdb_max_upload_mb} МБ): "
-                f"{content_length} байт"
+                f"Файл больше лимита ({settings.mdb_max_upload_mb} МБ): " f"{content_length} байт"
             ),
             http_status=413,
         )
@@ -100,9 +99,7 @@ async def api_convert_file(
                         if size > max_bytes:
                             raise AppError(
                                 code="file_too_large",
-                                message=(
-                                    f"Файл больше лимита ({settings.mdb_max_upload_mb} МБ)"
-                                ),
+                                message=(f"Файл больше лимита ({settings.mdb_max_upload_mb} МБ)"),
                                 http_status=413,
                             )
                         sink.write(chunk)
@@ -128,7 +125,9 @@ async def api_convert_file(
                 },
                 rows_affected=result.row_count,
             )
-            ascii_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", result.filename).strip("_.") or "converted"
+            ascii_name = (
+                re.sub(r"[^A-Za-z0-9_.-]+", "_", result.filename).strip("_.") or "converted"
+            )
             disposition = (
                 f'attachment; filename="{ascii_name}"; '
                 f"filename*=UTF-8''{quote(result.filename)}"

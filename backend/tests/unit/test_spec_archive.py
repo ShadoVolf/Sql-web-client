@@ -252,9 +252,7 @@ def test_archive_missing_target_fails_row(spec_env: dict) -> None:
     assert _rows(db, "SELECT COUNT(*) FROM specification") == [(4,)]
     errors = spec_env["client"].get("/api/logs/errors", params={"limit": 20})
     assert errors.status_code == 200
-    assert any(
-        "spec_archive" in (item.get("source") or "") for item in errors.json()["items"]
-    )
+    assert any("spec_archive" in (item.get("source") or "") for item in errors.json()["items"])
 
 
 def test_archive_read_only_connection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -328,7 +326,10 @@ def test_archive_custom_table_names(spec_env: dict) -> None:
     conn.close()
     resp = spec_env["client"].post(
         f"/api/spec-archive/{spec_env['conn_id']}/archive",
-        json={"row_ids": [1], "tables": {"specification": "my specs", "archive": "my specs_archive"}},
+        json={
+            "row_ids": [1],
+            "tables": {"specification": "my specs", "archive": "my specs_archive"},
+        },
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()

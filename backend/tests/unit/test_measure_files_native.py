@@ -570,9 +570,7 @@ def test_native_export_tch2200_composite_pk(native_composite_pk_env: dict) -> No
         # ключ файла установки - только суррогатный Id
         assert [row[1] for row in meas if row[5]] == ["Id"]
         assert "RunId" in [row[1] for row in meas]
-        rows = conn.execute(
-            "SELECT Id, RunId, TemperatureSetPoint FROM Measurement"
-        ).fetchall()
+        rows = conn.execute("SELECT Id, RunId, TemperatureSetPoint FROM Measurement").fetchall()
         assert len(rows) == 2
         assert [row[0] for row in rows] == [1, 2]
         assert [row[2] for row in rows] == [25.0, 85.0]

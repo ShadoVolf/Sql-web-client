@@ -283,7 +283,11 @@ def measure_text_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     with TestClient(app) as client:
         resp = client.post(
             "/api/connections",
-            json={"name": "measure-text", "kind": "sqlite", "params": {"file_path": str(measure_db)}},
+            json={
+                "name": "measure-text",
+                "kind": "sqlite",
+                "params": {"file_path": str(measure_db)},
+            },
         )
         assert resp.status_code == 201, resp.text
         yield {"client": client, "conn_id": resp.json()["id"]}
@@ -321,9 +325,7 @@ def test_file_list_sort_text_file_id(measure_text_env: dict) -> None:
     seen: list[int] = []
     page = 1
     while True:
-        resp = client.get(
-            base, params={"sort_order": "desc", "page_size": 5, "page": page}
-        )
+        resp = client.get(base, params={"sort_order": "desc", "page_size": 5, "page": page})
         items = [int(item["file_id"]) for item in resp.json()["items"]]
         if not items:
             break
@@ -509,9 +511,7 @@ def test_file_list_sort_dup_file_id_pagination(measure_dup_env: dict) -> None:
     # результат, артефактные строки не накапливаются
     for order in ("desc", "asc", "desc", "asc", "desc"):
         body = fetch(sort_order=order, page_size=4)
-        expected = (
-            DUP_EXPECTED_DESC if order == "desc" else DUP_EXPECTED_ASC
-        )
+        expected = DUP_EXPECTED_DESC if order == "desc" else DUP_EXPECTED_ASC
         assert pairs(body) == expected[:4], f"sort_order={order}"
 
     # равные File_ID из разных установок не склеиваются в одну строку:
@@ -554,9 +554,7 @@ def test_file_id_sorts_tie_breakers() -> None:
     ]
 
     # числовая колонка: CAST нет, порядок прежний + доборы
-    sorts = _file_id_sorts(
-        "sqlite", "File_ID", "integer", "asc", ("FileName", "Date")
-    )
+    sorts = _file_id_sorts("sqlite", "File_ID", "integer", "asc", ("FileName", "Date"))
     assert sorts == [("File_ID", "asc"), ("FileName", "asc"), ("Date", "asc")]
 
     # семейство не определено - трактуется как строковое
@@ -666,12 +664,10 @@ def test_file_rows_tch2200_by_filename(measure_env: dict) -> None:
 def test_file_rows_unknown_machine_type(measure_env: dict) -> None:
     conn = sqlite3.connect(measure_env["db"])
     try:
-        conn.executescript(
-            """
+        conn.executescript("""
             INSERT INTO machines VALUES (5, 'Кастом', 'Measure', '192.168.1.60', 'CustomType', 'SN005', 'D', NULL, NULL);
             INSERT INTO saunders VALUES (106, 'custom.db', '2026-01-15', '192.168.1.60', 0);
-            """
-        )
+            """)
         conn.commit()
     finally:
         conn.close()

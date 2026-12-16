@@ -254,9 +254,9 @@ def test_convert_csv_roundtrip_csv() -> None:
 
 
 def test_convert_unknown_target_format() -> None:
-    from app.core.errors import AppError
-
     import tempfile
+
+    from app.core.errors import AppError
 
     tmp = Path(tempfile.mkdtemp())
     src = _write_csv(tmp / "measure.csv")
@@ -298,9 +298,9 @@ def test_convert_mdt_to_csv_cyrillic() -> None:
 
 
 def test_convert_dbf_bad_encoding_rejected() -> None:
-    from app.core.errors import AppError
-
     import tempfile
+
+    from app.core.errors import AppError
 
     tmp = Path(tempfile.mkdtemp())
     src = _write_dbf(tmp / "kh7700.dbf")
@@ -342,7 +342,7 @@ def test_convert_sqlite_to_mdb_and_back() -> None:
     assert set(by_name) == {"Batch", "Measurement"}
     # access-parser возвращает колонки в своем порядке - сопоставляем по именам
     measurement = by_name["Measurement"]
-    positions = dict(zip(measurement.columns, range(len(measurement.columns))))
+    positions = dict(zip(measurement.columns, range(len(measurement.columns)), strict=False))
     row = measurement.rows[0]
     assert row[positions["Position"]] == "A1"
     assert float(row[positions["Temp"]]) == 25.0

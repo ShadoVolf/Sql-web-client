@@ -28,9 +28,9 @@ from app.services.row_archive import (
     MAX_PREVIEW_LIMIT,
     RowArchivePair,
     RowArchiveParams,
-    preview_rows as _preview_rows,
-    run_row_archive as _run_row_archive,
 )
+from app.services.row_archive import preview_rows as _preview_rows
+from app.services.row_archive import run_row_archive as _run_row_archive
 
 # Таблицы по умолчанию (переопределяются tables в запросе)
 DEFAULT_SPEC_TABLE = "specification"
@@ -44,11 +44,7 @@ ROW_PREVIEW_MAX = MAX_PREVIEW_LIMIT
 def _pairs(tables: dict[str, str] | None) -> list[RowArchivePair]:
     """Пара «основная -> архивная» таблица спецификаций."""
     overrides = {str(k).strip().casefold(): str(v).strip() for k, v in (tables or {}).items()}
-    main = (
-        overrides.get("specification")
-        or overrides.get("main")
-        or DEFAULT_SPEC_TABLE
-    )
+    main = overrides.get("specification") or overrides.get("main") or DEFAULT_SPEC_TABLE
     archive = (
         overrides.get("archive")
         or overrides.get("specification_archive")

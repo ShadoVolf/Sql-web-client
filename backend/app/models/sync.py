@@ -310,8 +310,7 @@ class DatabaseSyncTableSelection(BaseModel):
     def _check_tables(self) -> DatabaseSyncTableSelection:
         if self.mode == "selected" and not [name for name in self.tables if name.strip()]:
             raise ValueError(
-                "table_selection.tables: укажите хотя бы одну таблицу "
-                "для режима «выбранные»"
+                "table_selection.tables: укажите хотя бы одну таблицу " "для режима «выбранные»"
             )
         for name in self.tables:
             if not name.strip() or len(name) > 300:

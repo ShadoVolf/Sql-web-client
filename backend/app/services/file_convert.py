@@ -306,7 +306,9 @@ def _read_access_tables(path: Path) -> list[ConvertTable]:
         if not isinstance(data, dict):
             continue
         columns = [str(col) for col in data.keys()]
-        column_values = [list(data[col]) if isinstance(data[col], (list, tuple)) else [] for col in columns]
+        column_values = [
+            list(data[col]) if isinstance(data[col], (list, tuple)) else [] for col in columns
+        ]
         row_count = max((len(values) for values in column_values), default=0)
         rows = [
             [_jsonable(values[i]) if i < len(values) else None for values in column_values]
@@ -348,7 +350,10 @@ def _read_csv_table(path: Path) -> ConvertTable:
             http_status=400,
         )
     header = [str(col).strip() for col in materialized[0]]
-    rows = [row[: len(header)] if len(row) > len(header) else row + [""] * (len(header) - len(row)) for row in materialized[1:]]
+    rows = [
+        row[: len(header)] if len(row) > len(header) else row + [""] * (len(header) - len(row))
+        for row in materialized[1:]
+    ]
     rows = [[_csv_cell(value) for value in row] for row in rows]
     return ConvertTable(_fold_table_name(path.stem, set()), header, rows)
 
@@ -607,7 +612,7 @@ def _cell_for_type(value: Any, data_type: str) -> Any:
 def _normalize_table(table: ConvertTable) -> tuple[list[ConvertColumn], list[list[Any]]]:
     """Колонки с выведенными типами + строки, приведенные к этим типам."""
     columns = infer_columns(table)
-    positions = {column.name: idx for idx, column in enumerate(columns)}
+    {column.name: idx for idx, column in enumerate(columns)}
     rows: list[list[Any]] = []
     for row in table.rows:
         normalized = [None] * len(columns)
@@ -677,9 +682,7 @@ def _write_mdb_bytes(tables: list[ConvertTable]) -> bytes:
     work_dir = Path(tempfile.mkdtemp(prefix="file_convert_mdb_"))
     out_path = work_dir / "convert.mdb"
     try:
-        create_mdb_file(
-            {"output": str(out_path), "version": "V2000", "tables": specs}
-        )
+        create_mdb_file({"output": str(out_path), "version": "V2000", "tables": specs})
         return out_path.read_bytes()
     finally:
         import shutil
@@ -709,8 +712,7 @@ def _write_json_bytes(tables: list[ConvertTable]) -> bytes:
     """JSON формата конвертера: {"tables": [...]} - обратим в вход."""
     payload: dict[str, Any] = {"table_count": len(tables)}
     payload["tables"] = [
-        {"name": table.name, "columns": table.columns, "rows": table.rows}
-        for table in tables
+        {"name": table.name, "columns": table.columns, "rows": table.rows} for table in tables
     ]
     return json.dumps(payload, ensure_ascii=False, default=_json_default).encode("utf-8")
 
@@ -720,7 +722,9 @@ def _json_default(value: Any) -> Any:
     return _jsonable(value)
 
 
-def write_tables_to_bytes(tables: list[ConvertTable], target_format: str) -> tuple[bytes, dict[str, str]]:
+def write_tables_to_bytes(
+    tables: list[ConvertTable], target_format: str
+) -> tuple[bytes, dict[str, str]]:
     """Пишет таблицы в файл приемника: (содержимое, спецификация формата)."""
     spec = OUTPUT_FORMATS.get(target_format)
     if spec is None:

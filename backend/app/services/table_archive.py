@@ -184,7 +184,10 @@ def _target_column_map(
     table: str,
     database: str | None,
 ) -> dict[str, str]:
-    return {column.name.casefold(): column.name for column in adapter.list_columns(table, database=database)}
+    return {
+        column.name.casefold(): column.name
+        for column in adapter.list_columns(table, database=database)
+    }
 
 
 def write_archive(

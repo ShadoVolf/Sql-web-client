@@ -40,7 +40,9 @@ router = APIRouter(
 )
 
 
-def _params(payload: FileArchivePreviewRequest | FileArchiveRunRequest | FileArchiveRestoreRequest) -> FileArchiveParams:
+def _params(
+    payload: FileArchivePreviewRequest | FileArchiveRunRequest | FileArchiveRestoreRequest,
+) -> FileArchiveParams:
     """FileArchiveParams из тела запроса."""
     return FileArchiveParams(
         older_than_months=payload.older_than_months,

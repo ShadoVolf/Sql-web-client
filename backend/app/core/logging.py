@@ -32,9 +32,8 @@ class AccessParserNoiseFilter(logging.Filter):
 
     # Сообщения access_parser, которые не являются ошибкой чтения данных.
     _EXPLANATIONS = {
-        "Error while parsing MSysObjects table chunk.":
-            "некритично: пропущен кусок доп. метаданных LvProp, "
-            "данные таблиц читаются",
+        "Error while parsing MSysObjects table chunk.": "некритично: пропущен кусок доп. метаданных LvProp, "
+        "данные таблиц читаются",
     }
     _UNKNOWN_VERSION_PREFIX = "Unknown database version"
     _REPEAT_EVERY = 25

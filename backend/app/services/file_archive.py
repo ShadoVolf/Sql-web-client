@@ -329,7 +329,9 @@ def _load_journal(
             message=f"В таблице '{table}' нет колонки 'File_ID'",
             http_status=400,
         )
-    select_cols = [col for col in (file_id_col, name_col, date_col, machine_col, archive_col) if col]
+    select_cols = [
+        col for col in (file_id_col, name_col, date_col, machine_col, archive_col) if col
+    ]
     where_parts: list[str] = []
     params: list[Any] = []
     ph = placeholder(kind)
@@ -462,7 +464,9 @@ def _collect_candidates(
         rows = by_machine[machine_ip]
         if direction == "archive" and not manual:
             # свежие первыми: дата по убыванию, нераспознанная дата - старее
-            rows = sorted(rows, key=lambda r: _parse_file_date(r["date_raw"]) or datetime.min, reverse=True)
+            rows = sorted(
+                rows, key=lambda r: _parse_file_date(r["date_raw"]) or datetime.min, reverse=True
+            )
         machine = by_ip.get(machine_ip)
         for index, row in enumerate(rows):
             reason_parts: list[str] = []

@@ -262,7 +262,9 @@ def plan_alter_table(
             prepared = dict(desired_column)
             raw_default = desired_column.get("default")
             prepared["default_literal"] = (
-                _default_literal_for(kind, desired_column) if raw_default not in (None, "") else None
+                _default_literal_for(kind, desired_column)
+                if raw_default not in (None, "")
+                else None
             )
             statements.append(_add_column_statement(kind, qualified, prepared))
             continue

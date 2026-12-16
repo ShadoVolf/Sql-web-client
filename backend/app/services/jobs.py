@@ -235,7 +235,9 @@ def _validate_file_archive_payload(payload: dict[str, Any]) -> dict[str, Any]:
     tables = payload.get("tables")
     if tables is not None:
         if not isinstance(tables, dict) or len(tables) > _MAX_TABLES:
-            raise _payload_error("payload.tables: требуется объект {machines|file_log|file_meta: имя}")
+            raise _payload_error(
+                "payload.tables: требуется объект {machines|file_log|file_meta: имя}"
+            )
         clean_tables = {str(k).strip(): str(v).strip() for k, v in tables.items() if k and v}
         if not clean_tables:
             raise _payload_error("payload.tables: пустое переопределение недопустимо")
@@ -243,7 +245,8 @@ def _validate_file_archive_payload(payload: dict[str, Any]) -> dict[str, Any]:
         unknown = sorted(set(clean_tables) - allowed_keys)
         if unknown:
             raise _payload_error(
-                "payload.tables: неизвестные ключи " + ", ".join(unknown)
+                "payload.tables: неизвестные ключи "
+                + ", ".join(unknown)
                 + " (допустимо: machines, file_log, file_meta)"
             )
         normalized["tables"] = clean_tables

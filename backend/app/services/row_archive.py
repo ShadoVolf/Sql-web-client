@@ -212,8 +212,7 @@ def _resolve_key_name(
         raise AppError(
             code="row_archive_table_missing",
             message=(
-                "Основные таблицы не найдены: "
-                + ", ".join(pair.main_table for pair in pairs)
+                "Основные таблицы не найдены: " + ", ".join(pair.main_table for pair in pairs)
             ),
             http_status=404,
         )

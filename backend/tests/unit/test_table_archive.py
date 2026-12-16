@@ -13,8 +13,7 @@ from app.main import create_app
 def _prepare_source(path: Path) -> None:
     conn = sqlite3.connect(path)
     try:
-        conn.executescript(
-            """
+        conn.executescript("""
             CREATE TABLE people (
                 id INTEGER PRIMARY KEY,
                 email TEXT NOT NULL,
@@ -26,8 +25,7 @@ def _prepare_source(path: Path) -> None:
                 code INTEGER PRIMARY KEY,
                 title TEXT
             );
-            """
-        )
+            """)
         conn.commit()
     finally:
         conn.close()
@@ -37,16 +35,14 @@ def _prepare_target(path: Path) -> None:
     conn = sqlite3.connect(path)
     try:
         # аналог sql_db_tables: ID - автоинкремент, Name/Create/Data
-        conn.executescript(
-            """
+        conn.executescript("""
             CREATE TABLE sql_db_tables (
                 ID INTEGER PRIMARY KEY AUTOINCREMENT,
                 Name TEXT,
                 "Create" TEXT,
                 Data TEXT
             );
-            """
-        )
+            """)
         conn.commit()
     finally:
         conn.close()
@@ -181,9 +177,7 @@ def test_archive_auto_creates_target_table(client: TestClient) -> None:
     response = client.post(
         "/api/table-archive/save",
         json={
-            "sources": [
-                {"connection_id": client.source_id, "database": "main", "table": "dict"}
-            ],
+            "sources": [{"connection_id": client.source_id, "database": "main", "table": "dict"}],
             "target": {
                 "connection_id": client.target_id,
                 "database": "main",
@@ -203,9 +197,7 @@ def test_archive_without_auto_create_missing_table_fails(client: TestClient) -> 
     response = client.post(
         "/api/table-archive/save",
         json={
-            "sources": [
-                {"connection_id": client.source_id, "database": "main", "table": "dict"}
-            ],
+            "sources": [{"connection_id": client.source_id, "database": "main", "table": "dict"}],
             "target": {
                 "connection_id": client.target_id,
                 "database": "main",
@@ -230,9 +222,7 @@ def test_archive_rejects_incompatible_target(client: TestClient, tmp_path: Path)
     response = client.post(
         "/api/table-archive/save",
         json={
-            "sources": [
-                {"connection_id": client.source_id, "database": "main", "table": "dict"}
-            ],
+            "sources": [{"connection_id": client.source_id, "database": "main", "table": "dict"}],
             "target": {
                 "connection_id": client.target_id,
                 "database": "main",

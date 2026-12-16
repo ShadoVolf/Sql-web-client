@@ -188,78 +188,6 @@ def filter_plan_tables(
 
     Режимы выбора:
     - all            - все таблицы источника (поведение P6.15);
-    - selected       - только таблицы из списка selection["tables"]
-      (имена сопоставляются без учета регистра, порядок берется из плана);
-    - except_blocked - все таблицы, кроме заблокированных: таблица считается
-      заблокированной, если у нее есть замечания issues (нет общих колонок,
-      не удалось прочитать структуру, нет колонок и т.п.) - такие таблицы
-      все равно пропускаются при создании задач, поэтому их можно исключить
-      заранее одним переключателем.
-
-    Возвращает кортеж: отфильтрованные записи плана, нормализованный выбор
-    (mode + фактические имена выбранных таблиц) и список исключенных таблиц.
-    """
-    mode = (selection or {}).get("mode") or "all"
-    if mode not in DATABASE_SYNC_TABLE_MODES:
-        raise AppError(
-            code="invalid_table_selection_mode",
-            message=f"Неизвестный режим выбора таблиц: {mode!r} "
-            f"(допустимо: {', '.join(DATABASE_SYNC_TABLE_MODES)})",
-            http_status=400,
-        )
-    requested = [str(name) for name in ((selection or {}).get("tables") or []) if str(name).strip()]
-    if mode == "all":
-        return tables, {"mode": "all", "tables": []}, []
-    if mode == "selected":
-        if not requested:
-            raise AppError(
-                code="table_selection_empty",
-                message="Режим «выбранные таблицы»: отметьте хотя бы одну таблицу "
-                "в плане синхронизации",
-                http_status=400,
-            )
-        index = {entry["table"].casefold(): entry for entry in tables}
-        unknown = sorted(
-            {name for name in requested if name.casefold() not in index}
-        )
-        if unknown:
-            raise AppError(
-                code="table_selection_unknown_tables",
-                message="Таблицы отсутствуют в источнике (или это представления): "
-                + ", ".join(unknown),
-                http_status=400,
-            )
-        seen: set[str] = set()
-        picked: list[dict[str, Any]] = []
-        for name in requested:
-            key = name.casefold()
-            if key in seen:
-                continue
-            seen.add(key)
-            picked.append(index[key])
-        return (
-            picked,
-            {"mode": "selected", "tables": [entry["table"] for entry in picked]},
-            [entry["table"] for entry in tables if entry["table"].casefold() not in seen],
-        )
-    # except_blocked: заблокированные - таблицы с замечаниями issues
-    picked = [entry for entry in tables if not entry["issues"]]
-    blocked = [entry["table"] for entry in tables if entry["issues"]]
-    return (
-        picked,
-        {"mode": "except_blocked", "tables": []},
-        blocked,
-    )
-
-
-def filter_plan_tables(
-    tables: list[dict[str, Any]],
-    selection: dict[str, Any] | None,
-) -> tuple[list[dict[str, Any]], dict[str, Any], list[str]]:
-    """Отбирает таблицы плана по выбору пользователя (задача 21).
-
-    Режимы выбора:
-    - all            - все таблицы источника (поведение P6.15);
     - selected       - только таблицы из списка selection["tables"]:
       имена сопоставляются без учета регистра, порядок берется из плана;
     - except_blocked - все таблицы, кроме заблокированных. Заблокированной
@@ -279,9 +207,7 @@ def filter_plan_tables(
             f"(допустимо: {', '.join(DATABASE_SYNC_TABLE_MODES)})",
             http_status=400,
         )
-    requested = [
-        str(name) for name in ((selection or {}).get("tables") or []) if str(name).strip()
-    ]
+    requested = [str(name) for name in ((selection or {}).get("tables") or []) if str(name).strip()]
     if mode == "all":
         return tables, {"mode": "all", "tables": []}, []
     if mode == "selected":
@@ -312,11 +238,7 @@ def filter_plan_tables(
         return (
             picked,
             {"mode": "selected", "tables": [entry["table"] for entry in picked]},
-            [
-                entry["table"]
-                for entry in tables
-                if entry["table"].casefold() not in seen
-            ],
+            [entry["table"] for entry in tables if entry["table"].casefold() not in seen],
         )
     # except_blocked: заблокированные - таблицы с замечаниями issues
     picked = [entry for entry in tables if not entry["issues"]]

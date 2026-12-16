@@ -23,12 +23,12 @@ from app.main import create_app
 from app.services.native_export import create_mdb_file, mdb_writer_state
 from app.services.qcc_viewer import (
     QCC_EXTENSION,
+    _section_key_for,
+    _test_label,
     format_value,
     is_empty_value,
     qcc_upload_dir,
     view_qcc_file,
-    _section_key_for,
-    _test_label,
 )
 
 MDB_WRITER_READY = mdb_writer_state()["available"]
@@ -40,6 +40,7 @@ requires_mdb_writer = pytest.mark.skipif(
 # ---------------------------------------------------------------------------
 # Сборка фикстуры .qcc (структура таблиц PK408, синтетические значения)
 # ---------------------------------------------------------------------------
+
 
 def _qcc_spec(output: str) -> dict:
     """Спецификация MdbWriter: Setup + Tests + Version + Data."""
@@ -173,6 +174,7 @@ def qcc_file(tmp_path_factory: pytest.TempPathFactory) -> Path:
 # Форматирование значений и разделы (чистые функции)
 # ---------------------------------------------------------------------------
 
+
 def test_is_empty_value():
     assert is_empty_value(None) is True
     assert is_empty_value(1e30) is True
@@ -220,6 +222,7 @@ def test_test_labels():
 # Просмотр файла: сервис (требует фикстуру .qcc)
 # ---------------------------------------------------------------------------
 
+
 @requires_mdb_writer
 def test_view_qcc_file(qcc_file: Path):
     view = view_qcc_file(qcc_file)
@@ -249,9 +252,7 @@ def test_view_qcc_file(qcc_file: Path):
     assert keys.index("main") < keys.index("spur-1") < keys.index("dld-common")
 
     by_parameter = {
-        item["parameter"]: item
-        for section in settings["sections"]
-        for item in section["items"]
+        item["parameter"]: item for section in settings["sections"] for item in section["items"]
     }
     # Значения: числа без «.0», пустые QCC прочерком, логическое Да/Нет
     assert by_parameter["ProgramVersion"]["display"] == "21"
@@ -300,10 +301,9 @@ def test_view_qcc_file_not_found(tmp_path: Path):
 # REST API: список, просмотр по пути, загрузка, подключение
 # ---------------------------------------------------------------------------
 
+
 @pytest.fixture()
-def client(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> TestClient:
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     service_db = tmp_path / "service.db"
     monkeypatch.setenv("DATABASE_PATH", str(service_db))
     monkeypatch.setenv("UPLOAD_DIR", str(tmp_path / "uploads"))
@@ -349,9 +349,7 @@ def test_api_qcc_view_bad_path(client: TestClient, qcc_file: Path):
     assert response.json()["error"]["code"] == "qcc_invalid_extension"
 
     # Несуществующий файл
-    response = client.get(
-        "/api/qcc-viewer/view", params={"path": "/nonexistent/file.qcc"}
-    )
+    response = client.get("/api/qcc-viewer/view", params={"path": "/nonexistent/file.qcc"})
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "qcc_file_not_found"
 
