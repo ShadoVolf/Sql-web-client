@@ -38,6 +38,42 @@ export async function fetchTableStructure(connectionId, params) {
   return response.data;
 }
 
+// --- Редактор BLOB-полей (Этап 36) -------------------------------------
+
+// Читает одну BLOB-ячейку по ключу строки: содержимое приходит как base64.
+export async function readBlobCell(connectionId, payload) {
+  // payload: { database, table, column, key }
+  const response = await api.post(
+    '/connections/' + connectionId + '/blob',
+    {
+      database: payload.database || null,
+      table: payload.table,
+      column: payload.column,
+      key: payload.key,
+    },
+    { timeout: 120000 }
+  );
+  return response.data;
+}
+
+// Записывает одну BLOB-ячейку: base64 или NULL (isNull=true).
+export async function writeBlobCell(connectionId, payload) {
+  // payload: { database, table, column, key, isNull, dataBase64 }
+  const response = await api.post(
+    '/connections/' + connectionId + '/blob/write',
+    {
+      database: payload.database || null,
+      table: payload.table,
+      column: payload.column,
+      key: payload.key,
+      is_null: Boolean(payload.isNull),
+      data_base64: payload.dataBase64 || '',
+    },
+    { timeout: 120000 }
+  );
+  return response.data;
+}
+
 export async function exportTableCsv(connectionId, params) {
   const response = await api.post(
     '/connections/' + connectionId + '/export/csv',

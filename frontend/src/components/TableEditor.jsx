@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import DataGrid from './DataGrid.jsx';
 import TableToolbar from './TableToolbar.jsx';
+import BlobEditorDialog from './BlobEditorDialog.jsx';
 import { exportTableCsv, exportTableXlsx, fetchRows, saveChanges } from '../api/tables.js';
 
 // Редактор одной открытой таблицы (Этап 31). Каждая вкладка страницы
@@ -10,8 +11,21 @@ import { exportTableCsv, exportTableXlsx, fetchRows, saveChanges } from '../api/
 // ничего не перезагружает. При уходе со страницы /tables редактор кладет
 // свое состояние в снапшот провайдера и восстанавливает его при возврате
 // в той же сессии.
+//
+// Этап 36: BLOB-колонки сервер не читает при загрузке (заглушки
+// __blob__ / __blob_null__), ячейка показывает кнопку «Открыть», которая
+// вызывает диалог BlobEditorDialog с точечной загрузкой содержимого.
 
 const PAGE_SIZE = 200;
+
+// Заглушки BLOB-полей из ответа /rows (см. backend/app/services/tables.py,
+// BLOB_PLACEHOLDER / BLOB_NULL_PLACEHOLDER).
+const BLOB_PLACEHOLDER = '__blob__';
+const BLOB_NULL_PLACEHOLDER = '__blob_null__';
+
+function isBlobValue(value) {
+  return value === BLOB_PLACEHOLDER || value === BLOB_NULL_PLACEHOLDER;
+}
 
 // Ключ строки: значения первичного ключа, а без ключа - вся строка
 // (сервер ищет строку по колонкам из key).
@@ -36,13 +50,16 @@ function buildChangeKey(originalRow, primaryKey, columns) {
 
 function insertValues(row, columns, primaryKey) {
   // Пустые значения (и null у первичного ключа) не отправляются: СУБД
-  // подставит DEFAULT/IDENTITY.
+  // подставит DEFAULT/IDENTITY. Заглушки BLOB (Этап 36) тоже не
+  // отправляются: BLOB-поля записываются отдельным точечным API
+  // (BlobEditorDialog), а не пакетом изменений.
   const pkNames = new Set(primaryKey);
   const values = {};
   for (const column of columns) {
     const value = row[column.name];
     if (value === '' || value === undefined) continue;
     if (value === null && pkNames.has(column.name)) continue;
+    if (isBlobValue(value)) continue;
     values[column.name] = value;
   }
   return values;
@@ -56,8 +73,37 @@ function isBoolType(dataType) {
   return /bool|bit/i.test(dataType || '');
 }
 
-function buildColumnDefs(columns, primaryKey, editable) {
+function isBlobType(dataType) {
+  // Семейство binary как в backend/app/services/values.py (_BINARY_TYPES):
+  // blob, binary, varbinary, image, bytea, raw, rowversion (+ long raw).
+  return /blob|binary|bytea|raw|image|rowversion/i.test(dataType || '');
+}
+
+// Кнопка «Открыть» в ячейке BLOB-колонки (Этап 36, задача 2). Значение
+// ячейки - заглушка (содержимое не загружается со страницей строк), поэтому
+// единственный способ увидеть и изменить BLOB - открыть редактор. AG Grid
+// передает компоненту параметры ячейки (value, data) вместе с
+// cellRendererParams.onOpen.
+function BlobCellButton(props) {
+  const isNull = props.value === BLOB_NULL_PLACEHOLDER;
+  return (
+    <button
+      type="button"
+      className={
+        'btn btn-sm py-0 w-100 text-start blob-cell-btn ' +
+        (isNull ? 'btn-outline-secondary' : 'btn-outline-primary')
+      }
+      onClick={() => props.onOpen(props.data)}
+      title={isNull ? 'BLOB: NULL - открыть редактор' : 'BLOB: открыть редактор'}
+    >
+      {isNull ? 'NULL · Открыть' : 'BLOB · Открыть'}
+    </button>
+  );
+}
+
+function buildColumnDefs(columns, primaryKey, editable, blobColumns, onOpenBlob) {
   const pkNames = new Set(primaryKey);
+  const blobSet = new Set(blobColumns);
   const defs = columns.map((column) => {
     const def = {
       field: column.name,
@@ -71,9 +117,23 @@ function buildColumnDefs(columns, primaryKey, editable) {
       // (editable: !readOnly) и действует одинаково для всех колонок.
       headerTooltip: pkNames.has(column.name)
         ? 'Первичный ключ (редактируется; сервер найдет строку по исходному значению)'
-        : column.data_type,
+        : isBlobSet(blobSet, column.name)
+          ? 'BLOB-поле: содержимое не загружается, редактируется кнопкой «Открыть»'
+          : column.data_type,
       minWidth: 120,
     };
+    if (isBlobSet(blobSet, column.name)) {
+      // BLOB-колонка (Этап 36): нередактируемая ячейка-кнопка. Содержимое
+      // подгружается и сохраняется точечными запросами blob/blob/write,
+      // мимо пакета изменений таблицы.
+      def.editable = false;
+      def.cellRenderer = BlobCellButton;
+      def.cellRendererParams = {
+        onOpen: (row) => onOpenBlob && onOpenBlob(column.name, row),
+      };
+      def.minWidth = 140;
+      return def;
+    }
     if (isNumberType(column.data_type)) {
       def.cellEditor = 'agNumberCellEditor';
       def.valueParser = (params) => {
@@ -108,6 +168,10 @@ function buildColumnDefs(columns, primaryKey, editable) {
   return defs;
 }
 
+function isBlobSet(blobSet, name) {
+  return blobSet.has(name);
+}
+
 const cloneRows = (rows) => rows.map((row) => ({ ...row }));
 
 export default function TableEditor({ tab, snapshot, saveSnapshot, active }) {
@@ -116,6 +180,7 @@ export default function TableEditor({ tab, snapshot, saveSnapshot, active }) {
   const restored = useRef(snapshot || null);
   const [columns, setColumns] = useState(() => (snapshot ? snapshot.columns || [] : []));
   const [primaryKey, setPrimaryKey] = useState(() => (snapshot ? snapshot.primaryKey || [] : []));
+  const [blobColumns, setBlobColumns] = useState(() => (snapshot ? snapshot.blobColumns || [] : []));
   const [serverRows, setServerRows] = useState(() => (snapshot ? snapshot.serverRows || [] : []));
   const [rows, setRows] = useState(() => (snapshot ? snapshot.rows || [] : []));
   const [total, setTotal] = useState(() => (snapshot ? snapshot.total || 0 : 0));
@@ -133,6 +198,8 @@ export default function TableEditor({ tab, snapshot, saveSnapshot, active }) {
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [gridApi, setGridApi] = useState(null);
+  // Диалог редактора BLOB (Этап 36): { column, row } для открытой ячейки.
+  const [blobDialog, setBlobDialog] = useState(null);
   const tempRowId = useRef(0);
 
   const selection = tab;
@@ -146,6 +213,7 @@ export default function TableEditor({ tab, snapshot, saveSnapshot, active }) {
   stateRef.current = {
     columns,
     primaryKey,
+    blobColumns,
     serverRows,
     rows,
     total,
@@ -204,6 +272,7 @@ export default function TableEditor({ tab, snapshot, saveSnapshot, active }) {
         const withKeys = collected.map((row) => ({ ...row, __key: computeRowKey(row, pk) }));
         setColumns(base.columns);
         setPrimaryKey(pk);
+        setBlobColumns(base.blob_columns || []);
         setServerRows(withKeys);
         setRows(cloneRows(withKeys));
         setTotal(base.total);
@@ -234,6 +303,7 @@ export default function TableEditor({ tab, snapshot, saveSnapshot, active }) {
     restored.current = null;
     setColumns([]);
     setPrimaryKey([]);
+    setBlobColumns([]);
     setServerRows([]);
     setRows([]);
     setTotal(0);
@@ -258,7 +328,13 @@ export default function TableEditor({ tab, snapshot, saveSnapshot, active }) {
   const columnNames = useMemo(() => columns.map((column) => column.name), [columns]);
 
   const rowDiffers = useCallback(
-    (row, original) => columnNames.some((name) => !Object.is(row[name], original[name])),
+    (row, original) =>
+      columnNames.some(
+        (name) =>
+          // Заглушки BLOB равны сами себе по построению, но явно исключаем
+          // их из сравнения на всякий случай (Этап 36).
+          !isBlobValue(row[name]) && !Object.is(row[name], original[name])
+      ),
     [columnNames]
   );
 
@@ -316,6 +392,9 @@ export default function TableEditor({ tab, snapshot, saveSnapshot, active }) {
     for (const column of columns) {
       if (isBoolType(column.data_type)) empty[column.name] = false;
       else if (isNumberType(column.data_type)) empty[column.name] = null;
+      // BLOB-колонки новой строки: NULL-заглушка (Этап 36); значение
+      // добавляется кнопкой «Открыть» уже после вставки строки в БД.
+      else if (isBlobType(column.data_type)) empty[column.name] = BLOB_NULL_PLACEHOLDER;
       else empty[column.name] = '';
     }
     setRows((prev) => [...prev, empty]);
@@ -349,6 +428,9 @@ export default function TableEditor({ tab, snapshot, saveSnapshot, active }) {
         if (!rowDiffers(row, original)) continue;
         const values = {};
         for (const name of columnNames) {
+          // Заглушки BLOB не уходят в пакет изменений (Этап 36): BLOB
+          // пишется отдельным API из редактора BLOB.
+          if (isBlobValue(row[name])) continue;
           if (!Object.is(row[name], original[name])) values[name] = row[name];
         }
         updates.push({ key: buildChangeKey(original, primaryKey, columns), values });
@@ -457,10 +539,35 @@ export default function TableEditor({ tab, snapshot, saveSnapshot, active }) {
   // (чекбоксы выбора строк) ниже. Удаление параметра в v1.0.4 оставило
   // использование editable в теле без определения - ReferenceError при
   // первом рендере таблицы и пустое окно вместо грида.
+  const openBlobEditor = useCallback((columnName, row) => {
+    // Кнопка «Открыть» в ячейке BLOB (Этап 36): row - строка грида из
+    // cellRendererParams. Для чтения/записи нужен ключ строки; для новой
+    // (еще не сохраненной) строки ключа в БД нет - сначала «Сохранить».
+    setError(null);
+    setNotice(null);
+    if (!row || String(row.__key).startsWith('new:')) {
+      setError('Сначала сохраните новую строку в БД (кнопка «Сохранить»), затем редактируйте BLOB-поле');
+      return;
+    }
+    setBlobDialog({ column: columnName, row });
+  }, []);
+
   const columnDefs = useMemo(
-    () => buildColumnDefs(columns, primaryKey, editable),
-    [columns, primaryKey, editable]
+    () => buildColumnDefs(columns, primaryKey, editable, blobColumns, openBlobEditor),
+    [columns, primaryKey, editable, blobColumns, openBlobEditor]
   );
+
+  const closeBlobEditor = useCallback(() => setBlobDialog(null), []);
+
+  const blobSaved = useCallback(async () => {
+    // После записи BLOB перечитываем текущие страницы без сброса правок:
+    // NULL/не-NULL состояние ячейки могло измениться.
+    setNotice('BLOB-поле сохранено');
+    const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+    if (unsavedCount === 0) {
+      await loadPages(pages, { silent: true });
+    }
+  }, [rows, unsavedCount, loadPages]);
 
   return (
     <div className="d-flex flex-column h-100">
@@ -581,6 +688,22 @@ export default function TableEditor({ tab, snapshot, saveSnapshot, active }) {
             </span>
           )}
         </div>
+      )}
+
+      {blobDialog && (
+        <BlobEditorDialog
+          open={Boolean(blobDialog)}
+          onClose={closeBlobEditor}
+          connectionId={selection.connectionId}
+          database={selection.database}
+          table={selection.table}
+          column={blobDialog.column}
+          row={blobDialog.row}
+          primaryKey={primaryKey}
+          columns={columns}
+          readOnly={!editable}
+          onSaved={blobSaved}
+        />
       )}
     </div>
   );
