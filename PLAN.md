@@ -1021,3 +1021,40 @@ Java-скрипт, PDF; открывается одно поле с возмож
       (не-BLOB колонка, нет строки, плохой base64), лимит BLOB_MAX_BYTES
 - [x] P36.6 Документация: docs/blob-editor.md, README (возможности +
       таблица docs), CHANGELOG (Добавлено), PLAN 7.22; dist пересобран
+
+## 7.23. Этап 36.1. Регресс Этапа 36 в MySQL: TINYBLOB/MEDIUMBLOB/LONGBLOB
+
+Повод: проверка ветки feat/blob-lazy-load-editor на MySQL показала, что
+задание не выполнено - таблицы с BLOB-полями по-прежнему грузятся
+долго, кнопки редактора нет. Причина оказалась не в механике Этапа 36
+(она работала), а в детекции двоичных типов: _BINARY_TYPES в
+values.py сравнивал точное имя "blob", а MySQL-адаптер возвращает
+COLUMN_TYPE - tinyblob/mediumblob/longblob попадали в семейство text,
+читались страницей строк целиком (hex через json_safe) и не попадали в
+blob_columns. Заодно найден критический баг фронтенда: «Сохранить в
+поле» писал нули вместо содержимого (двойное кодирование base64
+btoa(String.fromCharCode(...chunked(...)))). Ветка
+fix/blob-mysql-type-detection, 2026-12-17.
+
+- [x] P36.1.1 Бэкенд: tinyblob, mediumblob, longblob в _BINARY_TYPES +
+      защитное правило «имя типа содержит blob» (SQLite-декларации
+      «long blob», будущие СУБД; текстовые типы не задеты -
+      longtext/mediumtext остаются text). Правит сразу всё: страницу
+      строк, поиск, CSV/XLSX-экспорт, /changes, blob/blob/write
+- [x] P36.1.2 Фронтенд: BlobEditorDialog - исправлено кодирование
+      base64 при сохранении (btoa(chunked(...)) вместо
+      btoa(String.fromCharCode(...chunked(...))) - порча данных
+      нулями), детект ICO (сигнатура 00 00 01 00); комментарий
+      isBlobType в TableEditor синхронизирован с бэкендом
+- [x] P36.1.3 Тесты: test_blob_editor.py 9 -> 13 (таблица media с
+      колонками LONGBLOB/MEDIUMBLOB/TINYBLOB: семейство binary,
+      ленивая загрузка, точечный редактор, поиск/экспорт мимо;
+      family_of для MySQL-имен типов); полный юнит-набор 803 passed
+- [x] P36.1.4 Живая проверка e2e (uvicorn + браузер): таблица с
+      LONGBLOB/MEDIUMBLOB/TINYBLOB - кнопки «BLOB · Открыть»/
+      «NULL · Открыть» в гриде, автодетект PNG/PDF/Python, BIN-дамп,
+      сохранение UTF-8 текста (кириллица/диакритика/CJK) байт-в-байт,
+      загрузка PNG-файла байт-в-байт, запись NULL
+- [x] P36.1.5 Документация: docs/blob-editor.md (раздел «Поддерживаемые
+      типы BLOB», «Известные исправления», 13 тестов), CHANGELOG
+      (Исправлено), PLAN 7.23; dist пересобран
