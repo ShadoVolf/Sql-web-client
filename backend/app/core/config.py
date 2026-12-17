@@ -224,14 +224,14 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "Sql-web-client"
-    # 1.2.5 - исправление регрессии v1.0.4: таблицы не открывались в
-    # режиме редактора (пустое окно при выборе из дерева) - buildColumnDefs
-    # использовала удаленный из сигнатуры параметр editable (ReferenceError
-    # при рендере TableEditor). Параметр возвращен, PK-колонки («ID»)
-    # остались редактируемыми; в проект добавлен ESLint (no-undef) и
-    # frontend-задача CI. Версию видно в GET /api/health - по ней можно
-    # проверить, что сервер перезапущен на исправленном коде.
-    app_version: str = "1.2.5"
+    # 1.2.6 - Этап 36: BLOB-поля не читаются при загрузке таблиц (SELECT
+    # NULL AS <blob>, флаг __blob_isnull__col, заглушки __blob__/
+    # __blob_null__), редактор одного BLOB-поля по кнопке «Открыть»
+    # (BIN/Текст/Рисунок/Python/JS/PDF, загрузка файла, NULL),
+    # точечные API /blob и /blob/write, настройка BLOB_MAX_BYTES.
+    # Версию видно в GET /api/health - по ней можно проверить,
+    # что сервер перезапущен на исправленном коде.
+    app_version: str = "1.2.6"
     app_env: str = "development"  # development | production
     host: str = "0.0.0.0"
     port: int = 8000

@@ -28,7 +28,10 @@
   транзакция, роль editor для записи); лимит значения BLOB_MAX_BYTES
   (64 МБ по умолчанию, 413 blob_too_large). Тесты
   unit/test_blob_editor.py (9), документация docs/blob-editor.md, README,
-  PLAN 7.22; dist пересобран.
+  PLAN 7.22; dist пересобран. Версия приложения поднята до 1.2.6 (видна
+  в `GET /api/health`). Релиз: тег v1.0.6 (Release workflow: docker GHCR
+  + exe PyInstaller one-directory Windows x64 + GitHub Release с архивом
+  SqlWebClient-1.0.6-windows-x64.zip).
 - Сборка exe без IDE одной командой: build_exe.bat (PyInstaller) и
   build_nuitka.cmd (Nuitka standalone) в корне репозитория
   (2026-12-15, ветка feat/table-designer). Повод: рассинхрон окружений
