@@ -1,4 +1,9 @@
-"""Адаптер для папок с файлами dBase/FoxPro (.dbf) (P4.1, P4.2)."""
+"""Адаптер для папок с файлами dBase/FoxPro (.dbf, .mdt) (P4.1, P4.2).
+
+Расширение .mdt (аналог dBase IV, используется системами контроля/измерений)
+поддерживается наравне с .dbf: структура заголовка совпадает, отличия только
+в расширении файла. Каждый файл = одна таблица с именем файла без расширения.
+"""
 
 from __future__ import annotations
 
@@ -29,6 +34,10 @@ from app.db.adapters.base import (
 )
 
 ALLOWED_DBF_ENCODINGS = ("cp866", "cp1251")
+
+# Файловые расширения dBase-совместимых таблиц: .dbf (dBase III/IV, FoxPro)
+# и .mdt (аналог DBF/dBase IV)
+DBF_FILE_EXTENSIONS: tuple[str, ...] = (".dbf", ".mdt")
 _ENCODING_ALIASES = {
     "cp866": "cp866",
     "866": "cp866",
@@ -276,13 +285,103 @@ def _strip_outer_parens(text: str) -> str:
     return s
 
 
-class DbfAdapter(ConnectionAdapter):
-    """Адаптер папки с .dbf файлами или отдельного файла .dbf (каждый файл = таблица).
+# Ссылка вида dbf.<таблица> ("dbf"."x", dbf."x", "dbf".x, dbf.x) - псевдобаза
+# "dbf" из list_databases перед именем таблицы. Экранированное имя таблицы
+# может быть любым; голое - обычный идентификатор, возможно точечный, если
+# запись выглядит как имя файла (dbf.measure.mdt). Имена вроде "010211-1a4"
+# требуют кавычек и без префикса, голыми не пишутся.
+_DBF_PSEUDO_SCHEMA_REF = re.compile(
+    r"(?:\"dbf\"|\[dbf\]|`dbf`|dbf)\s*\.\s*"
+    r"(\"(?:[^\"]|\"\")*\"|\[[^\]]*\]|`[^`]*`|"
+    r"[A-Za-z_\u00A0-\uFFFF][A-Za-z0-9_$\u00A0-\uFFFF]*(?:\.[A-Za-z0-9_$\u00A0-\uFFFF]+)*)",
+    re.IGNORECASE,
+)
+# Символы, после которых ссылка dbf.<имя> не может начинаться (иначе dbf -
+# часть более длинного идентификатора, например mydbf.col).
+_WORDISH = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$""]`')
 
-    Режим файла (P11.2): подключение указывает путь к отдельному .dbf-файлу,
-    и в списке таблиц оказывается ровно одна таблица с именем файла без
-    расширения. Остальная логика (зеркало в памяти, запись, транзакции)
-    не отличается от режима папки.
+
+def strip_dbf_pseudo_schema(sql: str) -> str:
+    """Убирает псевдо-схему "dbf." из ссылок на таблицы в SQL DBF-адаптера.
+
+    Дерево источников показывает единственную базу "dbf" (list_databases),
+    поэтому оператор может написать FROM "dbf"."table" или FROM dbf."table".
+    Таблицы зеркала лежат без схемы, и без перезаписи SQLite отвечал
+    «no such table: dbf.<имя>». Правила:
+
+    - одинарные строковые литералы не затрагиваются;
+    - имя после точки экранировано - переносится как есть (кавычки SQLite);
+    - запись вида dbf.<имя>.mdt/.dbf считается файловой, как в
+      _resolve_dbf_file: "dbf.mdt" -> таблица "dbf" (файл dbf.mdt),
+      "dbf.measure.mdt" -> таблица "measure" (файл measure.mdt);
+    - голая точечная запись не файлового вида (dbf.a.x) не переписывается.
+    """
+    out: list[str] = []
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "'":
+            # строковый литерал: копируем как есть, '' - экранированная кавычка
+            out.append(ch)
+            j = i + 1
+            while j < n:
+                out.append(sql[j])
+                if sql[j] != "'":
+                    j += 1
+                    continue
+                if j + 1 < n and sql[j + 1] == "'":
+                    out.append(sql[j + 1])
+                    j += 2
+                    continue
+                break  # закрывающая кавычка уже скопирована
+            i = j + 1
+            continue
+        if ch.lower() != "d" and ch not in '"[`':
+            out.append(ch)
+            i += 1
+            continue
+        candidate = sql[i:]
+        match = _DBF_PSEUDO_SCHEMA_REF.match(candidate)
+        if match is None or (i > 0 and sql[i - 1] in _WORDISH and match.group(0)[0] in "dD"):
+            out.append(ch)
+            i += 1
+            continue
+        table_token = match.group(1)
+        if table_token.startswith('"'):
+            name = table_token[1:-1].replace('""', '"')
+            quoted = True
+        elif table_token.startswith("["):
+            name = table_token[1:-1].replace("]]", "]")
+            quoted = True
+        elif table_token.startswith("`"):
+            name = table_token[1:-1].replace("``", "`")
+            quoted = True
+        else:
+            name = table_token
+            quoted = False
+        full = f"dbf.{name}"
+        if full.lower().endswith(DBF_FILE_EXTENSIONS):
+            # файловая запись: dbf.mdt -> "dbf", dbf.measure.mdt -> "measure"
+            stem = full[: full.rfind(".")]
+            name = stem.split(".", 1)[1] if "." in stem else stem
+        elif not quoted and "." in name:
+            # dbf.a.x - не файл и не простое имя, SQL не трогаем
+            out.append(ch)
+            i += 1
+            continue
+        out.append('"' + name.replace('"', '""') + '"')
+        i += match.end()
+    return "".join(out)
+
+
+class DbfAdapter(ConnectionAdapter):
+    """Адаптер папки с .dbf/.mdt файлами или отдельного файла (каждый файл = таблица).
+
+    Режим файла (P11.2): подключение указывает путь к отдельному .dbf- или
+    .mdt-файлу, и в списке таблиц оказывается ровно одна таблица с именем
+    файла без расширения. Остальная логика (зеркало в памяти, запись,
+    транзакции) не отличается от режима папки.
     """
 
     kind = "dbf"
@@ -294,8 +393,8 @@ class DbfAdapter(ConnectionAdapter):
         ).strip()
         self._single_file: Path | None = None
         self._folder: Path | None = Path(raw) if raw else None
-        if self._folder is not None and self._folder.suffix.lower() == ".dbf":
-            # Указан отдельный файл .dbf, а не папка (P11.2)
+        if self._folder is not None and self._folder.suffix.lower() in DBF_FILE_EXTENSIONS:
+            # Указан отдельный файл .dbf/.mdt, а не папка (P11.2)
             self._single_file = self._folder
             self._folder = self._folder.parent
         self._encoding = normalize_dbf_encoding(str(config.params.get("encoding") or "cp866"))
@@ -314,7 +413,7 @@ class DbfAdapter(ConnectionAdapter):
 
     @property
     def single_file(self) -> Path | None:
-        """Путь к отдельному .dbf-файлу в режиме одного файла (P11.2)."""
+        """Путь к отдельному .dbf/.mdt файлу в режиме одного файла (P11.2)."""
         return self._single_file
 
     @property
@@ -337,6 +436,10 @@ class DbfAdapter(ConnectionAdapter):
                 raise ConnectionFailedError(f"Папка DBF не найдена: {folder}")
         self._connected = True
         self._reset_mirror()
+
+    def list_source_files(self) -> list[Path]:
+        """Список исходных файлов .dbf/.mdt источника (для UI и API)."""
+        return self._scan_dbf_files()
 
     def close(self) -> None:
         self._close_mirror()
@@ -446,18 +549,20 @@ class DbfAdapter(ConnectionAdapter):
         items = [
             entry
             for entry in folder.iterdir()
-            if entry.is_file() and entry.suffix.lower() == ".dbf"
+            if entry.is_file() and entry.suffix.lower() in DBF_FILE_EXTENSIONS
         ]
         items.sort(key=lambda p: p.stem.lower())
         return items
 
     def _resolve_dbf_file(self, table: str) -> Path:
         clean = _unquote_ident(table.strip())
+        # сначала срезаем dBase-расширение (.dbf/.mdt), иначе сплит
+        # "schema.table" превратит "measure.mdt" в "mdt"
+        if clean.lower().endswith(DBF_FILE_EXTENSIONS):
+            clean = clean[: clean.rfind(".")]
         if "." in clean:
             _, clean = clean.split(".", 1)
             clean = _unquote_ident(clean.strip())
-        if clean.lower().endswith(".dbf"):
-            clean = clean[:-4]
         target = clean.casefold()
         for entry in self._scan_dbf_files():
             if entry.stem.casefold() == target:
@@ -629,7 +734,9 @@ class DbfAdapter(ConnectionAdapter):
         mirror = self._ensure_mirror()
         started = monotonic()
         try:
-            cursor = mirror.execute(sql, params or ())
+            # Псевдо-схема "dbf." (имя базы из list_databases) допустима в SQL
+            # оператора и убирается до передачи в зеркало SQLite.
+            cursor = mirror.execute(strip_dbf_pseudo_schema(sql), params or ())
             columns = [desc[0] for desc in (cursor.description or ())]
             truncated = False
             if limit is not None and limit >= 0:

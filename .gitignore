@@ -20,6 +20,9 @@ eggs/
 .eggs/
 lib/
 lib64/
+# Jar-файлы Jackcess для экспорта .mdb коммитятся в инструмент Этапа 25
+!backend/tools/mdb-writer/lib/
+!backend/tools/mdb-writer/lib/**
 parts/
 sdist/
 var/
@@ -239,3 +242,8 @@ backend/config.ini
 
 # Отчеты нагрузочных тестов (результаты прогонов, P9.5)
 backend/tests/load/reports/
+
+# Сборка без IDE (build_exe.bat / build_nuitka.cmd): изолированное окружение
+# сборки в корне репозитория и standalone-выход Nuitka
+.venv-build/
+backend/dist-nuitka/

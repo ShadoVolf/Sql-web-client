@@ -43,8 +43,11 @@ export async function updateConnection(
   return response.data;
 }
 
+// Удаление подключения: вместе с записью сервер удаляет загруженный на него
+// файл из upload_dir (Этап 17); ответ содержит итог удаления файла
 export async function deleteConnection(id) {
-  await api.delete(`/connections/${id}`);
+  const response = await api.delete(`/connections/${id}`);
+  return response.data;
 }
 
 // Проверка связи для несохраненного подключения (до создания)

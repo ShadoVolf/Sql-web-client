@@ -103,3 +103,64 @@ def test_mdb_upload_checks_free_disk_space(tmp_path: Path, monkeypatch: pytest.M
             assert list(upload_dir.iterdir()) == []
     finally:
         get_settings.cache_clear()
+
+
+def test_mdb_upload_auto_name_index_and_manual_delete_removes_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Этап 17: имя подключения - автоматически по имени файла с числовым
+    индексом при дубликате; ручное удаление подключения удаляет загруженный
+    файл из upload_dir (а не только плановая очистка по расписанию)."""
+    service_db = tmp_path / "service.db"
+    upload_dir = tmp_path / "uploads"
+
+    monkeypatch.setenv("DATABASE_PATH", str(service_db))
+    monkeypatch.setenv("UPLOAD_DIR", str(upload_dir))
+    monkeypatch.setenv("MDB_MAX_UPLOAD_MB", "10")
+    monkeypatch.setenv("MDB_MIN_FREE_SPACE_MB", "0")
+    monkeypatch.setenv("MONITOR_ENABLED", "false")
+    get_settings.cache_clear()
+
+    payload = b"Standard Jet DB" + b"\x00" * 512
+    try:
+        app = create_app()
+        with TestClient(app) as client:
+            # 1. Без имени в форме: имя подключения берется из имени файла
+            first = client.post(
+                "/api/files/mdb/upload",
+                files={"file": ("sales.mdb", payload, "application/octet-stream")},
+            )
+            assert first.status_code == 200
+            assert first.json()["connection_name"] == "sales"
+            saved_first = Path(first.json()["file_path"])
+            assert saved_first.exists()
+
+            # 2. Повторная загрузка того же файла: числовой индекс
+            second = client.post(
+                "/api/files/mdb/upload",
+                files={"file": ("sales.mdb", payload, "application/octet-stream")},
+            )
+            assert second.status_code == 200
+            assert second.json()["connection_name"] == "sales (2)"
+            saved_second = Path(second.json()["file_path"])
+            assert saved_second.exists()
+
+            # 3. Ручное удаление подключения удаляет и файл на диске
+            del_resp = client.delete(f"/api/connections/{first.json()['connection_id']}")
+            assert del_resp.status_code == 200
+            body = del_resp.json()
+            assert body["id"] == first.json()["connection_id"]
+            assert body["name"] == "sales"
+            assert body["file_deleted"] is True
+            assert body["file_path"] == first.json()["file_path"]
+            assert body["freed_bytes"] == len(payload)
+            assert not saved_first.exists()
+            assert saved_second.exists()  # чужой файл не тронут
+
+            # 4. Второе подключение удаляется вместе со своим файлом; каталог пуст
+            del_second = client.delete(f"/api/connections/{second.json()['connection_id']}")
+            assert del_second.status_code == 200
+            assert del_second.json()["file_deleted"] is True
+            assert list(upload_dir.iterdir()) == []
+    finally:
+        get_settings.cache_clear()

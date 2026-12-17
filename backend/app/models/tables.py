@@ -48,6 +48,9 @@ class TableRowsResponse(BaseModel):
     database: str | None = None
     columns: list[ColumnItemResponse]
     primary_key: list[str] = Field(default_factory=list)
+    # BLOB-колонки, значения которых не прочитаны из БД (Этап 36: вместо
+    # содержимого строка-заглушка, редактируются кнопкой «Открыть»).
+    blob_columns: list[str] = Field(default_factory=list)
     rows: list[dict[str, Any]]
     total: int
     page: int
@@ -101,3 +104,47 @@ class TableExportRequest(BaseModel):
     filters: list[ColumnFilter] = Field(default_factory=list)
     search: str = ""
     max_rows: int = Field(default=50000, ge=1, le=200000)
+
+
+# --- Редактор BLOB-полей (Этап 36) -------------------------------------
+
+
+class BlobCellRequest(BaseModel):
+    """Ключ строки и имя BLOB-колонки."""
+
+    database: str | None = None
+    table: str = Field(..., min_length=1, max_length=256)
+    column: str = Field(..., min_length=1, max_length=128)
+    key: dict[str, Any] = Field(..., min_length=1)
+
+
+class BlobCellResponse(BaseModel):
+    """Значение одной BLOB-ячейки (base64) и метаданные колонки."""
+
+    table: str
+    column: str
+    is_null: bool
+    # bytes в base64 (standard alphabet, без переносов строк)
+    data_base64: str = ""
+    size_bytes: int = 0
+    duration_ms: int
+
+
+class BlobWriteRequest(BlobCellRequest):
+    """Запись значения BLOB-ячейки: base64 или NULL.
+
+    Пустая строка data_base64 при is_null=false записывает пустой BLOB
+    (ноль байт); is_null=true записывает NULL (колонка должна допускать
+    NULL, иначе СУБД вернет ошибку ограничения).
+    """
+
+    is_null: bool = False
+    data_base64: str = ""
+
+
+class BlobWriteResponse(BaseModel):
+    table: str
+    column: str
+    is_null: bool
+    size_bytes: int
+    duration_ms: int

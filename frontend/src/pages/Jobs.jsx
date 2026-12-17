@@ -14,7 +14,13 @@ import {
 import SqlEditor from '../components/SqlEditor.jsx';
 import { connection as wsConnection } from '../api/ws.js';
 
-const TYPE_LABELS = { query: 'Запрос', script: 'Сценарий', sync: 'Синхронизация' };
+const TYPE_LABELS = {
+  query: 'Запрос',
+  script: 'Сценарий',
+  sync: 'Синхронизация',
+  cross_sync: 'Перекрестная (MSSQL ↔ MySQL)',
+  file_archive: 'Архивация файлов установок',
+};
 
 const RUN_STATUS_BADGES = {
   ok: 'success',
@@ -39,6 +45,22 @@ const EMPTY_FORM = {
   script: '',
   syncTaskId: '',
   confirmNoWhere: false,
+  // Этап 14: перекрестная синхронизация MSSQL <-> MySQL в планировщике
+  csSourceId: '',
+  csTargetId: '',
+  csSourceDb: '',
+  csTargetDb: '',
+  csTables: '',
+  csMode: 'addrows',
+  csStopOnError: false,
+  csBatchSize: 2000,
+  // Архивация файлов установок (вкладка «Архив файлов», Transat_Archive)
+  faMonths: 12,
+  faKeepLast: 500,
+  faMachineName: '',
+  faMachineType: '',
+  faStopOnError: false,
+  faAutoCreate: false,
   scheduleType: 'interval',
   onceValue: '',
   cronValue: '0 3 * * *',
@@ -104,6 +126,11 @@ function runStatsText(run) {
   const parts = [];
   if (stats.row_count != null) parts.push('строк: ' + stats.row_count);
   if (stats.rows_affected != null) parts.push('изменено: ' + stats.rows_affected);
+  if (stats.moved != null) {
+    parts.push(
+      'в архив: ' + stats.moved + ', ошибок: ' + (stats.failed || 0) + ', строк: ' + (stats.rows || 0)
+    );
+  }
   if (stats.total_statements != null) {
     parts.push('операторов: ' + stats.executed_statements + ' из ' + stats.total_statements);
   }
@@ -142,7 +169,45 @@ function buildPayload(form) {
       confirm_no_where: form.confirmNoWhere,
     };
   }
+  if (form.type === 'cross_sync') {
+    // Этап 14: структура совпадает с телом POST /api/cross-sync/run;
+    // элемент списка таблиц - имя либо пара «источник|приемник» (lot_rk)
+    return {
+      source: { connection_id: Number(form.csSourceId), database: form.csSourceDb || null },
+      target: { connection_id: Number(form.csTargetId), database: form.csTargetDb || null },
+      tables: parseTablesText(form.csTables),
+      mode: form.csMode,
+      stop_on_error: form.csStopOnError,
+      batch_size: Number(form.csBatchSize) || 2000,
+    };
+  }
+  if (form.type === 'file_archive') {
+    // Архивация файлов установок: параметры отбора как на вкладке «Архив
+    // файлов»; connection_id берется из самого задания
+    return {
+      older_than_months: Number(form.faMonths) || 0,
+      keep_last: Number(form.faKeepLast) || 0,
+      machine_name: form.faMachineName || '',
+      machine_type: form.faMachineType || '',
+      auto_create: form.faAutoCreate,
+      stop_on_error: form.faStopOnError,
+    };
+  }
   return { sync_task_id: Number(form.syncTaskId) };
+}
+
+// Разбор textarea: по строке на таблицу; «источник|приемник» - пара для lot_rk
+function parseTablesText(text) {
+  return String(text || '')
+    .split(/[\n;]+/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const parts = line.split('|').map((part) => part.trim());
+      return parts.length > 1 && parts[0] && parts[1]
+        ? { source: parts[0], target: parts[1] }
+        : line;
+    });
 }
 
 function buildScheduleValue(form) {
@@ -162,6 +227,30 @@ function formFromJob(job) {
   form.script = payload.script || '';
   form.confirmNoWhere = Boolean(payload.confirm_no_where);
   form.syncTaskId = payload.sync_task_id != null ? String(payload.sync_task_id) : '';
+  if (job.type === 'cross_sync') {
+    form.csSourceId = payload.source?.connection_id != null ? String(payload.source.connection_id) : '';
+    form.csTargetId = payload.target?.connection_id != null ? String(payload.target.connection_id) : '';
+    form.csSourceDb = payload.source?.database || '';
+    form.csTargetDb = payload.target?.database || '';
+    form.csMode = payload.mode || 'addrows';
+    form.csStopOnError = Boolean(payload.stop_on_error);
+    form.csBatchSize = payload.batch_size || 2000;
+    form.csTables = (payload.tables || [])
+      .map((item) =>
+        item && typeof item === 'object'
+          ? String(item.source || '') + '|' + String(item.target || '')
+          : String(item)
+      )
+      .join('\n');
+  }
+  if (job.type === 'file_archive') {
+    form.faMonths = payload.older_than_months != null ? payload.older_than_months : 12;
+    form.faKeepLast = payload.keep_last != null ? payload.keep_last : 500;
+    form.faMachineName = payload.machine_name || '';
+    form.faMachineType = payload.machine_type || '';
+    form.faStopOnError = Boolean(payload.stop_on_error);
+    form.faAutoCreate = Boolean(payload.auto_create);
+  }
   form.scheduleType = job.schedule_type;
   if (job.schedule_type === 'once') form.onceValue = toLocalInputValue(job.schedule_value);
   if (job.schedule_type === 'cron') form.cronValue = job.schedule_value;
@@ -286,7 +375,9 @@ export default function Jobs() {
       name: form.name.trim(),
       type: form.type,
       connection_id:
-        form.type === 'sync' && !form.connectionId ? null : Number(form.connectionId),
+        (form.type === 'sync' || form.type === 'cross_sync') && !form.connectionId
+          ? null
+          : Number(form.connectionId),
       payload: buildPayload(form),
       schedule_type: form.scheduleType,
       schedule_value: buildScheduleValue(form),
@@ -574,6 +665,8 @@ export default function Jobs() {
                         <option value="query">Запрос</option>
                         <option value="script">Сценарий</option>
                         <option value="sync">Синхронизация</option>
+                        <option value="cross_sync">Перекрестная (MSSQL ↔ MySQL)</option>
+                        <option value="file_archive">Архивация файлов установок</option>
                       </select>
                     </div>
                     <div className="col-md-3">
@@ -596,7 +689,7 @@ export default function Jobs() {
 
                   <div>
                     <label className="form-label">
-                      Подключение{form.type !== 'sync' ? '' : ' (не требуется)'}
+                      Подключение{form.type === 'sync' || form.type === 'cross_sync' ? ' (не требуется)' : ''}
                     </label>
                     <select
                       className="form-select form-select-sm"
@@ -610,12 +703,194 @@ export default function Jobs() {
                         </option>
                       ))}
                     </select>
-                    {form.type !== 'sync' && (
+                    {form.type !== 'sync' && form.type !== 'cross_sync' && (
                       <div className="form-text">
                         Подключение, на котором выполняется запрос или сценарий.
                       </div>
                     )}
                   </div>
+
+                  {form.type === 'cross_sync' && (
+                    <div className="border rounded p-2 d-flex flex-column gap-2">
+                      <div className="fw-semibold small">Перекрестная синхронизация MSSQL ↔ MySQL (Этап 14)</div>
+                      <div className="row g-2">
+                        <div className="col-md-6">
+                          <label className="form-label form-label-sm mb-1">Источник (MSSQL или MySQL)</label>
+                          <select
+                            className="form-select form-select-sm"
+                            value={form.csSourceId}
+                            onChange={(e) => patchForm({ csSourceId: e.target.value })}
+                          >
+                            <option value="">— выберите —</option>
+                            {connections
+                              .filter((c) => c.kind === 'mssql' || c.kind === 'mysql')
+                              .map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.name} ({c.kind.toUpperCase()})
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+                        <div className="col-md-6">
+                          <label className="form-label form-label-sm mb-1">Приемник (MSSQL или MySQL)</label>
+                          <select
+                            className="form-select form-select-sm"
+                            value={form.csTargetId}
+                            onChange={(e) => patchForm({ csTargetId: e.target.value })}
+                          >
+                            <option value="">— выберите —</option>
+                            {connections
+                              .filter((c) => c.kind === 'mssql' || c.kind === 'mysql')
+                              .map((c) => (
+                                <option key={c.id} value={c.id}>
+                                  {c.name} ({c.kind.toUpperCase()})
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+                      </div>
+                      <div>
+                        <label className="form-label form-label-sm mb-1">
+                          Таблицы (по одной в строке; «LotRK|ИзвещенияЗаказыНомераИзделий» — пара для lot_rk)
+                        </label>
+                        <textarea
+                          className="form-control form-control-sm font-monospace"
+                          rows={4}
+                          value={form.csTables}
+                          onChange={(e) => patchForm({ csTables: e.target.value })}
+                          placeholder={'items\norders\nLotRK|ИзвещенияЗаказыНомераИзделий'}
+                        />
+                      </div>
+                      <div className="row g-2 align-items-end">
+                        <div className="col-md-4">
+                          <label className="form-label form-label-sm mb-1">Режим</label>
+                          <select
+                            className="form-select form-select-sm"
+                            value={form.csMode}
+                            onChange={(e) => patchForm({ csMode: e.target.value })}
+                          >
+                            <option value="addrows">addrows — дозаливка новых строк</option>
+                            <option value="full">full — полная перезаливка</option>
+                            <option value="upsert">upsert — по ключу</option>
+                            <option value="lot_rk">lot_rk — только для пары LotRK</option>
+                          </select>
+                        </div>
+                        <div className="col-md-3">
+                          <label className="form-label form-label-sm mb-1">Пакет строк</label>
+                          <input
+                            className="form-control form-control-sm"
+                            type="number"
+                            min="1"
+                            max="20000"
+                            value={form.csBatchSize}
+                            onChange={(e) => patchForm({ csBatchSize: e.target.value })}
+                          />
+                        </div>
+                        <div className="col-md-5">
+                          <div className="form-check mb-0">
+                            <input
+                              className="form-check-input"
+                              type="checkbox"
+                              id="cs-stop-on-error"
+                              checked={form.csStopOnError}
+                              onChange={(e) => patchForm({ csStopOnError: e.target.checked })}
+                            />
+                            <label className="form-check-label small" htmlFor="cs-stop-on-error">
+                              Остановить при ошибке
+                            </label>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="form-text">
+                        Прогон каждой таблицы пишет отдельную запись журнала cross_sync_runs;
+                        живой лог и остановка — на вкладке «MSSQL ↔ MySQL».
+                      </div>
+                    </div>
+                  )}
+
+                  {form.type === 'file_archive' && (
+                    <div className="border rounded p-2 d-flex flex-column gap-2">
+                      <div className="fw-semibold small">
+                        Архивация файлов установок (Transat_Archive)
+                      </div>
+                      <div className="row g-2">
+                        <div className="col-md-3">
+                          <label className="form-label form-label-sm mb-1">Старше, месяцев</label>
+                          <input
+                            className="form-control form-control-sm"
+                            type="number"
+                            min="0"
+                            max="1200"
+                            value={form.faMonths}
+                            onChange={(e) => patchForm({ faMonths: e.target.value })}
+                          />
+                        </div>
+                        <div className="col-md-3">
+                          <label className="form-label form-label-sm mb-1">Оставить свежих файлов</label>
+                          <input
+                            className="form-control form-control-sm"
+                            type="number"
+                            min="0"
+                            value={form.faKeepLast}
+                            onChange={(e) => patchForm({ faKeepLast: e.target.value })}
+                          />
+                        </div>
+                        <div className="col-md-3">
+                          <label className="form-label form-label-sm mb-1">Установка</label>
+                          <input
+                            className="form-control form-control-sm"
+                            value={form.faMachineName}
+                            onChange={(e) => patchForm({ faMachineName: e.target.value })}
+                            placeholder="пусто - все"
+                          />
+                        </div>
+                        <div className="col-md-3">
+                          <label className="form-label form-label-sm mb-1">Тип установки</label>
+                          <input
+                            className="form-control form-control-sm"
+                            value={form.faMachineType}
+                            onChange={(e) => patchForm({ faMachineType: e.target.value })}
+                            placeholder="пусто - все"
+                          />
+                        </div>
+                      </div>
+                      <div className="row g-2">
+                        <div className="col-md-6">
+                          <div className="form-check mb-0">
+                            <input
+                              className="form-check-input"
+                              type="checkbox"
+                              id="fa-stop-on-error"
+                              checked={form.faStopOnError}
+                              onChange={(e) => patchForm({ faStopOnError: e.target.checked })}
+                            />
+                            <label className="form-check-label small" htmlFor="fa-stop-on-error">
+                              Остановить при ошибке файла
+                            </label>
+                          </div>
+                        </div>
+                        <div className="col-md-6">
+                          <div className="form-check mb-0">
+                            <input
+                              className="form-check-input"
+                              type="checkbox"
+                              id="fa-auto-create"
+                              checked={form.faAutoCreate}
+                              onChange={(e) => patchForm({ faAutoCreate: e.target.checked })}
+                            />
+                            <label className="form-check-label small" htmlFor="fa-auto-create">
+                              Создавать недостающие таблицы _archive
+                            </label>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="form-text">
+                        Отправляет в архив файлы установок выбранного подключения: строки данных
+                        переезжают в &lt;таблица&gt;_archive, флаг Archive = 1. Управление и
+                        предпросмотр - на вкладке «Архив файлов».
+                      </div>
+                    </div>
+                  )}
 
                   {form.type === 'sync' ? (
                     <div>
@@ -743,11 +1018,33 @@ export default function Jobs() {
 
 function validateForm(form) {
   if (!form.name.trim()) return 'Укажите название задания';
-  if (form.type !== 'sync' && !form.connectionId) return 'Выберите подключение';
+  if (form.type !== 'sync' && form.type !== 'cross_sync' && !form.connectionId) {
+    return 'Выберите подключение';
+  }
   if (form.type === 'query' && !form.sql.trim()) return 'Введите текст SQL-запроса';
   if (form.type === 'script' && !form.script.trim()) return 'Введите текст сценария';
+  if (form.type === 'file_archive' && !Number(form.faMonths) && !Number(form.faKeepLast)) {
+    return 'Задайте «старше, месяцев» или «оставить свежих»: без ограничений задание заархивирует все файлы';
+  }
   if (form.type === 'sync' && !(Number(form.syncTaskId) > 0)) {
     return 'Укажите идентификатор задачи синхронизации';
+  }
+  if (form.type === 'cross_sync') {
+    if (!(Number(form.csSourceId) > 0) || !(Number(form.csTargetId) > 0)) {
+      return 'Выберите источник и приемник перекрестной синхронизации';
+    }
+    if (!parseTablesText(form.csTables).length) {
+      return 'Укажите хотя бы одну таблицу (по одной в строке)';
+    }
+    if (form.csMode === 'lot_rk') {
+      const ok = parseTablesText(form.csTables).some((item) => {
+        const pair = typeof item === 'object' ? [item.source, item.target] : [item];
+        return pair.some((name) => String(name || '').trim().toLowerCase() === 'lotrk');
+      });
+      if (!ok) {
+        return 'Режим lot_rk доступен только для пары LotRK ↔ ИзвещенияЗаказыНомераИзделий';
+      }
+    }
   }
   if (form.scheduleType === 'once') {
     if (!form.onceValue) return 'Укажите дату и время запуска';

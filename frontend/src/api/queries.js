@@ -14,9 +14,23 @@ export async function fetchConnections() {
   return response.data;
 }
 
-export async function fetchConnectionTree(connectionId) {
+// Лёгкий список баз выбранного подключения (без таблиц и колонок):
+// питает выпадающий список БД на странице запросов. Дерево /tree
+// тяжёлое (все колонки всех таблиц всех баз), на MSSQL грузится
+// секунды - держать на нём выбор БД нельзя (Этап 22.2).
+export async function fetchDatabases(connectionId) {
+  const response = await api.get('/connections/' + connectionId + '/databases');
+  return response.data;
+}
+
+// Дерево подключения: базы -> таблицы -> колонки. includeColumns=false -
+// легкий вариант без колонок (1 запрос на базу): мастеру синхронизации
+// колонки не нужны (их дает «Сравнить структуры»), а полное дерево на
+// MSSQL грузится дольше таймаута запроса (задача 6.2).
+export async function fetchConnectionTree(connectionId, { includeColumns = true, timeout } = {}) {
   const response = await api.get('/connections/' + connectionId + '/tree', {
-    params: { include_columns: true },
+    params: { include_columns: includeColumns !== false },
+    ...(timeout ? { timeout } : {}),
   });
   return response.data;
 }

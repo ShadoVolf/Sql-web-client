@@ -3,6 +3,13 @@
   min-height: 300px;
 }
 
+/* Реальный min-width: 0 для flex-колонок: у Bootstrap нет класса min-w-0,
+   и без него flex-контейнер с широкой таблицей/гридом распирает layout
+   на любом экране (Этап 23: замечено на «Создании таблиц» при 375px). */
+.min-w-0 {
+  min-width: 0;
+}
+
 /* Несохраненные изменения в гриде (P2.6): желтый - измененные, зеленый - новые строки */
 .ag-theme-quartz .table-row-edited {
   background-color: #fff3cd;
@@ -106,4 +113,37 @@
 
 [data-bs-theme='dark'] ::-webkit-scrollbar-track {
   background-color: #1b1e24;
+}
+
+/* --- Этап 36: редактор BLOB-полей ------------------------------------- */
+
+/* Кнопка «Открыть» в ячейке BLOB-колонки грида: компактная, без обрезки,
+   на всю ширину ячейки */
+.blob-cell-btn {
+  font-size: 0.78rem;
+  line-height: 1.4;
+  border-radius: 4px;
+}
+
+/* Область содержимого редактора BLOB: hex-дамп и превью не растягивают
+   диалог бесконечно, внутри скролл */
+.blob-editor-content {
+  max-height: 60vh;
+  overflow: auto;
+}
+
+.blob-editor-content pre {
+  margin: 0;
+}
+
+.blob-editor-image {
+  display: block;
+  margin: 0 auto;
+  max-width: 100%;
+  max-height: 55vh;
+}
+
+.blob-editor-pdf {
+  height: 55vh;
+  border: 0;
 }

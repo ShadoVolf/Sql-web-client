@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-JobType = Literal["query", "script", "sync"]
+JobType = Literal["query", "script", "sync", "cross_sync", "file_archive"]
 ScheduleType = Literal["once", "cron", "interval"]
 
 

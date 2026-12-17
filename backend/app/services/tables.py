@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import csv
 import io
 from dataclasses import dataclass
@@ -10,6 +12,7 @@ from decimal import Decimal
 from time import monotonic
 from typing import Any
 
+from app.core.config import get_settings
 from app.core.errors import AppError
 from app.db.adapters.base import (
     ColumnInfo,
@@ -33,7 +36,7 @@ from app.services.sql_dialect import (
     quote_ident,
     text_expr,
 )
-from app.services.values import coerce_value, humanize_query_error
+from app.services.values import coerce_value, family_of, humanize_query_error
 
 
 @dataclass(slots=True)
@@ -45,6 +48,8 @@ class TablePage:
     schema: str | None
     columns: list[ColumnInfo]
     primary_key: list[str]
+    # BLOB-колонки страницы: их значения не читались из БД (Этап 36)
+    blob_columns: list[str]
     rows: list[dict[str, Any]]
     total: int
     page: int
@@ -63,6 +68,31 @@ def json_safe(value: Any) -> Any:
     if isinstance(value, bytes):
         return value.hex()
     return value
+
+
+# Заглушка вместо содержимого BLOB в строках таблицы (Этап 36). Двоичные
+# поля бывают мегабайтными, и их чтение вместе со страницей строк делало
+# загрузку таблиц с BLOB-полями недопустимо долгой. Теперь сервер не
+# читает BLOB-колонки вовсе (SELECT ... NULL AS <blob>), а фронтенд по
+# строке-заглушке понимает, что значение не загружено, и рисует кнопку
+# «Открыть» - содержимое подгружается точечным запросом только для
+# одной ячейки (см. read_blob_cell / write_blob_cell ниже).
+BLOB_PLACEHOLDER = "__blob__"
+
+# Признак NULL в заглушке: NULL BLOB и нечитанный BLOB выглядят одинаково
+# в гриде, но редактору важно показать разницу (NULL = пусто в БД,
+# нечитанный = надо запросить с сервера). Заглушки различаются значением.
+BLOB_NULL_PLACEHOLDER = "__blob_null__"
+
+# Служебный алиас колонки-флага «BLOB IS NULL» в SELECT страницы строк:
+# (col IS NULL) AS "__blob_isnull__<col>" - дешевая проверка на уровне СУБД
+# без чтения самого BLOB; отличает NULL-поле от заполненного нечитанного.
+BLOB_ISNULL_PREFIX = "__blob_isnull__"
+
+
+def blob_isnull_alias(kind: str, column: str) -> str:
+    """Экранированный алиас флага NULL для BLOB-колонки."""
+    return quote_ident(kind, BLOB_ISNULL_PREFIX + column)
 
 
 def _canonical_column(columns: list[ColumnInfo], name: str) -> ColumnInfo:
@@ -160,9 +190,14 @@ def _compile_where(
         ors: list[str] = []
         search_params: list[Any] = []
         for column in columns:
+            # Полнотекстовый поиск не читает BLOB-колонки (Этап 36): их
+            # значения не загружаются страницей, CAST большого BLOB к тексту
+            # лишь замедляет запрос, а осмысленного совпадения не дает.
+            if family_of(column.data_type) == "binary":
+                continue
             ors.append(
                 f"{text_expr(kind, quote_ident(kind, column.name))} "
-                f"LIKE {placeholder(kind)} {like_escape_clause()}"
+                f"LIKE {placeholder(kind)} {like_escape_clause(kind)}"
             )
             search_params.append(pattern)
         if ors:
@@ -204,6 +239,7 @@ def read_table(
     started = monotonic()
     canonical_table, schema = resolve_table(adapter, table, database)
     columns = _load_columns(adapter, canonical_table, database)
+    blob_columns = _blob_column_names(columns)
     where_parts, where_params = _compile_where(kind, columns, filters or [], search)
     order = _compile_sorts(columns, sorts or [])
     qualified = qualify_table(kind, canonical_table, database=database, schema=schema)
@@ -211,22 +247,45 @@ def read_table(
     count_result = adapter.select(count_stmt.sql, count_stmt.params)
     total = int(count_result.rows[0][0]) if count_result.rows else 0
     offset = (page - 1) * page_size
+    # Этап 36 (задача 1): BLOB-колонки не читаются из БД - вместо них
+    # SELECT возвращает NULL, который ниже превращается в заглушку. Это
+    # убирает главную причину медленной загрузки таблиц с BLOB-полями.
     select_stmt = build_select_sql(
         kind,
         qualified,
-        [column.name for column in columns],
+        _select_list_with_blob_placeholders(kind, columns, blob_columns),
         where_parts,
         where_params,
         order,
         limit=page_size,
         offset=offset,
+        quote_columns=False,
     )
     page_result = adapter.select(select_stmt.sql, select_stmt.params)
     names = page_result.columns or [column.name for column in columns]
-    rows = [
-        {names[index]: json_safe(value) for index, value in enumerate(row)}
-        for row in page_result.rows
-    ]
+    blob_set = set(blob_columns)
+    rows = []
+    for row in page_result.rows:
+        item: dict[str, Any] = {}
+        isnull_flags: dict[str, bool] = {}
+        # Первый проход: собрать служебные флаги "BLOB IS NULL"
+        for index, value in enumerate(row):
+            name = names[index] if index < len(names) else f"col{index}"
+            if name.startswith(BLOB_ISNULL_PREFIX):
+                isnull_flags[name[len(BLOB_ISNULL_PREFIX) :]] = bool(value)
+        # Второй проход: собрать строку (без служебных флагов)
+        for index, value in enumerate(row):
+            name = names[index] if index < len(names) else f"col{index}"
+            if name.startswith(BLOB_ISNULL_PREFIX):
+                continue
+            if name in blob_set:
+                # нечитаемое BLOB-поле; NULL BLOB отличается по флагу
+                item[name] = (
+                    BLOB_NULL_PLACEHOLDER if isnull_flags.get(name, False) else BLOB_PLACEHOLDER
+                )
+            else:
+                item[name] = json_safe(value)
+        rows.append(item)
     duration_ms = int((monotonic() - started) * 1000)
     return TablePage(
         table=canonical_table,
@@ -234,6 +293,7 @@ def read_table(
         schema=schema,
         columns=columns,
         primary_key=[column.name for column in columns if column.primary_key],
+        blob_columns=blob_columns,
         rows=rows,
         total=total,
         page=page,
@@ -251,6 +311,39 @@ class ChangeBatchResult:
     inserted: int
     deleted: int
     duration_ms: int
+
+
+def _blob_column_names(columns: list[ColumnInfo]) -> list[str]:
+    """Имена BLOB-колонок таблицы (семейство binary из values.py)."""
+    return [column.name for column in columns if family_of(column.data_type) == "binary"]
+
+
+def _select_list_with_blob_placeholders(
+    kind: str,
+    columns: list[ColumnInfo],
+    blob_columns: list[str],
+    *,
+    with_null_flag: bool = True,
+) -> list[str]:
+    """Список SELECT для страницы строк: BLOB-колонки заменены на NULL.
+
+    Задача 1 (Этап 36): BLOB-поля не читаются из БД при загрузке таблиц -
+    вместо двоичного содержимого СУБД возвращает NULL. Чтобы отличить
+    NULL BLOB от заполненного, рядом добавляется служебный флаг
+    (col IS NULL) AS "__blob_isnull__col" - чтения BLOB он не требует.
+    with_null_flag=False (экспорт CSV/XLSX) флаг не добавляет.
+    """
+    blobs = set(blob_columns)
+    parts: list[str] = []
+    for column in columns:
+        quoted = quote_ident(kind, column.name)
+        if column.name in blobs:
+            parts.append(f"NULL AS {quoted}")
+            if with_null_flag:
+                parts.append(f"({quoted} IS NULL) AS {blob_isnull_alias(kind, column.name)}")
+        else:
+            parts.append(quoted)
+    return parts
 
 
 def _key_clause(
@@ -312,6 +405,22 @@ def _coerce_mapping(
     problems: list[str] = []
     for name, value in mapping.items():
         column = _canonical_column(columns, name)
+        # Заглушки BLOB (Этап 36) не должны попадать в INSERT/UPDATE: это
+        # служебные строки «значение не загружено», а не данные. BLOB-поля
+        # редактируются отдельным точечным запросом (редактор BLOB).
+        if (
+            family_of(column.data_type) == "binary"
+            and isinstance(value, str)
+            and value in (BLOB_PLACEHOLDER, BLOB_NULL_PLACEHOLDER)
+        ):
+            raise AppError(
+                code="value_validation",
+                message=(
+                    f"Колонка '{column.name}' содержит BLOB и редактируется "
+                    "кнопкой «Открыть» (редактор BLOB), а не ячейкой таблицы"
+                ),
+                http_status=400,
+            )
         try:
             prepared[column.name] = coerce_value(
                 column,
@@ -571,6 +680,17 @@ class CsvExportResult:
     content: bytes
 
 
+@dataclass(slots=True)
+class XlsxExportResult:
+    """Результат выгрузки текущей выборки таблицы в XLSX (Этап 25)."""
+
+    table: str
+    database: str | None
+    row_count: int
+    duration_ms: int
+    content: bytes
+
+
 def export_table_csv(
     adapter: ConnectionAdapter,
     *,
@@ -586,18 +706,20 @@ def export_table_csv(
     started = monotonic()
     canonical_table, schema = resolve_table(adapter, table, database)
     columns = _load_columns(adapter, canonical_table, database)
+    blob_columns = _blob_column_names(columns)
     where_parts, where_params = _compile_where(kind, columns, filters or [], search)
     order = _compile_sorts(columns, sorts or [])
     qualified = qualify_table(kind, canonical_table, database=database, schema=schema)
     select_stmt = build_select_sql(
         kind,
         qualified,
-        [column.name for column in columns],
+        _select_list_with_blob_placeholders(kind, columns, blob_columns, with_null_flag=False),
         where_parts,
         where_params,
         order,
         limit=max_rows,
         offset=0,
+        quote_columns=False,
     )
     result = adapter.select(select_stmt.sql, select_stmt.params)
     headers = result.columns or [column.name for column in columns]
@@ -605,8 +727,14 @@ def export_table_csv(
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\r\n")
     writer.writerow(headers)
+    blob_set = set(blob_columns)
     for row in result.rows:
-        writer.writerow(["" if value is None else json_safe(value) for value in row])
+        writer.writerow(
+            [
+                "<BLOB>" if name in blob_set else ("" if value is None else json_safe(value))
+                for name, value in zip(headers, row, strict=False)
+            ]
+        )
 
     duration_ms = int((monotonic() - started) * 1000)
     return CsvExportResult(
@@ -615,4 +743,246 @@ def export_table_csv(
         row_count=len(result.rows),
         duration_ms=max(duration_ms, result.duration_ms),
         content=buffer.getvalue().encode("utf-8-sig"),
+    )
+
+
+def export_table_xlsx(
+    adapter: ConnectionAdapter,
+    *,
+    kind: str,
+    table: str,
+    database: str | None = None,
+    sorts: list[SortSpec] | None = None,
+    filters: list[ColumnFilter] | None = None,
+    search: str = "",
+    max_rows: int = 50000,
+) -> XlsxExportResult:
+    """Формирует XLSX для текущей выборки с учетом сортировки, фильтров и
+    поиска (Этап 25: экспорт из редактора таблиц не только в CSV)."""
+    started = monotonic()
+    canonical_table, schema = resolve_table(adapter, table, database)
+    columns = _load_columns(adapter, canonical_table, database)
+    blob_columns = _blob_column_names(columns)
+    where_parts, where_params = _compile_where(kind, columns, filters or [], search)
+    order = _compile_sorts(columns, sorts or [])
+    qualified = qualify_table(kind, canonical_table, database=database, schema=schema)
+    select_stmt = build_select_sql(
+        kind,
+        qualified,
+        _select_list_with_blob_placeholders(kind, columns, blob_columns, with_null_flag=False),
+        where_parts,
+        where_params,
+        order,
+        limit=max_rows,
+        offset=0,
+        quote_columns=False,
+    )
+    result = adapter.select(select_stmt.sql, select_stmt.params)
+    headers = result.columns or [column.name for column in columns]
+    blob_set = set(blob_columns)
+    rows = [
+        [
+            "<BLOB>" if name in blob_set else (None if value is None else json_safe(value))
+            for name, value in zip(headers, row, strict=False)
+        ]
+        for row in result.rows
+    ]
+
+    from app.services.export import export_rows_to_xlsx
+
+    content = export_rows_to_xlsx(headers, rows, sheet_name=canonical_table[:31] or "Result")
+    duration_ms = int((monotonic() - started) * 1000)
+    return XlsxExportResult(
+        table=canonical_table,
+        database=database,
+        row_count=len(rows),
+        duration_ms=max(duration_ms, result.duration_ms),
+        content=content,
+    )
+
+
+# --- Редактор BLOB-полей (Этап 36, задача 2) ---------------------------
+
+
+@dataclass(slots=True)
+class BlobCell:
+    """Значение одной BLOB-ячейки таблицы."""
+
+    table: str
+    column: str
+    is_null: bool
+    data: bytes
+    duration_ms: int
+
+
+def decode_base64_or_error(value: str) -> bytes:
+    """Декодирует base64-значение BLOB или поднимает понятную ошибку."""
+    try:
+        return base64.b64decode(value, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise AppError(
+            code="value_validation",
+            message="Значение BLOB не является корректным base64",
+            http_status=400,
+        ) from exc
+
+
+def read_blob_cell(
+    adapter: ConnectionAdapter,
+    *,
+    kind: str,
+    table: str,
+    column: str,
+    key: dict[str, Any],
+    database: str | None = None,
+) -> BlobCell:
+    """Читает содержимое одной BLOB-ячейки по ключу строки (редактор BLOB).
+
+    Точечный запрос SELECT <column> FROM <table> WHERE <key>: в отличие от
+    страницы строк, здесь читается именно двоичное содержимое. Значения
+    ключа проходят тот же контроль, что и в apply_changes (имена сверяются
+    с метаданными, placeholders - параметрами).
+    """
+    started = monotonic()
+    canonical_table, schema = resolve_table(adapter, table, database)
+    columns = _load_columns(adapter, canonical_table, database)
+    target = _canonical_column(columns, column)
+    if family_of(target.data_type) != "binary":
+        raise AppError(
+            code="invalid_column",
+            message=f"Колонка '{target.name}' не является BLOB-полем",
+            http_status=400,
+        )
+    primary_key = [column.name for column in columns if column.primary_key]
+    where_sql, where_params = _key_clause(kind, columns, key, primary_key)
+    qualified = qualify_table(kind, canonical_table, database=database, schema=schema)
+    stmt = adapter.select(
+        f"SELECT {quote_ident(kind, target.name)} FROM {qualified} WHERE {where_sql}",
+        where_params,
+    )
+    if not stmt.rows:
+        raise AppError(
+            code="row_not_found",
+            message="Строка не найдена",
+            http_status=404,
+        )
+    value = stmt.rows[0][0]
+    if isinstance(value, memoryview):
+        value = bytes(value)
+    elif isinstance(value, bytearray):
+        value = bytes(value)
+    elif value is not None and not isinstance(value, bytes):
+        # нечеткие драйверы могут вернуть строку
+        value = str(value).encode("utf-8", "replace")
+    if value is None:
+        duration_ms = int((monotonic() - started) * 1000)
+        return BlobCell(
+            table=canonical_table,
+            column=target.name,
+            is_null=True,
+            data=b"",
+            duration_ms=max(duration_ms, stmt.duration_ms),
+        )
+    limit = get_settings().blob_max_bytes
+    if len(value) > limit:
+        raise AppError(
+            code="blob_too_large",
+            message=(
+                f"Значение BLOB ({len(value)} байт) больше лимита редактора "
+                f"({limit} байт); увеличьте настройку BLOB_MAX_BYTES"
+            ),
+            http_status=413,
+        )
+    duration_ms = int((monotonic() - started) * 1000)
+    return BlobCell(
+        table=canonical_table,
+        column=target.name,
+        is_null=False,
+        data=value,
+        duration_ms=max(duration_ms, stmt.duration_ms),
+    )
+
+
+def write_blob_cell(
+    adapter: ConnectionAdapter,
+    *,
+    kind: str,
+    table: str,
+    column: str,
+    key: dict[str, Any],
+    value: bytes | None,
+    database: str | None = None,
+) -> BlobCell:
+    """Записывает содержимое одной BLOB-ячейки (bytes или NULL) по ключу строки.
+
+    Одна ячейка - одна транзакция. Значение ключа сверяется с метаданными
+    так же, как в apply_changes; колонка обязана быть BLOB-полем.
+    """
+    if adapter.config.read_only:
+        raise ReadOnlyViolationError()
+    started = monotonic()
+    canonical_table, schema = resolve_table(adapter, table, database)
+    columns = _load_columns(adapter, canonical_table, database)
+    target = _canonical_column(columns, column)
+    if family_of(target.data_type) != "binary":
+        raise AppError(
+            code="invalid_column",
+            message=f"Колонка '{target.name}' не является BLOB-полем",
+            http_status=400,
+        )
+    if value is not None:
+        limit = get_settings().blob_max_bytes
+        if len(value) > limit:
+            raise AppError(
+                code="blob_too_large",
+                message=(
+                    f"Записываемое значение BLOB ({len(value)} байт) больше лимита "
+                    f"редактора ({limit} байт); увеличьте настройку BLOB_MAX_BYTES"
+                ),
+                http_status=413,
+            )
+    primary_key = [column.name for column in columns if column.primary_key]
+    prepared_key = _coerce_mapping(columns, key, for_insert=False, allow_null=True)
+    where_sql, where_params = _key_clause(kind, columns, prepared_key, primary_key)
+    qualified = qualify_table(kind, canonical_table, database=database, schema=schema)
+    matched = _count_where(adapter, qualified, where_sql, where_params)
+    if matched == 0:
+        raise AppError(
+            code="row_not_found",
+            message="Строка не найдена",
+            http_status=404,
+        )
+    if matched > 1:
+        raise AppError(
+            code="ambiguous_row",
+            message=(
+                f"Ключ строки соответствует {matched} строкам; уточните ключ "
+                "(добавьте колонки первичного ключа)"
+            ),
+            http_status=400,
+        )
+    adapter.begin()
+    try:
+        adapter.execute(
+            f"UPDATE {qualified} SET {quote_ident(kind, target.name)} = "
+            f"{placeholder(kind)} WHERE {where_sql}",
+            [value, *where_params],
+        )
+        adapter.commit()
+    except QueryExecutionError as exc:
+        adapter.rollback()
+        translated = humanize_query_error(exc)
+        if translated is exc:
+            raise
+        raise translated from exc
+    except Exception:
+        adapter.rollback()
+        raise
+    duration_ms = int((monotonic() - started) * 1000)
+    return BlobCell(
+        table=canonical_table,
+        column=target.name,
+        is_null=value is None,
+        data=value or b"",
+        duration_ms=duration_ms,
     )

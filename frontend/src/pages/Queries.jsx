@@ -10,6 +10,7 @@ import {
   explainQuery,
   fetchConnectionTree,
   fetchConnections,
+  fetchDatabases,
   fetchQueryHistory,
   fetchQueryLimits,
   rerunQueryHistory,
@@ -43,7 +44,10 @@ export default function Queries() {
   const [result, setResult] = useState(null);
   const [history, setHistory] = useState([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [databases, setDatabases] = useState([]);
+  const [databasesLoading, setDatabasesLoading] = useState(false);
   const activeQueryIdRef = useRef(null);
+  const databasesRequestIdRef = useRef(0);
 
   useEffect(() => {
     fetchConnections()
@@ -87,21 +91,63 @@ export default function Queries() {
     loadHistory(connectionId);
   }, [connectionId, loadHistory]);
 
+  // Выпадающий список БД: лёгкий эндпоинт /databases (как во вкладке
+  // «Таблицы»). Раньше список строился по тяжёлому дереву /tree и не
+  // сбрасывался при смене источника: пока MSSQL-дерево грузилось (на нем
+  // секунды - все колонки всех таблиц), в списке оставались базы
+  // предыдущего подключения (например, MySQL), их и выбирали - отсюда
+  // «login failed» 18456 при выполнении запросов (Этап 22.2).
   useEffect(() => {
     if (!connectionId) {
-      setTree(null);
+      setDatabases([]);
       setDatabase('');
       return;
     }
-    fetchConnectionTree(connectionId)
-      .then((data) => {
-        setTree(data);
-        const firstDb = data.databases?.[0]?.database || '';
+    const requestId = ++databasesRequestIdRef.current;
+    setDatabases([]); // чужой список не показываем ни мгновением
+    setDatabasesLoading(true);
+    fetchDatabases(connectionId)
+      .then((names) => {
+        if (requestId !== databasesRequestIdRef.current) return; // ответ устарел
+        const available = (names || []).filter((name) => typeof name === 'string');
+        setDatabases(available);
+        // Автовыбор: БД, сохранённая в параметрах подключения, если она
+        // доступна; иначе первая доступная база выбранного источника
+        const savedDb = selectedConn?.params?.database || '';
+        const firstDb =
+          (savedDb && available.includes(savedDb) && savedDb) || available[0] || '';
         setDatabase(firstDb);
       })
       .catch(() => {
-        setTree(null);
+        if (requestId !== databasesRequestIdRef.current) return;
+        setDatabases([]);
+        setDatabase('');
+      })
+      .finally(() => {
+        if (requestId === databasesRequestIdRef.current) setDatabasesLoading(false);
       });
+  }, [connectionId, selectedConn]);
+
+  // Дерево метаданных грузим только ради автодополнения таблиц/колонок в
+  // редакторе - на выбор БД оно больше не влияет. Старое дерево сбрасываем
+  // сразу, ответ с чужого подключения не может затереть свежий.
+  useEffect(() => {
+    if (!connectionId) {
+      setTree(null);
+      return;
+    }
+    let cancelled = false;
+    setTree(null);
+    fetchConnectionTree(connectionId)
+      .then((data) => {
+        if (!cancelled) setTree(data);
+      })
+      .catch(() => {
+        if (!cancelled) setTree(null);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [connectionId]);
 
   const { editorSchema, firstTableName } = useMemo(() => {
@@ -283,7 +329,7 @@ export default function Queries() {
             ))}
           </select>
 
-          {tree && tree.databases?.length > 0 && (
+          {connectionId && databases.length > 0 && (
             <select
               className="form-select form-select-sm"
               style={{ width: 170 }}
@@ -291,12 +337,15 @@ export default function Queries() {
               onChange={(e) => setDatabase(e.target.value)}
               aria-label="База данных"
             >
-              {tree.databases.map((dbNode) => (
-                <option key={dbNode.database} value={dbNode.database}>
-                  {dbNode.database}
+              {databases.map((name) => (
+                <option key={name} value={name}>
+                  {name}
                 </option>
               ))}
             </select>
+          )}
+          {connectionId && databasesLoading && (
+            <span className="small text-muted">базы загружаются…</span>
           )}
         </div>
       </div>

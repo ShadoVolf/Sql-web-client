@@ -47,6 +47,12 @@ def _parse_temporal(value: str) -> date | datetime | time | None:
 def _to_bool(value: Any, column_name: str) -> bool:
     if isinstance(value, bool):
         return value
+    # MySQL BIT возвращается драйверами как bytes: b'\x00' = ложь, b'\x01' = истина
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        data = bytes(value)
+        if len(data) == 1:
+            return data != b"\x00"
+        return int.from_bytes(data, "big") != 0
     if isinstance(value, int) and value in (0, 1):
         return bool(value)
     if isinstance(value, float) and value in (0.0, 1.0):
@@ -126,7 +132,15 @@ def convert_value(value: Any, dst_column: ColumnInfo, dst_kind: str = "sqlite") 
         if family == "binary":
             return data
         if family == "text":
-            return data.decode("utf-8", errors="replace")
+            # Двоичные данные в текстовую колонку: корректный UTF-8 остается
+            # текстом; байты вне UTF-8 уходят hex-строкой - без потерь и без
+            # символов-заменителей U+FFFD, которые MySQL отклоняет ошибкой
+            # 1366 Incorrect string value в колонках с чужой кодировкой
+            # (rowversion MSSQL вида 0x00000000036922C3 и т.п.)
+            try:
+                return data.decode("utf-8")
+            except UnicodeDecodeError:
+                return data.hex()
         return data.hex()
 
     if isinstance(value, str):
@@ -304,6 +318,16 @@ def map_type_for_create(src_column: ColumnInfo, dst_kind: str) -> str:
             "db2": "TIMESTAMP",
         }.get(dst_kind, "TIMESTAMP")
     if family == "binary":
+        # Известная длина (rowversion = 8 байт, varbinary(n), MySQL
+        # CHARACTER_MAXIMUM_LENGTH) дает точный VARBINARY(n) вместо BLOB;
+        # SQLite хранит BLOB без длин, Db2 - BLOB
+        binary_length = max_length or 0
+        if 0 < binary_length <= 8000:
+            return {
+                "sqlite": "BLOB",
+                "mysql": f"VARBINARY({binary_length})",
+                "mssql": f"VARBINARY({binary_length})",
+            }.get(dst_kind, "BLOB")
         return {
             "sqlite": "BLOB",
             "mysql": "BLOB",
@@ -325,3 +349,46 @@ def map_type_for_create(src_column: ColumnInfo, dst_kind: str) -> str:
         "mssql": "NVARCHAR(MAX)",
         "db2": "CLOB",
     }.get(dst_kind, "TEXT")
+
+
+# Форматы, не поддерживающие CREATE TABLE: структурная синхронизация и
+# создание отсутствующих таблиц приемника для них невозможны (P6.15, Этап 24)
+NO_DDL_KINDS: frozenset[str] = frozenset({"dbf"})
+
+
+def build_create_table_sql(
+    kind: str,
+    qualified: str,
+    columns: list[ColumnInfo],
+    primary_key: list[str],
+) -> str:
+    """CREATE TABLE приемника по метаданным источника (P6.15, Этап 24).
+
+    Типы колонок отображаются через map_type_for_create, первичный ключ
+    переносится табличным ограничением PRIMARY KEY. Живет в sync_convert, а не
+    в sync_database/sync_engine, чтобы и движок синхронизации (создание
+    отсутствующей таблицы приемника, Этап 24), и синхронизация баз целиком
+    (P6.15), и межбазовая синхронизация (cross_sync) пользовались одной
+    реализацией без циклических импортов.
+    """
+    from app.core.errors import AppError
+    from app.services.sql_dialect import quote_ident
+
+    if kind in NO_DDL_KINDS:
+        raise AppError(
+            code="sync_structure_unsupported",
+            message=f"Формат {kind} не поддерживает создание таблиц: "
+            "структурная синхронизация невозможна",
+            http_status=400,
+        )
+    pk_folds = {name.casefold() for name in primary_key}
+    lines: list[str] = []
+    for column in columns:
+        ddl_type = map_type_for_create(column, kind)
+        forced_not_null = column.name.casefold() in pk_folds or not column.nullable
+        null_sql = "NOT NULL" if forced_not_null else "NULL"
+        lines.append(f"    {quote_ident(kind, column.name)} {ddl_type} {null_sql}")
+    if primary_key:
+        pk_sql = ", ".join(quote_ident(kind, name) for name in primary_key)
+        lines.append(f"    PRIMARY KEY ({pk_sql})")
+    return f"CREATE TABLE {qualified} (\n" + ",\n".join(lines) + "\n)"

@@ -6,6 +6,11 @@ gunicorn>=22.0
 pydantic>=2.7
 pydantic-settings>=2.3
 
+# База часовых поясов для zoneinfo (планировщик, Этап 5): в Linux есть
+# системная /usr/share/zoneinfo, а Windows-сборке exe (sqlweb.spec) пакет
+# tzdata нужен внутри бандла - без него ZoneInfoNotFoundError
+tzdata>=2024.1
+
 # Служебная БД и работа с СУБД
 SQLAlchemy>=2.0
 PyMySQL>=1.1
@@ -13,13 +18,27 @@ cryptography>=42.0
 openpyxl>=3.1
 python-multipart>=0.0.9
 
+# MSSQL: pymssql - драйвер по умолчанию (Этап 22), говорит с сервером по
+# протоколу TDS напрямую (FreeTDS внутри пакета) и НЕ требует Microsoft
+# ODBC Driver 18 ни в Linux, ни в Windows. pyodbc остается опциональным
+# выбором (params.driver_backend = "pyodbc") для окружений, где ODBC-драйвер
+# уже установлен; в requirements он не входит.
+pymssql>=2.2
+
 # Адаптеры следующих этапов подключаются по мере реализации:
-# pyodbc>=5.0        (MSSQL, P1.4; требует Microsoft ODBC Driver 18)
 # ibm_db>=3.2        (IBM Db2, P1.5)
 dbf>=0.98
 
+# Чистый Python-парсер .mdb/.accdb (Этап 16): чтение Access без pyodbc,
+# Microsoft Access Database Engine и системных утилит mdbtools
+access-parser>=0.0.6
+
 # Планировщик заданий (Этап 5)
 APScheduler>=3.10
+
+# Монитор ресурсов сервера (Этап 12): опционален - без него используются
+# os.getloadavg и /proc/meminfo (Linux), приложение работает и без psutil
+psutil>=5.9
 
 # Авторизация: bcrypt-хэши и JWT-сессии (Этап 8)
 passlib[bcrypt]>=1.7

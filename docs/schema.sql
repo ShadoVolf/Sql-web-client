@@ -75,9 +75,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     name           TEXT    NOT NULL UNIQUE,
     enabled        INTEGER NOT NULL DEFAULT 1,
-    type           TEXT    NOT NULL CHECK (type IN ('query', 'script', 'sync')),
+    type           TEXT    NOT NULL CHECK (type IN ('query', 'script', 'sync', 'cross_sync', 'file_archive')),  -- file_archive: архивация файлов установок (Transat_Archive)
     connection_id  INTEGER REFERENCES connections (id) ON DELETE CASCADE,
-    payload        TEXT    NOT NULL DEFAULT '{}',  -- JSON: текст запроса или сценария, параметры синхронизации
+    payload        TEXT    NOT NULL DEFAULT '{}',  -- JSON: текст запроса или сценария, параметры синхронизации/архивации
     schedule_type  TEXT    NOT NULL CHECK (schedule_type IN ('once', 'cron', 'interval')),
     schedule_value TEXT    NOT NULL,               -- дата-время, cron-выражение или интервал в секундах
     next_run       TEXT,
@@ -128,7 +128,7 @@ CREATE TABLE IF NOT EXISTS sync_runs (
     finished_at   TEXT,
     mode          TEXT    NOT NULL,
     status        TEXT    NOT NULL DEFAULT 'running'
-                  CHECK (status IN ('running', 'ok', 'error', 'dry_run')),
+                  CHECK (status IN ('running', 'ok', 'error', 'dry_run', 'stopped')),
     message       TEXT,                              -- итоговая сводка прогона
     stats         TEXT
 );
@@ -142,6 +142,90 @@ CREATE TABLE IF NOT EXISTS sync_details (
     row_key     TEXT,
     action      TEXT,
     message     TEXT
+);
+
+-- Прогоны перекрестной синхронизации MSSQL <-> MySQL (Этап 12)
+CREATE TABLE IF NOT EXISTS cross_sync_runs (
+    id                   INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at           TEXT    NOT NULL DEFAULT (datetime('now')),
+    finished_at          TEXT,
+    mode                 TEXT    NOT NULL,
+    source_connection_id INTEGER REFERENCES connections (id) ON DELETE SET NULL,
+    target_connection_id INTEGER REFERENCES connections (id) ON DELETE SET NULL,
+    source_table         TEXT,
+    target_table         TEXT,
+    user                 TEXT,
+    status               TEXT    NOT NULL DEFAULT 'running'
+                         CHECK (status IN ('running', 'ok', 'error', 'stopped')),
+    message              TEXT,
+    stats                TEXT
+);
+
+-- Прогоны моста «файл <-> БД» (Этап 18): запись открытого файла в MySQL и
+-- обратное преобразование таблицы БД в файл. Живой лог хранится в буфере
+-- воркера + ws_events; история прогонов - здесь (журнал, с очисткой).
+CREATE TABLE IF NOT EXISTS bridge_runs (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    direction        TEXT    NOT NULL CHECK (direction IN ('file_to_db', 'db_to_file')),
+    mode             TEXT    NOT NULL CHECK (mode IN ('replace', 'append')),
+    file_connection_id INTEGER REFERENCES connections (id) ON DELETE SET NULL,
+    db_connection_id   INTEGER REFERENCES connections (id) ON DELETE SET NULL,
+    file_table        TEXT,
+    db_table          TEXT,
+    file_path         TEXT,
+    output_path       TEXT,
+    user              TEXT,
+    started_at        TEXT    NOT NULL DEFAULT (datetime('now')),
+    finished_at       TEXT,
+    status            TEXT    NOT NULL DEFAULT 'running'
+                       CHECK (status IN ('running', 'ok', 'error', 'stopped')),
+    message           TEXT,
+    stats             TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_bridge_runs_status  ON bridge_runs (status);
+CREATE INDEX IF NOT EXISTS idx_bridge_runs_started ON bridge_runs (started_at);
+
+-- Прогоны драйверной записи файлов установок (Этап 19): KH7700/TTS100/W2200/
+-- Saunders по логике Main/servlets/SyncFiles. Живой лог - буфер воркера +
+-- ws_events; история прогонов - здесь (журнал, с очисткой).
+CREATE TABLE IF NOT EXISTS driver_runs (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    driver             TEXT    NOT NULL CHECK (driver IN ('kh7700', 'tts100', 'w2200', 'saunders')),
+    file_connection_id INTEGER REFERENCES connections (id) ON DELETE SET NULL,
+    db_connection_id   INTEGER REFERENCES connections (id) ON DELETE SET NULL,
+    file_table         TEXT,
+    user               TEXT,
+    started_at         TEXT    NOT NULL DEFAULT (datetime('now')),
+    finished_at        TEXT,
+    status             TEXT    NOT NULL DEFAULT 'running'
+                       CHECK (status IN ('running', 'ok', 'error', 'stopped')),
+    message            TEXT,
+    stats              TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_driver_runs_status  ON driver_runs (status);
+CREATE INDEX IF NOT EXISTS idx_driver_runs_started ON driver_runs (started_at);
+
+-- Настройки приложения, изменяемые из веб-интерфейса (Этап 12):
+-- интеграция с Rocket.Chat и другие ключи alerts.*
+CREATE TABLE IF NOT EXISTS app_settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+-- Серверы приложений (HTTP) - источники zip-архивов файлов измерений
+-- (задача 17, по образцу ArchiveFiles.jsp проекта Main): адрес сервера
+-- используется как префикс ссылок <base_url>/<Path>/<имя-до-точки>.zip,
+-- без Path - <base_url>/Archive/<установка>/<имя-до-точки>.zip (задача 22)
+CREATE TABLE IF NOT EXISTS http_servers (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    name             TEXT    NOT NULL UNIQUE,
+    base_url         TEXT    NOT NULL,          -- http(s)://host[:port]/[путь]
+    encrypted_token  TEXT,                      -- Fernet, опционально (Bearer)
+    timeout_seconds  REAL    NOT NULL DEFAULT 10,
+    created_at       TEXT    NOT NULL DEFAULT (datetime('now')),
+    updated_at       TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
 -- Статусы серверов БД (фоновый ping, P1.8)
@@ -180,6 +264,8 @@ CREATE INDEX IF NOT EXISTS idx_ws_events_id              ON ws_events (id);
 CREATE INDEX IF NOT EXISTS idx_sync_runs_task            ON sync_runs (sync_task_id);
 CREATE INDEX IF NOT EXISTS idx_sync_details_run          ON sync_details (sync_run_id);
 CREATE INDEX IF NOT EXISTS idx_sync_details_ts           ON sync_details (ts);
+CREATE INDEX IF NOT EXISTS idx_cross_sync_runs_status    ON cross_sync_runs (status);
+CREATE INDEX IF NOT EXISTS idx_cross_sync_runs_started   ON cross_sync_runs (started_at);
 CREATE INDEX IF NOT EXISTS idx_server_status_connection  ON server_status (connection_id);
 CREATE INDEX IF NOT EXISTS idx_server_status_checked     ON server_status (checked_at);
 CREATE INDEX IF NOT EXISTS idx_access_metrics_connection ON access_metrics (connection_id);

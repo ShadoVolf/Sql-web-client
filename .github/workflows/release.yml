@@ -49,13 +49,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Зависимости и PyInstaller (pyodbc и ibm_db - драйверы MSSQL/Db2)
+      - name: Зависимости и PyInstaller (pymssql в requirements - драйвер MSSQL без ODBC, Этап 22; ibm_db - Db2)
         run: |
-          pip install -r backend/requirements.txt pyodbc ibm_db pyinstaller
+          pip install -r backend/requirements.txt ibm_db pyinstaller
       - name: Сборка exe
         working-directory: backend
         run: pyinstaller sqlweb.spec --noconfirm
-      - name: Файлы рядом с exe (schema.sql, frontend-dist из репозитория, config.ini.example)
+      - name: Файлы рядом с exe (schema.sql, frontend-dist из репозитория, config.ini.example, tools/mdb-writer)
         shell: pwsh
         run: |
           $out = "backend/dist/SqlWebClient"
@@ -64,6 +64,7 @@ jobs:
           Copy-Item frontend/dist "$out/frontend-dist" -Recurse
           Copy-Item backend/config.ini.example "$out/config.ini.example"
           Copy-Item README.md "$out/README.md"
+          Copy-Item backend/tools "$out/tools" -Recurse
       - name: ZIP-архив
         shell: pwsh
         run: |

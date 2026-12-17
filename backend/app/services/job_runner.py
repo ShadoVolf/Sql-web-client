@@ -104,6 +104,31 @@ def execute_job_payload(
             db_path=db_path,
             user="scheduler",
         )
+    if job.type == "cross_sync":
+        from app.services.cross_sync import run_cross_sync_job
+
+        # перекрестная синхронизация MSSQL <-> MySQL по расписанию (Этап 14):
+        # каждая таблица пишет отдельную запись cross_sync_runs и отдельный
+        # живой лог, задание фиксирует сводку в job_runs
+        return run_cross_sync_job(
+            job.payload,
+            pool_manager,
+            db_path=db_path,
+            user="scheduler",
+        )
+    if job.type == "file_archive":
+        from app.services.file_archive import run_file_archive_job
+
+        # архивация файлов установок по расписанию (вкладка «Архив файлов»):
+        # сервис пишет operation_log/error_log (Rocket.Chat - category
+        # file_archive), задание фиксирует сводку в job_runs
+        return run_file_archive_job(
+            job.payload,
+            pool_manager,
+            connection_id=job.connection_id,
+            db_path=db_path,
+            user="scheduler",
+        )
     config = get_connection_config(job.connection_id, db_path=db_path)
 
     if job.type == "query":

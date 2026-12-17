@@ -132,3 +132,25 @@ def test_missing_row_and_read_only(client: TestClient) -> None:
         (1, "a@example.com", "alpha"),
         (2, "b@example.com", "beta"),
     ]
+
+
+def test_update_primary_key_column(client: TestClient) -> None:
+    """Регрессия (редактирование колонок ID): колонка первичного ключа
+    редактируется - строка ищется по исходному значению ключа, новое
+    значение применяется как обычная колонка UPDATE."""
+    conn_id = client.connection_id
+    response = client.post(
+        f"/api/connections/{conn_id}/changes",
+        json={
+            "table": "items",
+            "updates": [
+                {"key": {"id": 2}, "values": {"id": 20, "title": "beta-2"}},
+            ],
+        },
+    )
+    assert response.status_code == 200
+    assert response.json()["updated"] == 1
+    assert _titles(client, conn_id) == [
+        (1, "a@example.com", "alpha"),
+        (20, "b@example.com", "beta-2"),
+    ]

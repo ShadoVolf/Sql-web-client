@@ -1,4 +1,9 @@
-"""Интеграционные тесты адаптера MSSQL в Docker-контейнере (P1.11)."""
+"""Интеграционные тесты адаптера MSSQL в Docker-контейнере (P1.11, Этап 22).
+
+Драйвер по умолчанию - pymssql (TDS, без Microsoft ODBC Driver); при
+params.driver_backend = "pyodbc" контейнер проверяется и через pyodbc
+(требует установленный ODBC Driver 18 в окружении прогона).
+"""
 
 from __future__ import annotations
 
@@ -11,12 +16,13 @@ from app.db.adapters import ConnectionConfig, create_adapter
 from tests.integration.conftest import has_driver
 
 MSSQL_HOST = os.getenv("TEST_MSSQL_HOST", "").strip()
+MSSQL_DRIVER = os.getenv("TEST_MSSQL_DRIVER", "pymssql").strip().lower()
 
 pytestmark = [
     pytest.mark.integration,
     pytest.mark.skipif(
-        not MSSQL_HOST or not has_driver("pyodbc"),
-        reason="TEST_MSSQL_HOST не задан или не установлен pyodbc",
+        not MSSQL_HOST or not has_driver(MSSQL_DRIVER),
+        reason=f"TEST_MSSQL_HOST не задан или не установлен {MSSQL_DRIVER}",
     ),
 ]
 
@@ -59,5 +65,13 @@ def test_mssql_container_roundtrip() -> None:
 
             res = db.select(f"SELECT id, title FROM {table} ORDER BY id")
             assert res.rows == [[1, "committed"]]
+
+            # qmark-параметры с спецсимволами: O'Brien, %, кириллица (Этап 22)
+            db.execute(
+                f"INSERT INTO {table} (id, title) VALUES (?, ?)",
+                (3, "O'Brien 100% кириллица"),
+            )
+            res = db.select(f"SELECT title FROM {table} WHERE id = ?", (3,))
+            assert res.rows == [["O'Brien 100% кириллица"]]
         finally:
             db.execute(f"DROP TABLE IF EXISTS {table}")

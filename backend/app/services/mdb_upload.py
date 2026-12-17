@@ -1,4 +1,4 @@
-"""Загрузка .mdb/.accdb на сервер с контролем размера и свободного места (P4.4)."""
+"""Загрузка файлов Access (.mdb/.accdb/.qcc/.run) на сервер с контролем размера и свободного места (P4.4, Этап 16)."""
 
 from __future__ import annotations
 
@@ -11,9 +11,11 @@ from typing import Any, BinaryIO
 
 from app.core.config import get_settings
 from app.core.errors import AppError
-from app.services.connections import create_connection, list_connections
+from app.db.adapters.mdb_adapter import MDB_FILE_EXTENSIONS
+from app.services.connections import create_connection, unique_connection_name
 
-ALLOWED_MDB_EXTENSIONS = {".mdb", ".accdb"}
+# Допустимые расширения единны с адаптером: .mdb, .accdb, .qcc, .run (Этап 16)
+ALLOWED_MDB_EXTENSIONS = set(MDB_FILE_EXTENSIONS)
 _CHUNK_SIZE = 1024 * 1024  # 1 MiB
 
 
@@ -39,10 +41,8 @@ def get_mdb_upload_limits() -> dict[str, Any]:
 
 
 def _unique_mdb_name(base: str) -> str:
-    existing = {c.name for c in list_connections()}
-    if base not in existing:
-        return base
-    return f"{base} #{uuid.uuid4().hex[:6]}"
+    # Числовой индекс при дубликате, как для .dbf/.mdt (Этап 15)
+    return unique_connection_name(base)
 
 
 def save_mdb_upload(
@@ -53,7 +53,7 @@ def save_mdb_upload(
     connection_name: str | None = None,
     read_only: bool = True,
 ) -> dict[str, Any]:
-    """Сохраняет загруженный .mdb файл с проверкой расширения, лимита размера и места на диске."""
+    """Сохраняет загруженный файл Access (.mdb/.accdb/.qcc/.run) с проверкой расширения, лимита размера и места на диске."""
     started = monotonic()
     settings = get_settings()
     orig_name = Path(filename or "database.mdb").name

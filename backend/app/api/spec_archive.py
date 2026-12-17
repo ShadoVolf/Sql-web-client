@@ -1,0 +1,210 @@
+"""REST API архива спецификаций (перенос выбранных строк в архив).
+
+Предпросмотр карточек строк, отправка выбранных спецификаций в архив
+(specification -> specification_archive) и возврат обратно. Каждая
+операция журналируется (operation_log), ошибки пишутся в error_log
+(источник spec_archive.*) с отправкой в Rocket.Chat.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+from fastapi import APIRouter, Depends, Request
+
+from app.api.deps import require_editor, visible_connection
+from app.api.sync import _get_pool_manager
+from app.models.spec_archive import (
+    RowCandidateItem,
+    RowMoveOutcomeItem,
+    SpecArchivePreviewRequest,
+    SpecArchiveResponse,
+    SpecArchiveRunRequest,
+)
+from app.services.audit import log_error, resolve_request_user
+from app.services.connections import get_connection_config
+from app.services.metrics import measure_access
+from app.services.spec_archive import (
+    archive_specifications,
+    preview_spec_archive,
+    restore_specifications,
+)
+
+router = APIRouter(
+    prefix="/api/spec-archive",
+    tags=["spec-archive"],
+    dependencies=[Depends(visible_connection)],
+)
+
+
+def _error_context(payload: Any, direction: str) -> dict[str, Any]:
+    return {
+        "direction": direction,
+        "tables": payload.tables,
+        "key_column": payload.key_column,
+        "row_ids": getattr(payload, "row_ids", None),
+    }
+
+
+def _response(result: dict[str, Any]) -> SpecArchiveResponse:
+    return SpecArchiveResponse(
+        direction=result["direction"],
+        dry_run=result["dry_run"],
+        tables=result["tables"],
+        key_column=result["key_column"],
+        candidates=[RowCandidateItem(**item) for item in result["candidates"]],
+        outcomes=[RowMoveOutcomeItem(**item) for item in result["outcomes"]],
+        moved=result["moved"],
+        failed=result["failed"],
+        rows=result["rows"],
+        duration_ms=result["duration_ms"],
+    )
+
+
+@router.post("/{connection_id}/preview", response_model=SpecArchiveResponse)
+async def api_spec_archive_preview(
+    connection_id: int,
+    payload: SpecArchivePreviewRequest,
+    request: Request,
+) -> SpecArchiveResponse:
+    """Предпросмотр строк спецификаций (или архивных строк) без изменений БД.
+
+    direction=archive - строки основной таблицы (что можно отправить),
+    restore - строки архивной таблицы (что можно вернуть).
+    """
+    actor = resolve_request_user(request)
+    pool_manager = _get_pool_manager(request)
+
+    def _run() -> dict[str, Any]:
+        try:
+            config = get_connection_config(connection_id)
+            with measure_access(connection_id, "spec_archive_preview"):
+                with pool_manager.checkout(connection_id, config) as db:
+                    return preview_spec_archive(
+                        db,
+                        kind=config.kind,
+                        database=payload.database,
+                        direction=payload.direction,
+                        tables=payload.tables or None,
+                        key_column=payload.key_column,
+                        limit=payload.limit,
+                    )
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="spec_archive.preview",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context=_error_context(payload, payload.direction),
+            )
+            raise
+
+    result = await asyncio.to_thread(_run)
+    return _response(result)
+
+
+@router.post(
+    "/{connection_id}/archive",
+    response_model=SpecArchiveResponse,
+    dependencies=[Depends(require_editor)],
+)
+async def api_spec_archive_run(
+    connection_id: int,
+    payload: SpecArchiveRunRequest,
+    request: Request,
+) -> SpecArchiveResponse:
+    """Отправляет выбранные спецификации в архив.
+
+    Строки выбранных спецификаций копируются в specification_archive и
+    удаляются из основной таблицы (как add_to_Archie в Transat_Archive,
+    но только для выбранных row_ids). dry_run - только отчет.
+    """
+    actor = resolve_request_user(request)
+    pool_manager = _get_pool_manager(request)
+
+    def _run() -> dict[str, Any]:
+        try:
+            config = get_connection_config(connection_id)
+            with measure_access(connection_id, "spec_archive_archive"):
+                with pool_manager.checkout(connection_id, config) as db:
+                    return archive_specifications(
+                        db,
+                        kind=config.kind,
+                        database=payload.database,
+                        tables=payload.tables or None,
+                        key_column=payload.key_column,
+                        row_ids=payload.row_ids,
+                        dry_run=payload.dry_run,
+                        auto_create=payload.auto_create,
+                        stop_on_error=payload.stop_on_error,
+                        user=actor,
+                        connection_id=connection_id,
+                    )
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="spec_archive.archive",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context=_error_context(payload, "archive"),
+            )
+            raise
+
+    result = await asyncio.to_thread(_run)
+    return _response(result)
+
+
+@router.post(
+    "/{connection_id}/restore",
+    response_model=SpecArchiveResponse,
+    dependencies=[Depends(require_editor)],
+)
+async def api_spec_archive_restore(
+    connection_id: int,
+    payload: SpecArchiveRunRequest,
+    request: Request,
+) -> SpecArchiveResponse:
+    """Возвращает выбранные спецификации из архива (перемещение обратно).
+
+    Строки копируются из specification_archive в основную таблицу и
+    удаляются из архива. dry_run - только отчет.
+    """
+    actor = resolve_request_user(request)
+    pool_manager = _get_pool_manager(request)
+
+    def _run() -> dict[str, Any]:
+        try:
+            config = get_connection_config(connection_id)
+            with measure_access(connection_id, "spec_archive_restore"):
+                with pool_manager.checkout(connection_id, config) as db:
+                    return restore_specifications(
+                        db,
+                        kind=config.kind,
+                        database=payload.database,
+                        tables=payload.tables or None,
+                        key_column=payload.key_column,
+                        row_ids=payload.row_ids,
+                        dry_run=payload.dry_run,
+                        stop_on_error=payload.stop_on_error,
+                        user=actor,
+                        connection_id=connection_id,
+                    )
+        except Exception as exc:
+            log_error(
+                user=actor,
+                connection_id=connection_id,
+                source="spec_archive.restore",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context=_error_context(payload, "restore"),
+            )
+            raise
+
+    result = await asyncio.to_thread(_run)
+    return _response(result)

@@ -128,7 +128,63 @@ def test_connections_crud_test_and_metadata_tree(
             assert upd_resp.json()["read_only"] is True
 
             del_resp = client.delete(f"/api/connections/{conn_id}")
-            assert del_resp.status_code == 204
+            # Этап 17: DELETE теперь возвращает 200 с итогом удаления файла
+            assert del_resp.status_code == 200
+            del_body = del_resp.json()
+            assert del_body["id"] == conn_id
+            assert del_body["name"] == "local-sqlite-renamed"
+            assert del_body["file_deleted"] is False  # sqlite-файл вне upload_dir
             assert client.get(f"/api/connections/{conn_id}").status_code == 404
     finally:
+        get_settings.cache_clear()
+
+
+def test_tree_survives_broken_table_columns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Задача 6.2: ошибка чтения колонок одной таблицы не роняет все дерево -
+    «битая» таблица показывается без колонок, остальные - целиком."""
+    from app.db.adapters import sqlite as sqlite_adapter
+
+    service_db = tmp_path / "service.db"
+    target_db = tmp_path / "target.db"
+    _prepare_sample_sqlite(target_db)
+
+    monkeypatch.setenv("DATABASE_PATH", str(service_db))
+    monkeypatch.setenv("MONITOR_ENABLED", "false")
+    get_settings.cache_clear()
+
+    original_list_columns = sqlite_adapter.SQLiteAdapter.list_columns
+
+    def broken_list_columns(self, table, database=None):
+        if str(table).casefold() == "employees":
+            from app.db.adapters.base import QueryExecutionError
+
+            raise QueryExecutionError("Нет прав на колонки таблицы employees")
+        return original_list_columns(self, table, database=database)
+
+    try:
+        app = create_app()
+        with TestClient(app) as client:
+            create_resp = client.post(
+                "/api/connections",
+                json={
+                    "name": "local-sqlite",
+                    "kind": "sqlite",
+                    "params": {"file_path": str(target_db)},
+                },
+            )
+            assert create_resp.status_code == 201, create_resp.text
+            conn_id = create_resp.json()["id"]
+
+            monkeypatch.setattr(sqlite_adapter.SQLiteAdapter, "list_columns", broken_list_columns)
+            tree_resp = client.get(f"/api/connections/{conn_id}/tree")
+            assert tree_resp.status_code == 200, tree_resp.text
+            tree = tree_resp.json()
+            tables = {item["name"]: item for item in tree["databases"][0]["tables"]}
+            assert set(tables) == {"departments", "employees"}
+            assert len(tables["departments"]["columns"]) == 2
+            assert tables["employees"]["columns"] == []  # без колонок, но в дереве
+    finally:
+        monkeypatch.setattr(sqlite_adapter.SQLiteAdapter, "list_columns", original_list_columns)
         get_settings.cache_clear()

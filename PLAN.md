@@ -1,11 +1,11 @@
 # План разработки Sql-web-client
 
-Версия плана: 1.6
-Дата: 2026-12-09
+Версия плана: 1.30
+Дата: 2026-12-15
 Статус: план утвержден, работа по этапам
 Ведение отметок: чекбоксы в этом файле плюс отдельный issue на каждый этап
 
-История версий: 1.0 (2026-12-07) - исходный план; 1.2 (2026-12-09) - рантайм без Node.js и запуск сервера без параметров командной строки (P5.11, P5.12); 1.3 (2026-12-09) - Этап 6 выполнен, sync_tasks.options и sync_runs.message в служебной БД, подробности в CHANGELOG.md; 1.4 (2026-12-09) - Этап 7 выполнен, раздел [logs] в config.ini (retention, лимит размера БД), подробности в CHANGELOG.md; 1.5 (2026-12-09) - Этап 8 выполнен: авторизация JWT, роли на эндпоинтах, раздел [security] в config.ini (ключи, auth_required, сроки жизни токенов), подключения получили min_role, журнал входов login_log, подробности в CHANGELOG.md; 1.6 (2026-12-09) - Этап 9 закрыт (P9.4: расширенный soak-прогон PASS, суточный перегон перенесен в пост-релизную проверку по решению владельца) и Этап 10 выполнен: релиз 1.0.0, документация (README, docs/user-guide.md, docs/upgrade.md, OpenAPI), workflow release.yml, подробности в CHANGELOG.md; 1.7 (2026-12-10) - Этап 11 выполнен: страница «Настройки» (управление подключениями через UI), режимы «файл или папка» для SQLite/DBF/MDB, тёмная тема с переключателем, релиз 1.1.0.
+История версий: (1.30 (2026-12-15) - Этап 35 выполнен: вкладка «QCC — настройки и спецификации» (ветка feat/table-designer) - просмотр файлов контроля качества кристаллов .qcc (базы Access, установки PK408) в форме таблицы настроек (Setup, «Параметр | Значение», разделы: Основные / Паразитные резонансы 1-4 / ДЛД общие и шаги 1-35) и спецификаций (Tests, строка = тип измерения, русские подписи колонок, расшифровка кодов FR/C1/Q/...), источники: путь на сервере / загрузка в data/uploads/qcc / подключение mdb с .qcc, чтение бэкендами mdb-адаптера, подробности в CHANGELOG.md.) История версий: (1.29 (2026-12-15) - баг-фикс 3 задачи 22 выполнен: кириллица в ссылках скачивания - UTF-8 percent-кодирование (RFC 3986), а не cp1251 - файлы без русских букв в имени скачивались, с русскими сервер приложений MES1 давал ошибку на http://MES1:8080/Archive/W5250_72706/26-6580_%EF%EE%F1%EB%E52.zip (cp1251-байты «как браузер на странице Main»), но UTF-8-серверы (Tomcat 8+ по умолчанию декодирует URI как UTF-8, браузеры шлют UTF-8) отвергают cp1251 как невалидную последовательность; _quote_path_segment/build_download_url кодируют UTF-8 по умолчанию (26-6580_после2.zip -> 26-6580_%D0%BF%D0%BE%D1%81%D0%BB%D0%B52.zip), download_archive_file пробует UTF-8 -> cp1251 (запас старых серверов Main; HTTP-отказ или страница ошибки при HTTP 200 по zip-подписи PK - следующий вариант), сценарий кириллицы в test_http_servers.py переписан (17 сценариев, полный набор 741 проходит), подробности в CHANGELOG.md.) 1.28 (2026-12-15) - баг-фикс 2 задачи 22 выполнен: папка архива в ссылках скачивания - machines.Dir, а не machines.Name - на сервер уходило http://MES1:8080/Archive/W2200%2872739%29/141226-2ch1.zip и сервер отказывал, а файлы лежат в папке machines.Dir (в Main programs.updateServerDir подменяет директорию файлов машины ее Dir -> ServerFileDirectory -> folderServer в CompressFile -> Path = //Archive//<Dir>; Name = «W2200(72739)» - только подпись «Установка», Dir = «W2200» - папка на сервере), поэтому без Path ссылка теперь Archive/<Dir> (запас - Name для баз без Dir, затем нечисловое Machine); кириллица в ссылках кодируется байтами cp1251, как браузер на странице Main (charset=Windows-1251: послб -> %EF%EE%F1%EB%E1), ASCII sub-delims (скобки) не кодируются вовсе; при HTTP-отказе сервера «Скачать и подключить» повторяет запрос один раз с UTF-8 кодировкой (Tomcat 8 по умолчанию декодирует URI как UTF-8), поле machine_name убрано из POST /download (папку считает бэкенд по Machine), регрессия в test_http_servers.py (17 сценариев), подробности в CHANGELOG.md.) 1.27 (2026-12-15) - задача 22 (баг-фикс задачи 17/1.26) выполнена: ссылки на скачивание с HTTP-сервера исправлены - на сервер уходило http://MES1:8080/151226ch2.mdb, а должно http://mes1:8080/Archive/Saunders2/151226ch2.zip; по эталону Main (ветка mail_server_integration: CompressFile.addMask упаковывает файлы по маске Files.getMask в <маска>.zip, ArchiveFiles.jsp строит server_dyr + Path + "/" + Name, где archive_files хранит Name=<маска>.zip и Path=//Archive//<сервер>, а files - исходное имя и числовой Machine без Path) имя в ссылке приводится к <имя-до-точки>.zip, при пустом Path папка восстанавливается как Archive/<установка> (machine_name из machines по числовому Machine, как GetMachineByID: 8 -> Saunders2, или нечисловое Machine), GET /files возвращает machine_name, POST /download принимает machine/machine_name, по web.xml эталона сайт-авторизация для ссылок не нужна (без security-constraint, статика), регрессия в test_http_servers.py (15 сценариев, полный набор 739 проходит), подробности в CHANGELOG.md.) 1.26 (2026-12-15) - ссылки на файлы как в Main/ArchiveFiles.jsp: колонка «Ссылка» во вкладке «Файлы с HTTP-сервера» (прямая ссылка <base_url>/<Path>/<Name>, открывается в новой вкладке), build_download_url нормализует Path из БД (двойные и обратные слэши -> одиночные прямые, как CompressFile.WriteToArchiveTable пишет «//Archive//<сервер>» и как браузер трактует ссылку в ArchiveFiles.jsp) - http://mes1:8080 + //Archive//Saunders1 + 261225_L.zip -> http://mes1:8080/Archive/Saunders1/261225_L.zip; регрессия в test_http_servers.py (11 сценариев), подробности в CHANGELOG.md.) 1.25 (2026-12-15) - задача 21 (баг-фикс задачи 17) выполнена: ошибка 500 на GET /api/http-servers/files при числовых колонках таблицы Files устранена - в MSSQL Machine INTEGER = 8, pydantic v2 не приводит int к str, поэтому значения Установки (Machine/Machine_Type) и даты (dater/Date) приводятся к строке в list_db_files (None сохраняется) и before-валидатором схемы HttpFileItem, регрессия в test_http_servers.py (9 сценариев, полный юнит-набор 717 проходит), подробности в CHANGELOG.md.) 1.24 (2026-12-15) - задача 17 выполнена: серверы приложений HTTP на панели «Настройки» + вкладка «Файлы с HTTP-сервера» - список файлов из таблицы Files выбранной БД, скачивание выбранного zip-архива с HTTP-сервера по ссылке <base_url>/<Path>/<Name> (как ArchiveFiles.jsp/Main), безопасная распаковка и авто-подключение распакованных файлов как источников (.db/.dbf/.mdb) только на чтение, проверка наличия файла в выбранной БД (saunders + files) до и при скачивании, подробности в CHANGELOG.md.) 1.23 (2026-12-14) - задача 21 выполнена (баг-фикс Этапа 31): наложение элементов интерфейса при 3 и более открытых таблицах на странице «Таблицы» устранено - видимость вкладок переключается Bootstrap-классами d-flex/d-none (!important) вместо проигрывающего каскад инлайн display:none, скрытые вкладки остаются смонтированными и хранят состояние редакторов, подробности в CHANGELOG.md.) 1.22 (2026-12-14) - Этап 33 выполнен: архив ПСИ | Протоколы - вкладка «Архив ПСИ | Протоколы» (ветка feat/psi-archive) переносит выбранные протоколы из psidata и psidatatemp в архивные таблицы по одному ключу (авто-ключ ищет общий естественный ключ ProtNum/File_ID), подробности в CHANGELOG.md.) 1.21 (2026-12-14) - Этап 32 выполнен: архив спецификаций - вкладка «Архив спецификаций» переносит выбранные строки specification в specification_archive и возвращает обратно по образцу Transat_Archive, но только для отмеченных оператором строк (row_ids, авто-отбора по возрасту нет); универсальный движок row_archive.py (пары таблиц, авто-ключ, предпросмотр карточек, перенос, auto_create), подробности в CHANGELOG.md.) 1.20 (2026-12-14) - Этапы 29-31 выполнены: изменение структуры существующих таблиц на вкладке «Создание таблиц» (diff структуры -> ALTER-операторы одной транзакцией, dry_run, переименование таблицы) + SQL-скрипт создания таблицы в буфер/файл .sql (Этап 29); запись структуры выбранных таблиц с данными или без в таблицу БД sql_db_tables другой БД/подключения - кнопка «Записать в БД» (Этап 30); мульти-вкладки таблиц на странице «Таблицы» из разных источников с сохранением состояния редактора при уходе со страницы (Этап 31), подробности в CHANGELOG.md.) 1.19 (2026-12-13) - Этап 28 выполнен: конвертация форматов файлов - страница «Конвертер файлов» (открыть один файл и преобразовать его в другой: вход dbf/mdt/mdb/accdb/qcc/run/db/sqlite/csv/xlsx/json, выход csv/xlsx/json/sqlite/dbf/mdt/mdb) и сохранение файла любой установки (включая ТЧХ2200) из БД в желаемом формате (format=dbf/mdt/mdb/sqlite/csv/xlsx/json на export-native), паттерн обработки Temperature_Measure (DashBoard_New), подробности в CHANGELOG.md.)  1.18 (2026-12-13) - задачи 7-9 выполнены: сортировка журнала файлов установок по File_ID (прямая/обратная, sort_order=asc|desc + клик по заголовку), с вкладки «Настройки» убрано пояснение о режимах доставки Rocket.Chat, поля настроек Rocket.Chat разблокированы для администратора (isAdmin из user.role) и добавлена проверка доступности сервера чата (POST /api/alerts/check, кнопка «Проверить доступность»), подробности в CHANGELOG.md.)  1.17 (2026-12-13) - Этап 27 выполнен: экспорт ТЧХ2200 в единый файл SQLite больше не падает ошибкой «table "Measurement" has more than one primary key» при составном PRIMARY KEY в таблице данных (флаги PK колонок БД не переносятся в файл установки, составной ключ собирается табличным ограничением PRIMARY KEY ("a","b")), подробности в CHANGELOG.md.)  1.16 (2026-12-13) - Этап 26 выполнен: автокоррекция типов колонок приемника при синхронизации - MSSQL TIMESTAMP/rowversion считается двоичным типом и автоматически переводит колонку приемника в VARBINARY(n) ALTER-ом при первичной проверке колонок (ошибка MySQL 1366 уходит), байты вне UTF-8 записываются hex-строкой; подробности в CHANGELOG.md.)  1.15 (2026-12-13) - Этап 25 выполнен: экспорт таблиц в XLSX, экспорт выбранного файла измерений в формат его установки (.dbf KH7700 / .mdt TTS-100 / .mdb W2200 через Jackcess+JRE, без служебных полей записи, строго по File_ID) и удаление всех данных файла из БД по File_ID (таблицы данных + MS_Files + files + saunders), подробности в CHANGELOG.md.)  1.0 (2026-12-07) - исходный план; 1.2 (2026-12-09) - рантайм без Node.js и запуск сервера без параметров командной строки (P5.11, P5.12); 1.3 (2026-12-09) - Этап 6 выполнен, sync_tasks.options и sync_runs.message в служебной БД, подробности в CHANGELOG.md; 1.4 (2026-12-09) - Этап 7 выполнен, раздел [logs] в config.ini (retention, лимит размера БД), подробности в CHANGELOG.md; 1.5 (2026-12-09) - Этап 8 выполнен: авторизация JWT, роли на эндпоинтах, раздел [security] в config.ini (ключи, auth_required, сроки жизни токенов), подключения получили min_role, журнал входов login_log, подробности в CHANGELOG.md; 1.6 (2026-12-09) - Этап 9 закрыт (P9.4: расширенный soak-прогон PASS, суточный перегон перенесен в пост-релизную проверку по решению владельца) и Этап 10 выполнен: релиз 1.0.0, документация (README, docs/user-guide.md, docs/upgrade.md, OpenAPI), workflow release.yml, подробности в CHANGELOG.md; 1.7 (2026-12-10) - Этап 11 выполнен: страница «Настройки» (управление подключениями через UI), режимы «файл или папка» для SQLite/DBF/MDB, тёмная тема с переключателем, релиз 1.1.0; 1.8 (2026-12-11) - Этап 12 выполнен: остановка синхронизации в процессе, «остановка при ошибке», перекрестная синхронизация MSSQL ↔ MySQL с живым логом и журналом (перенос Admin/DB/Sync из Java), уведомления об ошибках в Rocket.Chat по типам (отключаются в настройках), монитор ресурсов как в RoketBot, очистка журналов, подробности в CHANGELOG.md; 1.9 (2026-12-12) - Этап 13 выполнен: режим lot_rk (перенос LotsRKSyncRun.java) на вкладке MSSQL ↔ MySQL, исправлен сломанный синтаксис CrossSync.jsx, подробности в CHANGELOG.md.; 1.10 (2026-12-12) - Этап 14 выполнен: исправлена ошибка «no such table: main.sync_runs_legacy» (безопасный паттерн миграций и ремонт поврежденных БД), перекрестная синхронизация в планировщике (тип задания cross_sync), режим lot_rk только для пары LotRK, сопоставление полей по логике SyncLots.java (позиционное слияние, LotsFields, map-таблица с полями в одной из баз), убрана описательная надпись на вкладке, подробности в CHANGELOG.md; 1.11 (2026-12-12) - Этап 15 выполнен: исправлена ошибка «Ошибка чтения DBF: no such table: dbf.<имя>» при открытии таблиц MDT/DBF (псевдобаза «dbf» больше не попадает в SQL зеркала), автоимя подключения по имени MDT-файла с числовым индексом при дубликате (поле редактируется оператором), поддержка префикса dbf. в SQL-запросах оператора, подробности в CHANGELOG.md; 1.12 (2026-12-12) - Этап 16 выполнен: чистый Python-бэкенд чтения Access (access-parser) без pyodbc/Access Database Engine и mdbtools с авто-фолбэком, расширения .qcc и .run как файлы Access, подробности в CHANGELOG.md; 1.13 (2026-12-12) - Этап 17 выполнен: исправлена ошибка «Ошибка чтения MDB: no such table: mdb.<имя>» при открытии таблиц загруженных файлов Access (псевдобаза «mdb» больше не попадает в SQL зеркала), автоимя mdb-подключения по имени файла с числовым индексом и полем правки оператора, ручное удаление файловых подключений вместе с загруженными файлами, подробности в CHANGELOG.md; 1.14 (2026-12-12) - Этап 22 выполнен: MSSQL переведен на драйвер pymssql (TDS, без Microsoft ODBC Driver 18) с опциональным params.driver_backend="pyodbc", создание новой БД SQLite в выбранной папке (params.create_new + params.new_db_name) с автосозданием недостающих каталогов и обозревателем сервера в режиме sqlite_files, подробности в CHANGELOG.md.
 
 ## 1. Назначение приложения
 
@@ -70,7 +70,7 @@ Backend (Python):
 - gunicorn + uvicorn.workers.UvicornWorker - серверный процесс (Linux/Docker); uvicorn - запуск без параметров через run.py (P5.12)
 - SQLAlchemy 2.x (Core) - служебная БД и маппинг типов
 - PyMySQL - MySQL
-- pyodbc + Microsoft ODBC Driver 18 - MSSQL
+- pymssql (протокол TDS, без ODBC) - MSSQL; pyodbc + Microsoft ODBC Driver 18 - опционально (params.driver_backend, Этап 22)
 - sqlite3 - SQLite и staging
 - ibm_db - IBM Db2
 - dbf - чтение и запись файлов .dbf (кодировки cp866, cp1251)
@@ -308,6 +308,253 @@ Frontend (JavaScript):
 | Потеря заданий при перезапуске | планировщик | персистентный jobstore (P5.3, P5.5) |
 | Зависимость рантайма от Node.js | развертывание | статика раздается Python-сервером, Node.js только сборка UI (P5.11) |
 
+## 7.1. Этап 12. Управление синхронизацией, перекрестная синхронизация MSSQL ↔ MySQL, Rocket.Chat, монитор ресурсов
+
+Дата: 2026-12-11. Выполнено по запросу владельца; подробности в CHANGELOG.md.
+
+- [x] P12.1 Остановка синхронизации в процессе: реестр активных прогонов (services/sync_control.py), сигнал остановки между пакетами, статус stopped + миграция CHECK sync_runs, кнопки «Остановить» на страницах «Синхронизации», «Лог синхронизации», «MSSQL ↔ MySQL»; POST /api/sync/runs/{id}/stop, GET /api/sync/runs/running
+- [x] P12.2 Галочка «Остановить синхронизацию при ошибке»: опция задачи options.stop_on_error + параметр запуска, прерывание на первой ошибке строки
+- [x] P12.3 Перекрестная синхронизация MSSQL ↔ MySQL (отдельная вкладка с живым логом и журналом) - перенос логики Java-проекта Main (src/java/Admin/DB/Sync): статусы таблиц по числу строк, режимы addrows/full/upsert, автосоздание таблицы приемника, карта колонок, журнал cross_sync_runs, WebSocket cross_log, services/cross_sync.py + app/api/cross_sync.py, docs/cross-sync.md
+- [x] P12.4 Уведомления об ошибках в Rocket.Chat по типам (по образцу P_Mail_Server_console): webhook + alert-сервер RoketBot, дедуп/лимит/повторы, порог уровня, категории ошибок, настройки в app_settings + страница «Настройки», по умолчанию выключено, docs/rocket-chat-alerts.md
+- [x] P12.5 Монитор ресурсов как в RoketBot: services/resource_monitor.py (psutil опционален), `GET /api/system/resources`, страница «Монитор ресурсов» с графиками, раздел [resource_monitor] в config.ini, docs/resource-monitor.md
+- [x] P12.6 Очистка журналов: страница «Журналы» (операции/ошибки/входы, опция «до даты», «Очистить все»), журнал прогонов синхронизации (sync_runs + sync_details), журналы cross-прогонов, живые логи; docs/sync-control.md
+- [x] P12.7 Тесты: test_sync_control.py, test_alerts.py, test_cross_sync.py, test_logs_clear_and_monitor.py; полный unit-набор PASS
+
+## 7.2. Этап 13. Режим lot_rk (LotsRKSyncRun.java) на вкладке MSSQL ↔ MySQL
+
+Дата: 2026-12-12. Выполнено по запросу владельца; подробности в CHANGELOG.md.
+- [x] P13.1 Перенос LotsRKSyncRun.java + SyncLots.JoinData: двустороннее слияние LotRK ↔ ИзвещенияЗаказыНомераИзделий (ключ ID ↔ Код), новые строки в обе стороны, обновление Извещение ↔ КодПартииИзвещенияRQ (+ Use ← Включить) в mySQL, обогащение из таблицы Извещение (LotCode → Code), значения по умолчанию (_Date, Use='0', Notice='', Извещение='0', Protokol_ID='0'), контрольная таблица synctablesrq (Sync_Status=100, Duration, LastSync, Work=false); services/cross_sync.py (_run_lot_rk), docs/cross-sync.md
+- [x] P13.2 API: элементы tables в виде пары {"source", "target"}, параметр lot_rk_options (имена таблиц/ключей/полей, lookup), разные имена таблиц по сторонам (source_table/target_table в журнале)
+- [x] P13.3 Вкладка «MSSQL ↔ MySQL»: режим lot_rk с полями таблиц и галочкой обогащения, живой лог и журнал общие; исправлены синтаксические ошибки CrossSync.jsx (mode/MODE_HINTS[mode]), пересобран dist
+- [x] P13.4 Тесты: 6 unit-тестов lot_rk (двустороннее слияние, идемпотентность, отсутствующая таблица, отсутствующая колонка, без обогащения, контрольная таблица); полный unit-набор PASS
+
+## 7.3. Этап 14. Планировщик перекрестной синхронизации, сопоставление полей (SyncLots.java), ремонт журнала
+
+Дата: 2026-12-12. Выполнено по запросу владельца; подробности в CHANGELOG.md.
+
+- [x] P14.1 Исправление ошибки «no such table: main.sync_runs_legacy» (DELETE в журнале прогонов): миграция статуса stopped больше не переименовывает sync_runs (SQLite переписывал FK sync_details на ..._legacy и оставлял висячую ссылку); безопасный паттерн пересоздания «копия -> перенос -> удаление -> переименование»; автоматический ремонт поврежденных БД (sync_details, остаток sync_runs_legacy) без потери данных; tests/unit/test_init_db.py
+- [x] P14.2 Перекрестная синхронизация в планировщике: тип задания cross_sync (миграция CHECK таблицы jobs безопасным паттерном), валидация payload = телу POST /api/cross-sync/run, прогон run_cross_sync_job - каждая таблица отдельная запись cross_sync_runs и отдельный живой лог; карточка «Запуск по расписанию» на вкладке, тип «Перекрестная (MSSQL ↔ MySQL)» на странице «Задания»
+- [x] P14.3 Режим lot_rk только для пары LotRK ↔ ИзвещенияЗаказыНомераИзделий (ошибка 400 cross_sync_lot_rk_table_only для остальных, проверка и в валидации задания); остальным таблицам MSSQL - стандартные режимы addrows/full/upsert; убрана описательная надпись под заголовком вкладки
+- [x] P14.4 Сопоставление полей по логике SyncLots.java: services/cross_field_map.py - встроенные пары таблиц setTables(), карта LotsFields для LotRK, позиционное слияние getTableFields() (несовпадение числа колонок - откат к именам, как «ОШИБКА Несовпадения полей» в Java), цепочка explicit -> map_table -> builtin -> positional -> by_name; стратегия пишется в живой лог, просмотр без прогона - GET /api/cross-sync/field-map и кнопка «Поля» на вкладке
+- [x] P14.5 Map-таблица с полями в одной из баз (отдельная логика): имя через app_settings cross_sync.field_map_table (по умолчанию TableFields), гибкое распознавание колонок (source/target либо mysql/mssql), фильтр по имени таблицы; карта применяется в прогоне и видна в GET /api/cross-sync/field-map
+- [x] P14.6 Тесты: ремонт миграций (3 теста), jobs cross_sync (8 тестов), ограничение lot_rk и планировщик (4 теста), сопоставление полей (3 теста); полный unit-набор PASS, ruff на измененных файлах чисто, dist пересобран
+
+## 7.4. Этап 15. Исправление «no such table: dbf.<имя>» для MDT и автоимя подключения по файлу
+
+Дата: 2026-12-12. Выполнено по запросу владельца; подробности в CHANGELOG.md.
+
+- [x] P15.1 Исправление ошибки «Ошибка чтения DBF: no such table: dbf.010211-1a4» (файлы 010211-1a4.MDT, 2209253.MDT) при открытии таблицы в гриде, CSV-экспорте и структуре: qualify_table для kind=dbf больше не добавляет псевдобазу «dbf» (list_databases) как префикс-схему - зеркало DBF-адаптера единая SQLite-база без схем; то же чинит доступ в синхронизациях и перекрестной синхронизации; services/sql_dialect.py
+- [x] P15.2 Поддержка префикса псевдобазы dbf. в SQL оператора: strip_dbf_pseudo_schema в DBF-адаптере переписывает "dbf"."x" / dbf."x" / dbf.x в экранированное "x" до передачи в зеркало (строковые литералы не трогаются, dbf.measure.mdt - файловая запись -> таблица «measure», dbf.mdt -> таблица «dbf»); tests/unit/test_dbf_mdt.py
+- [x] P15.3 Автоимя подключения по имени MDT-файла: поле карточки MDT подставляется по имени файла (010211-1a4.MDT -> «010211-1a4») и редактируется оператором; автообновляется при смене файла, пока оператор не ввел свое имя (очистка поля возвращает автоимя); кнопка «Открыть» доступна и без имени
+- [x] P15.4 Числовой индекс при дубликате имени: unique_connection_name в services/connections.py (первый свободный номер, сравнение без учета регистра, до 5 повторов вставки при гонках); применяется при загрузке .dbf/.mdt (вместо суффикса #<uuid>), в POST /api/connections для kind=dbf (вместо ошибки 409) и к загрузкам .mdb; пустое имя для dbf генерируется из folder_path (stem файла или последний сегмент папки)
+- [x] P15.5 Тесты: регрессия read_table с database="dbf" (010211-1a4.MDT), псевдо-схема в select, правила перезаписи, автоимя и индексы (загрузка и API), регистронезависимость дубликата, отказ пустого имени для не-dbf; qualify_table dbf в test_sql_dialect.py; полный unit-набор PASS (436), ruff/black на измененных файлах чисто, dist пересобран
+
+## 7.5. Этап 16. Чтение Access без Access Database Engine и расширения .qcc/.run
+
+Дата: 2026-12-12. Выполнено по запросу владельца; подробности в CHANGELOG.md.
+
+- [x] P16.1 Чистый Python-бэкенд mdb: access-parser в requirements.txt, третий вариант MdbBackend "python"; connect/list_tables/list_columns/get_indexes/read_table_data для файла и режима папки, SELECT через зеркало SQLite, кэш парсеров по файлу, запись запрещена с понятной ошибкой
+- [x] P16.2 Авто-фолбэк бэкенда: detect_mdb_backend("auto") выбирает первый доступный из pyodbc+драйвер Access -> mdbtools -> python (проверки _pyodbc_access_available/_mdbtools_available/_access_parser_available); ранее на Windows всегда выбирался pyodbc, и без Access Engine открытие .mdb падало с «Драйвер pyodbc не установлен...»; явные значения params.mdb_backend (pyodbc/mdbtools/linux/windows/odbc/python/pure/pure-python/access-parser) имеют приоритет
+- [x] P16.3 Нормализация Jet-типов и значений: _jet_column_type (Jet3 0x0A=TEXT/0x0C=MEMO, Jet4 наоборот; VARCHAR(n) с пересчетом длины UTF-16 в символы, фиксированные размеры чисел/дат), _normalize_parser_value (datetime/date -> ISO-строка, Decimal -> float) - безопасные для зеркала SQLite
+- [x] P16.4 Расширения .qcc и .run: единый MDB_FILE_EXTENSIONS (.mdb/.accdb/.qcc/.run) для скана папки, _resolve_folder_ref и загрузки (mdb_upload.ALLOWED_MDB_EXTENSIONS); фронтенд: accept, подписи карточек загрузки и страницы «Настройки»
+- [x] P16.5 API: GET /api/files/mdb/capabilities возвращает карту backends по всем трем бэкендам (доступность, driver, read_write_supported, detail), ключи выбранного бэкенда сохранены для совместимости; limits.allowed_extensions включает .qcc/.run
+- [x] P16.6 Тесты: tests/unit/test_mdb_python_backend.py (типы Jet, нормализация значений, скан расширений, чтение реального Jet4-файла - таблицы/колонки/PK/строки/SELECT, режим папки с .qcc и .run, сценарий Windows без Access Engine -> авто-фолбэк, понятная ошибка без access-parser, загрузка .qcc/.run и отказ .txt); обновлены test_mdb_adapter.py (mdbtools выбирается явно для проверки ошибки) и test_mdb_windows_pyodbc.py (цепочка авто-фолбэка и приоритет явного выбора); полный unit-набор PASS (446), dist пересобран
+
+## 7.6. Этап 17. No such table для MDB, автоимя mdb-подключения и ручное удаление с файлами
+
+Дата: 2026-12-12. Выполнено по запросу владельца; подробности в CHANGELOG.md.
+
+- [x] P17.1 Исправление ошибки «Ошибка чтения MDB: no such table: mdb.<имя>» при открытии таблицы загруженного .mdb в гриде, CSV-экспорте и структуре: qualify_table для kind=mdb не добавляет псевдобазу «mdb» (list_databases одиночного файла) как префикс-схему - зеркало SQLite MdbAdapter единая база без схем; в режиме папки схема-файл Access (.mdb/.accdb/.qcc/.run) остается префиксом (каждый файл - ATTACH-схема зеркала); то же чинит фильтры, поиск, изменения строк и синхронизации; services/sql_dialect.py
+- [x] P17.2 Автоимя mdb-подключения по имени файла с числовым индексом при дубликате (Этап 17): поле карточки загрузки Access подставляется по имени файла (sales.mdb - «sales») и редактируется оператором; автообновляется при смене файла, пока оператор не ввел свое имя (очистка поля возвращает автоимя); сообщение после загрузки подсказывает про добавленный индекс; серверная логика (автоимя, индекс, имя оператора) уже была готова из Этапа 15 - изменен только Files.jsx
+- [x] P17.3 Ручное удаление файловых подключений вместе с загруженными файлами: кнопка «Удалить» в списке файловых источников (dbf/mdb) и удаление в «Настройках» убирают и файл из upload_dir (раньше файл оставался навсегда - его не трогала даже плановая очистка staging); удаляется только файл, загруженный через форму (маркер params.original_filename), не Referenced другим подключением; серверные пути и staging не затрагиваются; DELETE /api/connections/{id} возвращает 200 с итогом (id, name, kind, file_path, file_deleted, freed_bytes) вместо 204; services/connections.py, api/connections.py, models/connections.py
+- [x] P17.4 Исправление журналирования удаления подключения: событие connection_delete писалось после удаления записи и молча терялось из-за внешнего ключа operation_log.connection_id; теперь connection_id передается в details, факт удаления попадает в журнал с итогом по файлу
+- [x] P17.5 Тесты: регрессия read_table с database="mdb" и qualify_table mdb (псевдобаза и режим папки) в test_sql_dialect.py и test_mdb_python_backend.py; автоимя, числовой индекс и удаление файла при ручном delete в test_mdb_upload.py; ответ DELETE в test_connections_api.py; полный unit-набор PASS (452), dist пересобран
+
+## 7.7. Этап 18. Мост «файл ↔ БД»: запись открытого файла в MySQL и таблицы MySQL в файл, живой лог и журнал с очисткой
+
+Дата: 2026-12-11. Выполнено по запросу владельца; паттерны - Main/src/java/servlets/SyncFiles (MdtWrite, WriteRunsFiles, Files.dbWrite, CSVWrite, DBFWrite).
+
+- [x] P18.1 Сервис services/file_bridge.py: прогон file_to_db (таблица открытого файла .dbf/.mdt или staging SQLite -> таблица MySQL, пакеты по 500 строк, одна транзакция, откат при сбое, режимы replace/append, автосоздание таблицы приемника по колонкам источника через map_type_for_create) и db_to_file (таблица MySQL -> новый .dbf в bridge_dir, поля DBF по семействам типов, пакетная выгрузка, автоматическое dbf-подключение к результату)
+- [x] P18.2 Живой лог моста: строки прогона в LIVE_LOG_STORE (под-вкладка = прогон) + трансляция ws_events событиями bridge_log; фазы start/prepare/schema/writing/finish, уровни info/warning/error, статистика в строках прогона
+- [x] P18.3 Журнал прогонов bridge_runs (docs/schema.sql): направление, режим, подключения, таблицы, пользователь, статистика, итоговый статус, путь файла; очистка журнала с сохранением выполняющихся прогонов; удаление одного завершенного прогона
+- [x] P18.4 REST API api/file_bridge.py: POST /api/file-bridge/file-to-db и /db-to-file (202, фоновый поток, страховка статуса running), POST /runs/{id}/stop + GET /runs/running (остановка между пакетами), GET/DELETE /runs и /runs/{id} (журнал), GET/DELETE /live-logs и /live-logs/{id} (живой лог с очисткой); проверки подключений до регистрации прогона (внешний ключ bridge_runs)
+- [x] P18.5 Фронтенд: вкладка «Файл ↔ БД» (Layout, App, api/fileBridge.js, pages/FileBridge.jsx) с под-вкладками «Запуск» (две формы: файл->БД и БД->файл), «Живой лог» (фильтры уровней, поиск, автопрокрутка, Live-переключатель, кнопки «Очистить»/«Очистить все логи»/«Скачать .log»/«Остановить», WS-события bridge_log) и «Журнал» (таблица прогонов, «Очистить журнал», «Удалить» по прогону)
+- [x] P18.6 Конфигурация: bridge_dir (data/bridge) в Settings, config.ini.example [files], .env.example; CHANGELOG, user-guide
+- [x] P18.7 Тесты tests/unit/test_file_bridge.py: жизненный цикл журнала, очистка с сохранением running, REST (журнал, живой лог, догрузка after_seq, 404), полный прогон движка (dbf->sqlite-приемник: создание таблицы, replace/append, статистика, журнал), отклонение неверного вида приемника, фоновый REST-запуск с ожиданием статуса; полный unit-набор PASS (454), dist пересобран, UI проверен headless-браузером (вкладка, под-вкладки, кнопки очистки)
+
+## 7.8. Этап 19. Драйверная запись файлов установок: KH7700/TTS100/W2200/Saunders, имена таблиц оператора, files/saunders/Run_files/MS_Files
+
+Дата: 2026-12-12. Выполнено по запросу владельца; драйверы перенесены из Main/src/java/servlets/SyncFiles (DBFWrite, MDTWrite_1, WriteRunsW2200, MdbWrite, WriteDataFiles.dbWrite/FilesUpdate/WriteToMSFiles).
+
+- [x] P19.1 Каталог драйверов services/driver_write.py: kh7700 (.dbf -> таблица KH7700), tts100 (.mdt читается как DBF -> TTS100), w2200 (.mdb, 7 таблиц NPK2ServerConstants.W2200Tables -> Runs_<имя> + Runs_ID), saunders (.mdb, 6 таблиц MdbWrite -> crystal data/configuration/post process data/setup data/setup file headers/temperature table); имена таблиц по умолчанию - как в Main, переопределяются оператором (table_overrides, пустое поле = умолчание)
+- [x] P19.2 Прогон драйвера: чтение строк источника пакетами, метаданные файла в каждой строке (addFilesData: FileName/FileSize/File_ID/File_MD5/M_Type/Machine), автосоздание несуществующих таблиц по колонкам образца (аналог SaveIntoBase.create), у W2200 удаление строк прогона перед вставкой (sav.delete Runs_ID); остановка между пакетами (stop_event)
+- [x] P19.3 Служебные записи как в Main: files (WriteBD=1 - FilesUpdate, вставка при отсутствии строки), saunders (dbWrite: FileName/Size/Machine/File_ID/Date), Run_files для W2200 (UpdateTable: MD5/Size/Date), MS_Files для KH7700/TTS100 (zip-копия данных, WriteToMSFiles); имена этих таблиц тоже редактируются оператором
+- [x] P19.4 Живой лог и журнал с очисткой: LIVE_LOG_STORE + ws_events (bridge_log с driver_run_id; фронтенд слушает те же события), REST GET/DELETE /api/driver-write/live-logs[/{id}]; журнал driver_runs (docs/schema.sql) с REST GET/DELETE /api/driver-write/runs[/{id}], очистка с сохранением выполняющихся прогонов
+- [x] P19.5 REST API api/driver_write.py: GET /drivers и /drivers/{key}/tables (каталог с именами по умолчанию), POST /run (202, фоновый поток, проверки подключений до регистрации прогона), POST /runs/{id}/stop, GET /runs/running; роутер зарегистрирован в main.py
+- [x] P19.6 Фронтенд: вкладка «Запись файлов» (Layout/App/api/driverWrite.js/pages/DriverWrite.jsx): под-вкладки «Запуск» (драйвер, файл-источник, сервер MySQL/sqlite, поля переопределения имен таблиц с плейсхолдерами-умолчаниями), «Живой лог» (фильтры, поиск, автопрокрутка, Live, Очистить/Очистить все/Остановить/Скачать .log), «Журнал» (таблица прогонов, Очистить журнал, Удалить прогон)
+- [x] P19.7 Тесты tests/unit/test_driver_write.py: каталог драйверов и REST таблиц, журнал с очисткой и удалением, полный прогон KH7700 на sqlite-приемнике (переопределение имен, метаданные в строках, saunders/files/MS_Files содержимое), фоновый REST-запуск TTS100 с ожиданием статуса, ошибки параметров (неизвестный драйвер 400, несуществующие подключения 404, неверный вид источника). Полный unit-набор PASS (461), dist пересобран, UI проверен headless-браузером
+
+## 7.10. Этап 22. MSSQL без Microsoft ODBC Driver (pymssql) и создание новой БД SQLite в указанной папке
+
+Дата: 2026-12-12. Выполнено по запросу владельца: при подключении к MSSQL без установленного системного ODBC-драйвера соединение падало с ошибкой «Драйвер pyodbc не установлен. Установите pyodbc и Microsoft ODBC Driver 18.»; нужна работа MSSQL без ODBC и возможность создать новую БД SQLite сразу в нужной папке.
+
+- [x] P22.1 Адаптер MSSQL (app/db/adapters/mssql.py): драйвер по умолчанию - pymssql (протокол TDS, FreeTDS внутри пакета), Microsoft ODBC Driver 18 не нужен ни в Linux, ни в Windows; params.driver_backend = "pyodbc" выбирает прежний ODBC-драйвер опционально; шифрование обязательно по умолчанию (encryption=require, аналог Encrypt=yes у ODBC Driver 18), params.encryption (off/request/default/require) и params.tds_version для старых серверов
+- [x] P22.2 qmark-плейсхолдеры (?): подставляются в запрос литералами вне строк и комментариев (client-side, как у самого pymssql); формат pyformat драйвера не используется - % в тексте запроса (LIKE '50%', FORMAT) ломал бы его подстановку, а %% не раскодируется обратно; защита от частичной подстановки (число ? = числу параметров); типы: None/bool/int/float/Decimal/date/datetime/строки с удвоением кавычек и N'...'
+- [x] P22.3 Различия драйверов: autocommit у pymssql - метод (транзакции: autocommit(False) -> commit()/rollback() -> autocommit(True); commit при включенном autocommit - тихий no-op), query_timeout на внутреннем _mssql-соединении, отмена - attention-пакет TDS (conn._conn.cancel()), cursor.execute() возвращает None (fetch на курсоре); у pyodbc - прежнее поведение (свойство autocommit, conn.timeout, cursor.cancel())
+- [x] P22.4 requirements.txt: pymssql>=2.2 в основных зависимостях; pyodbc убран (комментарий: опционально через params.driver_backend)
+- [x] P22.5 Создание новой БД SQLite в выбранной папке: params.create_new + params.new_db_name - подключение работает с папкой (folder_path), файл БД создается в ней (расширение .db при отсутствии), имя не может содержать путь (sqlite_invalid_db_name), файл уникален (sqlite_file_exists); новая база сразу видна в дереве отдельной базой (режим папки P11.1 подхватывает файлы на ходу)
+- [x] P22.6 Создание нового файла БД в режиме одного файла (Этап 20): недостающие каталоги в пути создаются автоматически (mkdir parents=True), файл без расширения получает .db; убрана ошибка sqlite_folder_missing
+- [x] P22.7 Обозреватель файловой системы сервера: режим browse sqlite_files (GET /api/files/browse?mode=sqlite_files - папки и файлы .db/.sqlite/.sqlite3/.db3); кнопка «Выбрать…» в форме подключения Настроек для sqlite/mdb/dbf (FileSystemBrowser в Settings.jsx, режим sqlite_files поддержан в компоненте)
+- [x] P22.8 Фронтенд «Настройки»: для sqlite в режиме папки - галочка «Создать новую БД в этой папке» и поле имени файла; подсказки обновлены; dist пересобран
+- [x] P22.9 Тесты: test_mssql_adapter.py переписан (подстановка литералов с O'Brien/%/кириллицей, строки/комментарии не трогаются, несоответствие числа параметров, оба бэкенда, транзакции pymssql/pyodbc, cancel/timeout, connect-аргументы); test_sqlite_create_connection.py (создание в папке + квалифицированные имена файл.таблица, ошибки имени/дубликата, автокаталоги и расширение .db, browse sqlite_files в test_dbf_mdt.py); интеграционный тест - TEST_MSSQL_DRIVER (pymssql по умолчанию, pyodbc опционально) с проверкой спецсимволов в данных. Полный unit-набор PASS (521), README/user-guide/CHANGELOG обновлены
+
+## 7.11. Этап 25. Экспорт таблиц в XLSX, экспорт и удаление файлов измерений
+
+Дата: 2026-12-13. Выполнено по запросу владельца (задачи 5, 6, 6.1):
+в редакторе таблиц нужен экспорт в xlsx; во вкладке «Файлы измерений» -
+экспорт одного выбранного файла в формате его установки (KH7700 .dbf,
+TTS-100 .mdt, W2200 .mdb - несколько таблиц), без полей, добавленных при
+записи в MySQL; удаление всех данных выбранного файла из БД с жесткой
+привязкой к File_ID (имена файлов могут совпадать).
+
+- [x] P25.1 Экспорт таблицы в XLSX: services/tables.export_table_xlsx +
+      POST /api/connections/{id}/export/xlsx, кнопка «Экспорт в XLSX»
+      рядом с CSV в Tables.jsx (та же выборка: сортировка/фильтры/поиск,
+      лимит 200 000 строк), журнал table_export_xlsx
+- [x] P25.2 Сервис native_export.py: карты нативных форматов
+      (kh7700/transat/saunders) и служебных колонок записи (addFilesData
+      Этапа 19); писатель DBF/MDT (dbf, cp1251, имена полей <=10 символов
+      с уникализацией, размеры C(n) по данным); писатель MDB через
+      Jackcess (tools/mdb-writer: jar + MdbWriter.class, Java 11+):
+      типы Long/Short/BigInt/Double/Boolean/Date/Text/Memo/OLE, длина Text
+      по данным, >255 - Memo; даты ISO и dd.MM.yyyy
+- [x] P25.3 Экспорт файла: measure_files.export_file_native - данные
+      только выбранного файла по File_ID из таблиц его типа установки
+      (для w2200 - 6 таблиц Saunders с именами исходного Access;
+      архивный файл читается из <таблица>_archive), без служебных полей;
+      имя файла из журнала + расширение формата; ТЧХ2200 и неизвестные
+      типы - понятная ошибка 400. REST: POST
+      /api/measure-files/{id}/files/{file_id}/export-native; UI-кнопка в
+      карточке файла; ошибки из blob читаются и показываются
+- [x] P25.4 Удаление данных файла: measure_files.delete_file_data -
+      строго по File_ID: таблицы данных (основные и архивные, все 6
+      Saunders для w2200, TTS100+transat для tts100, msk_name/RunId для
+      ТЧХ2200), MS_Files, files.ID, saunders - последней; read_only и
+      роль ниже editor не допускаются. REST: DELETE
+      /api/measure-files/{id}/files/{file_id}; подтверждение в UI с
+      перечислением затрагиваемых таблиц; ответ со счетчиками по таблицам
+- [x] P25.5 Инфраструктура mdb-writer: backend/tools/mdb-writer
+      (MdbWriter.java + .class + lib/jackcess-4.0.5.jar,
+      commons-lang3-3.14.0.jar, commons-logging-1.3.1.jar, Apache
+      License 2.0); проверка готовности (java, jar, класс) с ошибкой 503 и
+      подсказкой; Dockerfile: default-jre-headless + COPY tools;
+      release.yml: копирование tools/ рядом с exe; FROZEN-путь к каталогу
+      инструмента
+- [x] P25.6 Тесты: unit/test_measure_files_native.py (dbf/mdt без
+      служебных полей, mdb читается обратно access-parser'ом с
+      восстановленными именами таблиц Access, одноименные файлы разных
+      установок, 400/404/403, удаление по File_ID всех таблиц Saunders,
+      ТЧХ2200 по msk/RunId, skip mdb при отсутствии java);
+      test_table_export.py - XLSX (выборка, лист, журнал). Полный
+      unit-набор PASS (559+), ruff и black чистые (попутно исправлены
+      имевшиеся F401/B904/black в create_table.py, sync_engine.py и 3
+      тестах Этапов 22-24, из-за которых ветка падала в CI)
+- [x] P25.7 Документация: user-guide (пункт меню, раздел 6.3 «Файлы
+      измерений», XLSX в разделе 4), CHANGELOG (Этап 25), PLAN 1.15, dist
+      пересобран
+
+## 7.12. Этап 26. Автокоррекция типов колонок приемника (rowversion MSSQL -> MySQL)
+
+Дата: 2026-12-13. Выполнено по запросу владельца: при синхронизации MSSQL
+-> MySQL таблиц с колонкой типа timestamp (msk_rk.upsize_ts, значения вида
+0x00000000036922C3) прогон падал ошибкой «(1366, Incorrect string value:
+'\xEF\xBF\xBD')» - ни TIMESTAMP, ни VARCHAR(100) в приемнике не
+подходили; в идеале тип колонки приемника должен меняться автоматически при
+первичной проверке колонок.
+
+- [x] P26.1 MSSQL TIMESTAMP (rowversion) - бинарное семейство: адаптер mssql
+      помечает колонки data_type=rowversion, rowversion добавлен в
+      _BINARY_TYPES (values.py); MySQL TIMESTAMP остается datetime
+- [x] P26.2 Автокоррекция при первичной проверке колонок (sync_engine):
+      column_type_fixes/apply_column_type_fixes - бинарный источник в
+      не-бинарную колонку приемника меняется ALTER-ом до переноса данных
+      (MySQL MODIFY COLUMN / MSSQL ALTER COLUMN / Db2 SET DATA TYPE;
+      NULL/NOT NULL сохраняется); SQLite и файловые форматы пропускаются;
+      журнал прогона (fix_column), живой лог, статистика
+      fixed_columns/would_fix_columns, опция options.auto_fix_types
+      (включена по умолчанию)
+- [x] P26.3 Маппинг binary с длиной: map_type_for_create - varbinary(n)/
+      rowversion с длиной <=8000 -> VARBINARY(n) вместо BLOB (создание
+      таблиц приемника, автосоздание колонок, синхронизация баз)
+- [x] P26.4 Байты вне UTF-8 -> hex-строка: convert_value для bytes в
+      текстовую колонку (корректный UTF-8 остается текстом) - без
+      символов-заменителей U+FFFD, которые MySQL отклонял ошибкой 1366;
+      действует и в перекрестной синхронизации
+- [x] P26.5 UI: флажок «Автоматически исправлять тип несовместимых
+      колонок приемника» в мастере, пункт «Несовместимые типы будут
+      исправлены автоматически» в отчете сравнения структур
+      (would_fix_columns)
+- [x] P26.6 Тесты: test_sync_convert.py (rowversion -> VARBINARY(8),
+      hex-запись вместо U+FFFD, ALTER-синтаксис диалектов),
+      test_sync_engine.py (автофикс MySQL-приемника с обновлением
+      метаданных карты, не-бинарные источники не трогаются, SQLite
+      пропускается, BLOB -> TEXT хранится hex), test_mssql_adapter.py
+      (TIMESTAMP -> rowversion); полный unit-набор PASS (575)
+- [x] P26.7 Документация: README (синхронизация), user-guide раздел 8,
+      CHANGELOG (Этап 26), PLAN 1.16, dist пересобран
+
+## 7.13. Этап 27. Экспорт ТЧХ2200 при составном PRIMARY KEY в таблице данных
+
+Дата: 2026-12-13. Выполнено по запросу владельца: экспорт файла ТЧХ2200 в
+SQLite (.db, «Экспорт в формат установки» на вкладке «Файлы измерений»)
+падал ошибкой «sqlite3.OperationalError: table "Measurement" has more
+than one primary key» (POST /api/measure-files/1/files/115872/
+export-native), если таблица данных tch2200_measurement_data имеет
+составной первичный ключ - как в рабочей MySQL координатора.
+
+- [x] P27.1 Причина: адаптер MySQL помечает primary_key=True каждую
+      колонку составного ключа (KEY='PRI'); флаги попадали в чанк
+      Measurement рядом с суррогатным Id - CREATE TABLE получал два и
+      более инлайновых PRIMARY KEY, что SQLite не допускает
+- [x] P27.2 Флаги PK колонок БД не переносятся в файл установки:
+      measure_files._strip_pk при сборке чанков ТЧХ2200 (ключ таблиц
+      файла установки - суррогатный Id, колонки-члены ключа БД - данные)
+- [x] P27.3 Составной ключ в сборщике SQLite (native_export.
+      export_tables_to_sqlite_bytes): несколько primary_key=True ->
+      табличное ограничение PRIMARY KEY ("a", "b"); единственная ключевая
+      колонка остается инлайн (для INTEGER - rowid-алиас)
+- [x] P27.4 Тесты: test_measure_files_native.py
+      (test_native_export_tch2200_composite_pk - полный сценарий ошибки на
+      таблице с PRIMARY KEY (ID, RunId), test_sqlite_export_composite_
+      primary_key - табличное ограничение в сборщике); без фикса тест
+      падает той же ошибкой, с фиксом - PASS
+- [x] P27.5 Документация: CHANGELOG (Этап 27), PLAN 1.17
+
+## 7.14. Задачи 7-9: сортировка журнала по File_ID, чистка вкладки «Настройки», разблокировка и проверка доступности Rocket.Chat
+
+Дата: 2026-12-13. Выполнены по запросу владельца задачи 7, 8, 9.
+
+- [x] P7.1 Задача 7 - сортировка журнала файлов установок по File_ID:
+      API sort_order=asc|desc (GET /api/measure-files/{id}/files,
+      недопустимое значение - 422), по умолчанию desc - как раньше;
+      заголовок «File_ID» - кнопка с направлением (▼/▲), порядок
+      действует при пагинации и фильтрации
+- [x] P7.2 Тест: test_file_list_sort_order (прямой/обратный порядок,
+      пагинация, фильтр, 422)
+- [x] P8.1 Задача 8 - с вкладки «Настройки» (раздел Rocket.Chat) убрана
+      фраза о режимах доставки сообщений об ошибках
+- [x] P9.1 Задача 9 - поля настроек Rocket.Chat разблокированы: isAdmin
+      вычисляется из user.role (раньше читалось несуществующее поле из
+      useAuth() - поля были disabled даже для администратора)
+- [x] P9.2 Проверка доступности сервера чата: POST /api/alerts/check
+      (admin) + кнопка «Проверить доступность»; любой HTTP-ответ
+      (включая 4xx/5xx) - сервер доступен, ошибка соединения/таймаут -
+      недоступен; сообщение в чат не отправляется
+- [x] P9.3 Тесты: check_server_availability (ответ / HTTP-ошибка /
+      нет соединения / таймаут / некорректный URL) и REST /api/alerts/check
+- [x] P9.4 Документация: CHANGELOG (задачи 7-9), user-guide 6.3 и
+      rocket-chat-alerts.md, README, PLAN 1.18, dist пересобран
+
 ## 8. Порядок работы и отметки выполнения
 
 1. Этапы выполняются по порядку от 0 до 10. Внутри этапа порядок свободный, кроме зависимостей: адаптеры (Этап 1) раньше режимов (Этапы 2-6).
@@ -346,3 +593,468 @@ README.md
 docker-compose.yml
 CHANGELOG.md
 ```
+
+## 7.14. Этап 28. Конвертация форматов файлов: конвертер и экспорт из БД в желаемом формате
+
+Дата: 2026-12-13. Паттерн: обработка Temperature_Measure (DashBoard_New) -
+данные файла любой установки приводятся к единому представлению таблиц и
+сохраняются в нужном формате; здесь то же преобразование делает сервер.
+
+- [x] P28.1 Сервис services/file_convert.py: читатели (.dbf/.mdt через dbf
+      с кодировками cp866/cp1251, .mdb/.accdb/.qcc/.run через access-parser,
+      .db/.sqlite через sqlite3, .csv с автоопределением разделителя,
+      .xlsx по листам, .json двух видов) + писатели (csv/xlsx/json/sqlite/
+      dbf/mdt/mdb) поверх native_export.py и export.py; промежуточное
+      представление ConvertTable; вывод типов колонок по данным
+- [x] P28.2 REST API /api/file-convert: GET /formats (каталог форматов,
+      готовность MDB-писателя) и POST (multipart-загрузка, лимит размера,
+      кодировка DBF/MDT, audit-журнал); регистрация роутера в main.py
+- [x] P28.3 Экспорт из БД в желаемом формате: export_file_native -
+      format=dbf/mdt/mdb/sqlite/csv/xlsx/json для файла любой установки
+      (включая ТЧХ2200), native - прежнее поведение; EXPORT_FILE_FORMATS;
+      модель MeasureFileNativeExportRequest.format расширяет Literal
+- [x] P28.4 Фронтенд: страница «Конвертер файлов» (FileConverter.jsx,
+      drag&drop, кодировка, целевой формат, скачивание результата),
+      роут /file-convert и пункт меню; форматы в «Файлах измерений»
+      (MeasurementFiles.jsx, FORMAT_EXTENSIONS), api/fileConvert.js
+- [x] P28.5 Тесты: unit/test_file_convert.py (24) + блок «Этап 28» в
+      unit/test_measure_files_native.py (8); полный прогон 621 тест
+- [x] P28.6 Документация: docs/file-conversion.md, README (возможности +
+      таблица документации), CHANGELOG (Этап 28), PLAN 1.19
+
+## 7.15. Этап 29. Изменение структуры таблиц в дизайнере + SQL-скрипт
+
+Дата: 2026-12-14. Источник: задача 18 владельца - редактирование структуры
+таблиц на вкладке создания и SQL-скрипт создания таблицы в буфер или файл.
+
+- [x] P29.1 Сервис services/alter_table.py: diff целевой структуры с текущей
+      по метаданным (тип нормализуется, NULL/флаг PK); генерация ALTER под
+      диалект (ADD/DROP COLUMN, MODIFY/ALTER COLUMN, RENAME TO / sp_rename /
+      RENAME TABLE); операторы выполняются одной транзакцией; dry_run;
+      проверки платформенных ограничений (PK у существующей колонки, AI в
+      существующую таблицу, NOT NULL без DEFAULT, тип в SQLite)
+- [x] P29.2 REST API: POST /connections/{id}/alter-table (editor, журнал
+      table_alter), POST /connections/{id}/ddl-preview (viewer, сборка
+      CREATE TABLE без выполнения); models/table_designer.py
+- [x] P29.3 validate_columns: параметр require_primary_key=false для
+      редактирования таблиц без первичного ключа
+- [x] P29.4 Фронтенд: CreateTable.jsx в двух режимах («Создать таблицу» /
+      «Изменить существующую»): загрузка структуры в редактор
+      (baseTypeFromSqlType, stripDefaultQuotes, автоинкремент по DDL),
+      предпросмотр/применение операторов, блок SQL-скрипта («В буфер» с
+      запасными вариантами копирования, «Скачать .sql»); api/tableDesigner.js
+- [x] P29.5 Тесты: unit/test_alter_table.py (13 сценариев: добавление,
+      удаление, переименование, dry_run, без изменений, отказы, таблица без
+      PK, предпросмотр DDL)
+- [x] P29.6 Документация: docs/table-designer.md, README, user-guide 4.1,
+      CHANGELOG (Этап 29), PLAN 1.20
+
+## 7.16. Этап 30. Запись структуры таблиц в таблицу БД
+
+Дата: 2026-12-14. Источник: задача 19 владельца - записывать структуру
+выделенных таблиц с данными или нет в указанную таблицу БД (sql_db_tables),
+источник и приёмник в разных БД.
+
+- [x] P30.1 Сервис services/table_archive.py: collect_archived_table (DDL +
+      INSERT-операторы данных диалекта источника, лимит max_rows) и
+      write_archive (проверка/автосоздание таблицы-приёмника, режимы
+      replace/append, запись одной транзакцией через параметры, экранирование
+      зарезервированных имен колонок Name/Create/Data)
+- [x] P30.2 REST API POST /api/table-archive/save (editor, видимость всех
+      подключений тела, журнал table_archive_write); models/table_archive.py;
+      регистрация роутера в main.py
+- [x] P30.3 Фронтенд: диалог «Записать таблицы в БД» на странице «Таблицы»
+      (TableArchiveDialog.jsx): выбор открытых таблиц, «с данными» для каждой,
+      подключение/база/таблица приёмника, режимы, автосоздание; api/tableArchive.js
+- [x] P30.4 Тесты: unit/test_table_archive.py (7 сценариев: структура с
+      данными кросс-БД, без данных, несколько таблиц + replace, автосоздание,
+      отсутствие приёмника, несовместимая структура, отсутствующий источник)
+- [x] P30.5 Документация: docs/table-designer.md, README, user-guide 4,
+      CHANGELOG (Этап 30), PLAN 1.20
+
+## 7.17. Этап 31. Мульти-вкладки таблиц и сохранение состояния редактора
+
+Дата: 2026-12-14. Источник: задача 20 владельца - открывать несколько таблиц
+на одной странице (в идеале с разных источников), сохранять состояние
+редактора (фильтры, сортировка, открытые таблицы) при уходе со вкладки.
+
+- [x] P31.1 Состояние открытых таблиц: state/table-selection.jsx - список
+      вкладок (tabs) с активной вкладкой и снапшотами редакторов
+      (snapshots); совместимость старого API (selection/selectTable)
+- [x] P31.2 Редактор таблицы как компонент components/TableEditor.jsx:
+      собственные колонки/строки/фильтры/сортировка/поиск/несохраненные
+      правки; снапшот в провайдер при размонтировании и восстановление при
+      возврате на страницу в той же сессии (без перезагрузки с сервера)
+- [x] P31.3 Страница «Таблицы» (pages/Tables.jsx): панель мини-вкладок (имя
+      таблицы + бейдж подключения, «✕» закрытие, «Закрыть все»), все
+      редакторы смонтированы, неактивные скрыты классом d-none
+      (display:none !important) - переключение без перезагрузки
+- [x] P31.4 Дерево (ConnectionTree.jsx): выбор таблицы открывает вкладку
+      (актуализация метаинформации при повторном открытии), маркер открытых
+      таблиц (.open-dot в tree.css), активная вкладка подсвечивается
+- [x] P31.5 Документация: docs/table-designer.md (мульти-вкладки и сохранение
+      состояния), README, user-guide 4, CHANGELOG (Этап 31), PLAN 1.20;
+      dist пересобран
+- [x] P31.6 Баг-фикс (задача 21, PLAN 1.23): при 3+ открытых таблицах
+      элементы редакторов накладывались друг на друга - Bootstrap-класс
+      d-flex (display:flex !important) перебивал инлайновый display:none
+      неактивных вкладок, все редакторы оставались видимыми и делили высоту
+      контейнера. Видимость переключается только классами d-flex/d-none,
+      состояние скрытых вкладок сохраняется, AG Grid при показе вкладки
+      отрисовывает строки сам; CHANGELOG, table-designer.md 3.2, dist
+      пересобран
+
+## 7.18. Этап 32. Архив спецификаций: перенос выбранных строк specification
+
+Дата: 2026-12-14. Источник: задача 14 владельца - архив спецификаций
+(specification) по образцу Transat_Archive (логика добавления файлов
+установок в архив), но в архив идут только выбранные спецификации.
+
+- [x] P32.1 Универсальный движок services/row_archive.py: пары
+      «основная -> архивная» таблица, автоопределение колонки-ключа
+      (единственный PK, иначе ID) или явная key_column, предпросмотр
+      карточек строк (ключ + до 5 колонок-меток), перенос строк по
+      выбранным ключам (INSERT ... SELECT + DELETE, колонка-счетчик
+      ID/RecordID приемника не переносится - как drop_str в
+      Transat_Archive), одна строка - одна транзакция, auto_create
+      приемника по образцу источника, dry_run, дедупликация пар
+- [x] P32.2 Пресет services/spec_archive.py (пара specification ->
+      specification_archive, имена переопределяются tables) +
+      models/spec_archive.py + REST API /api/spec-archive/{id}/
+      preview|archive|restore (editor, видимость подключения, журнал
+      spec_archive_archive/restore); регистрация роутера в main.py
+- [x] P32.3 Фронтенд: страница «Архив спецификаций» (pages/SpecArchive.jsx):
+      подключение/база, редактируемые имена таблиц и ключа, направление
+      архив/возврат, предпросмотр с галочками и «выбрать все», пробный
+      прогон и прогон с итогами по строкам, auto_create и stop_on_error;
+      api/specArchive.js, маршрут /spec-archive, вкладка сайдбара
+- [x] P32.4 Тесты: unit/test_spec_archive.py (13 сценариев: предпросмотр с
+      авто-ключом и возвратом из архива, пустой архив, перенос выбранных,
+      dry_run, возврат, auto_create, отсутствие приемника с откатом и
+      error_log, read_only, пустой выбор, неверный ключ, отсутствие
+      основной таблицы, пользовательские имена таблиц)
+- [x] P32.5 Документация: docs/spec-archive.md, README, user-guide 6.6,
+      CHANGELOG (Этап 32), PLAN 1.21; dist пересобран
+
+## 7.19. Этап 33. Архив ПСИ | Протоколы: выбранные протоколы psidata/psidatatemp
+
+Дата: 2026-12-14. Источник: задача 15 владельца - архив ПСИ | Протоколы
+(таблицы для архивирования psidata | psidatatemp, логика похожая на
+Transat_Archive), в новую ветку feat/psi-archive.
+
+- [x] P33.1 Пресет services/psi_archive.py на движке row_archive (Этап
+      32): пары psidata -> psidata_archive и psidatatemp ->
+      psidatatemp_archive (имена переопределяются tables), протокол =
+      строка psidata + связанные строки psidatatemp по одному ключу
+- [x] P33.2 Автоопределение ключа протокола: явная key_column; единственный
+      PK psidata, если не счетчик; общий естественный ключ обеих таблиц
+      (ProtNum/ProtocolNum/Protocol/Number/Num/File_ID); иначе PK/ID
+- [x] P33.3 models/psi_archive.py + REST API /api/psi-archive/{id}/
+      preview|archive|restore (editor, видимость подключения, журнал
+      psi_archive_archive/restore); регистрация роутера в main.py
+- [x] P33.4 Фронтенд: страница «Архив ПСИ | Протоколы» (pages/PsiArchive.jsx):
+      подключение/база, редактируемые имена четырех таблиц и ключа,
+      направление архив/возврат, предпросмотр с галочками и «выбрать
+      все», пробный прогон и прогон с итогами по протоколам, auto_create
+      и stop_on_error; api/psiArchive.js, маршрут /psi-archive, вкладка
+      сайдбара
+- [x] P33.5 Тесты: unit/test_psi_archive.py (11 сценариев: предпросмотр с
+      авто-ключом ProtNum, перенос обеих таблиц по ключу, протокол без
+      строк temp, dry_run, возврат, таблица без ключа пропускается,
+      auto_create обеих таблиц, отсутствие приемников с откатом и
+      error_log, read_only, пустой архив, пользовательские имена)
+- [x] P33.6 Документация: docs/psi-archive.md, README, user-guide 6.7,
+      CHANGELOG (Этап 33), PLAN 1.22; dist пересобран
+
+## 7.20. Этап 34. Серверы приложений (HTTP): скачивание zip-архивов и подключение как источников
+
+Дата: 2026-12-15. Источник: задача 17 владельца - добавить серверы
+Application (Http) на панели настроек, по списку таблицы Files получать
+выбранный файл с HTTP-сервера (Main/ArchiveFiles.jsp), скачивать,
+распаковывать (zip), подключать как источник данных и проверять наличие
+файла в выбранной БД; ветка feat/table-designer.
+
+- [x] P34.1 Служебная таблица http_servers (schema.sql): название, base_url,
+      токен (Fernet), таймаут; CRUD-сервис services/http_servers.py с
+      проверкой адреса http(s)://хост и маскировкой токена
+- [x] P34.2 Проверка доступности (urllib, как задача 9): любой HTTP-ответ =
+      доступность; для формы (до сохранения) и сохраненного сервера
+- [x] P34.3 Список файлов из таблицы Files выбранной БД (колонки по факту:
+      ID/File_ID, Name, dater/Date, Size, Machine, Path, Archive), поиск
+      по названию, сортировка и пагинация; ссылка <base_url>/<Path>/<Name>
+      (как NPK2ServerConstants.FTP_PATH в ArchiveFiles.jsp)
+- [x] P34.4 Проверка «есть ли файл в выбранной БД»: журнал saunders и
+      таблица files по имени и File_ID (как Analyze_Data),
+      отсутствующие таблицы пропускаются; кнопка «Проверить в БД» и
+      автоматическая проверка при скачивании (db_check)
+- [x] P34.5 Скачивание с лимитами как у загрузки .mdb (размер, резерв места,
+      атомарная запись в downloads_dir), безопасная распаковка (zip-slip,
+      zip-бомба), авто-регистрация источников только на чтение (.db -
+      SQLite, .dbf/.mdt - DBF, .mdb/.accdb/.qcc/.run - Access) с удалением
+      файла вместе с подключением (downloads_dir в
+      _uploaded_connection_file)
+- [x] P34.6 REST API /api/http-servers (models/http_servers.py,
+      api/http_servers.py, регистрация в main.py): CRUD + /test (admin),
+      /files + /check-file (viewer, видимость подключения), /{id}/download
+      (editor); operation_log/error_log
+- [x] P34.7 Фронтенд: карточка «Серверы приложений (HTTP)» на «Настройках»
+      (HttpServersPanel.jsx), вкладка «Файлы с HTTP-сервера» (HttpFiles.jsx:
+      сервер/БД/схема, таблица файлов, проверка в БД, итог скачивания со
+      списком подключений), api/httpServers.js, маршрут /http-files,
+      вкладка сайдбара; настройки config.ini [files] (downloads_dir,
+      http_download_max_mb, http_download_min_free_space_mb,
+      http_extract_max_mb)
+- [x] P34.8 Тесты: unit/test_http_servers.py (7 сценариев: CRUD, маска
+      токена, доступность, список файлов + поиск, проверка в БД, скачивание
+      с распаковкой и подключением, zip-slip, не-zip, 404 на сервере)
+- [x] P34.9 Документация: docs/http-servers.md, user-guide 6.8,
+      CHANGELOG (задача 17), PLAN 1.24; dist пересобран
+- [x] P34.10 Баг-фикс задачи 21 (PLAN 1.25): ошибка 500 на GET
+      /api/http-servers/files при числовых колонках таблицы Files (MSSQL:
+      Machine INTEGER = 8 - pydantic v2 не приводит int к str, string_type):
+      значения Machine/Machine_Type (Установка) и dater/Date приводятся к
+      строке в services/http_servers.list_db_files (None сохраняется, как
+      Name/Path) + before-валидатор field_validator схемы HttpFileItem
+      (date, machine); регрессия в test_http_servers.py (files с числовыми
+      Machine/dater: machine=8 -> "8", NULL -> null, сортировка по
+      Установке; 9 сценариев, полный юнит-набор 717 проходит);
+      docs/http-servers.md раздел 2 (значения Установки/даты - строки)
+- [x] P34.11 Ссылки как в Main/ArchiveFiles.jsp (PLAN 1.26): колонка
+      «Ссылка» в HttpFiles.jsx (прямая ссылка <base_url>/<Path>/<Name> как
+      <a href=FTP_PATH+Path+"/"+Name>Скачать</a> в ArchiveFiles.jsp,
+      новая вкладка, полный адрес виден) + нормализация Path в
+      build_download_url: обратные слэши -> прямые, пустые сегменты
+      убираются (Main пишет Path «//Archive//<сервер>» в
+      CompressFile.WriteToArchiveTable); пример: base_url=http://mes1:8080,
+      Path=//Archive//Saunders1, Name=261225_L.zip ->
+      http://mes1:8080/Archive/Saunders1/261225_L.zip; тесты: 2 новых
+      сценария (11 всего) - build_download_url в стиле Main и сквозной
+      GET /files + /download с Main-стилем данных; dist пересобран
+- [x] P34.12 Баг-фикс задачи 22 (PLAN 1.27): ссылки на скачивание с
+      HTTP-сервера исправлены по эталону Main (ветка
+      mail_server_integration): на сервер уходило
+      http://MES1:8080/151226ch2.mdb, а должно
+      http://mes1:8080/Archive/Saunders2/151226ch2.zip. CompressFile.addMask
+      упаковывает файлы по маске Files.getMask (имя до первой точки) в
+      <маска>.zip, ArchiveFiles.jsp строит server_dyr + Path + "/" + Name
+      (archive_files: Name=<маска>.zip, Path=//Archive//<сервер>; files:
+      исходное имя 151226ch2.mdb, числовой Machine, Path нет), поэтому
+      build_download_url: (1) имя всегда <имя-до-точки>.zip; (2) при
+      пустом Path папка Archive/<установка> - machine_name из machines
+      по числовому Machine (GetMachineByID: 8 -> Saunders2) или
+      нечисловое Machine, числовой без machines - корень Archive;
+      (3) GET /files отдает machine_name (колонка «Установка» - имя,
+      HttpFileItem); (4) POST /download принимает machine/machine_name
+      (маршрут + фронтенд передают), локальный файл - .zip; (5) по web.xml
+      эталона сайт-авторизация для ссылок не нужна (security-constraint
+      нет, статика), опциональный Bearer сохраняется. Тесты: 4 новых
+      сценария (15 всего) + 2 утверждения обновлены под zip-имя; полный
+      набор 739 проходит; docs/http-servers.md раздел 2; dist пересобран
+- [x] P34.13 Баг-фикс 2 задачи 22 (PLAN 1.28): папка архива в ссылках -
+      machines.Dir, а не machines.Name. На сервер уходило
+      http://MES1:8080/Archive/W2200%2872739%29/141226-2ch1.zip (скобки
+      Name в процент-кодировании) и сервер отказывал, а файлы лежат
+      в папке machines.Dir: в Main programs.updateServerDir подменяет
+      директорию файлов машины ее Dir -> ServerFileDirectory ->
+      folderServer в CompressFile -> Path = //Archive//<Dir>; Name
+      (GetMachineByID) - только подпись в колонке «Установка»
+      (Name = «W2200(72739)», Dir = «W2200»). Исправления: (1)
+      _load_machine_info читает machines ID -> {Name, Dir}, папка
+      ссылки без Path - Dir (запас - Name для баз без колонки Dir,
+      затем нечисловое Machine); machine_name убрано из параметров
+      build_download_url и POST /download (папку считает бэкенд по
+      Machine, колонка «Установка» остается machine_name = Name);
+      (2) _quote_path_segment кодирует сегменты как браузер на
+      странице Main (charset=Windows-1251): кириллица байтами cp1251
+      (послб -> %EF%EE%F1%EB%E1), вне cp1251 - UTF-8, ASCII
+      sub-delims (скобки, дефисы) не кодируются вовсе - без %28%29;
+      (3) при HTTP-отказе сервера download_archive_file повторяет
+      запрос один раз с UTF-8 кодировкой (Tomcat 8 по умолчанию
+      декодирует URI как UTF-8), итоговый url - рабочая ссылка.
+      Тесты: 3 новых сценария (17 всего): Dir важнее Name (W2200),
+      cp1251/скобки в GET /files, живое скачивание с запасной
+      UTF-8 попыткой (cp1251 -> 404 -> UTF-8); docs/http-servers.md
+      раздел 2; dist пересобран
+- [x] P34.14 Баг-фикс 3 задачи 22 (PLAN 1.29): кириллица в ссылках
+      скачивания - UTF-8 percent-кодирование (RFC 3986), а не cp1251.
+      Баг-репорт: файлы без русских букв в имени скачивались, с русскими
+      сервер приложений MES1 давал ошибку - ссылка
+      http://MES1:8080/Archive/W5250_72706/26-6580_%EF%EE%F1%EB%E52.zip
+      кодировалась байтами cp1251 «как браузер на странице Main»
+      (charset=Windows-1251), но UTF-8-серверы (Tomcat 8+ по умолчанию
+      декодирует URI как UTF-8, браузеры из адресной строки шлют UTF-8)
+      отвергают cp1251-байты как невалидную последовательность
+      (HTTP 400/404). Исправления: (1) _quote_path_segment и
+      build_download_url кодируют кириллицу байтами UTF-8 по умолчанию
+      (26-6580_после2.zip -> 26-6580_%D0%BF%D0%BE%D1%81%D0%BB%D0%B52.zip),
+      колонка «Ссылка» сразу кликабельна; (2) download_archive_file
+      пробует варианты по очереди: UTF-8 (основная, константа
+      _URL_ENCODING_PRIMARY), затем cp1251 (запас для старых серверов
+      Main в Windows-1251, _URL_ENCODING_FALLBACK): HTTP-отказ или
+      страница ошибки при HTTP 200 (ловится по zip-подписи PK:
+      PK\x03\x04 локальный заголовок, PK\x05\x06 пустой архив,
+      PK\x07\x08 spanned) пробует следующий вариант, итоговый url -
+      рабочая ссылка; (3) сообщение об отказе обеих попыток поясняет,
+      что кириллица имени пробована в UTF-8 и Windows-1251. Тесты:
+      сценарий кириллицы переписан (UTF-8 с первой попытки на
+      UTF-8-сервере + запасная cp1251 на эмуляторе старого сервера
+      _LegacyCp1251Handler), ожидания кодирования перевернуты
+      (17 сценариев, полный набор 741 проходит); docs/http-servers.md
+      раздел 2
+
+## 7.21. Этап 35. QCC — настройки и спецификации: просмотр файлов контроля качества
+
+Дата: 2026-12-15. Источник: задача 16 владельца - добавить просмотр для
+qcc (Спецификации): сделать в форме таблицы настроек и спецификации, для
+удобного просмотра; параметр (настройки); ветка feat/table-designer.
+
+- [x] P35.1 Сервис services/qcc_viewer.py: чтение .qcc адаптером
+      mdb-адаптера без записи в БД подключений (open_qcc,
+      ConnectionConfig kind=mdb + file_path, read_only), автораспределение
+      бэкенда pyodbc/mdbtools/access-parser; таблицы по ролям без учета
+      регистра (Setup -> настройки, Tests -> спецификации, Version ->
+      формат); format_value (пустое QCC |x|>=1e30 - прочерк, Да/Нет для
+      логических, целые без «.0», даты ISO) и is_empty_value
+- [x] P35.2 Настройки (Setup, 1 строка × ~250 колонок) развернуты в
+      «Параметр | Значение»: разделы по имени колонки - Основные
+      (SETUP_LABELS, ~50 разовых), Паразитные резонансы - режимы 1-4
+      (SpurResistance/Power/Sweep*/PowerUnit/SweepUnit + №), общие
+      (SpurSweepExtraSettings), ДЛД - общие (DLDResistance/Mode/Delays/
+      Averages) и шаги 1-35 (DLDBeginPower/EndPower/Steps/*Unit + №);
+      подписи по шаблонам («Режим 3: Сопротивление, Ом», «Шаг 12: Мощность
+      от»), порядок разделов Основные -> паразитные -> ДЛД
+- [x] P35.3 Спецификации (Tests): строки-словари всех колонок файла,
+      подписи всех ~42 колонок (TEST_LABELS: пределы, опорное значение,
+      CL, формат вывода, режимы, температуры, ДЛД), расшифровка кодов
+      типов измерений MEASUREMENT_TYPE_LABELS (FR - частота резонанса,
+      C1 - емкость, Q - добротность, RR - сопротивление резонатора,
+      NSPUR/... - паразитные); карточка файла + сводка всех таблиц
+      (строки × колонки) + таблица Version (revision/RevID)
+- [x] P35.4 Загрузка с компьютера save_qcc_upload: каталог
+      data/uploads/qcc (upload_dir/qcc), проверка расширения .qcc,
+      лимиты общие с загрузкой Access (mdb_max_upload_mb /
+      mdb_min_free_space_mb, атомарная запись через .tmp-), БЕЗ создания
+      подключения; list_qcc_uploads - плоский список upload_dir и
+      upload_dir/qcc по mtime (новые первыми, лимит 200);
+      display_name - исходное имя пользователя при просмотре загруженного
+- [x] P35.5 REST API api/qcc_viewer.py (models/qcc_viewer.py,
+      регистрация в main.py): GET /list (загруженные + лимиты),
+      GET /view?path= (просмотр по пути), POST /upload (editor, ответ -
+      сразу представление), GET /view-connection/{id} (подключение mdb с
+      file_path на .qcc, видимость подключения, measure_access);
+      журналирование qcc_viewer_view/qcc_viewer_upload в operation_log,
+      ошибки - error_log (qcc_viewer.*)
+- [x] P35.6 Обозреватель файловой системы: режим qcc_files в
+      GET /api/files/browse (папки + только файлы .qcc),
+      FileSystemBrowser.jsx (FILE_EXTENSIONS_BY_MODE) и api/files.js
+- [x] P35.7 Фронтенд: вкладка «QCC — настройки и спецификации»
+      (pages/QccViewer.jsx, маршрут /qcc-viewer в App.jsx, пункт сайдбара
+      в Layout.jsx, api/qccViewer.js): переключатель источников (Файл на
+      сервере: путь + Обзор… + «Загруженные ранее»; Загрузить с
+      компьютера; Подключение mdb - только mdb с .qcc), карточка файла
+      (размер, изменен, путь, версия формата, бэкенд чтения, время,
+      бейджи таблиц), настройки - таблица «Параметр | Значение» с
+      заголовками разделов, выбором раздела и поиском по
+      подписи/имени/значению (исходное имя колонки - мелким под
+      подписью), спецификации - AG Grid (сортировка, колонки: №, Тип
+      измерения с расшифровкой «FR — Частота резонанса», Ед. изм.,
+      пределы, опорное значение..., пустые значения прочерком, Да/Нет);
+      displayValue как format_value бэкенда
+- [x] P35.8 Тесты unit/test_qcc_viewer.py (14 тестов): фикстура .qcc
+      собирается MdbWriter/Jackcess (skip без JRE) с таблицами
+      Setup/Tests/Version/Data; format_value/is_empty_value/разделы;
+      просмотр (разделы и порядок, подписи, пустые прочерком, Да/Нет,
+      целые без «.0»), ошибки расширения/пути; API: list, view по пути,
+      upload (сохранение в data/uploads/qcc, повторное открытие по пути,
+      исходное display_name), view-connection, browse qcc_files
+- [x] P35.9 Документация: docs/qcc-viewer.md, README (возможности +
+      таблица docs), CHANGELOG (Добавлено), PLAN 1.30; dist пересобран
+
+## 7.22. Этап 36. BLOB-поля: отложенная загрузка и редактор одного поля
+
+Повод: при загрузке таблиц с BLOB-полями страницы строк читали двоичные
+значения целиком - таблицы с VARBINARY/BLOB колонками открывались
+минутами. Задачи пользователя: 1) минимум - не загружать BLOB-поля при
+загрузке таблиц; 2) в идеале - кнопка «Открыть» на колонке с BLOB-полем и
+редактор поля с типами BIN, Текст, рисунок (разные), Python-скрипт,
+Java-скрипт, PDF; открывается одно поле с возможностью загрузки туда
+файла любого типа; по умолчанию тип BIN, дальше пользователь выбирает
+сам.
+
+- [x] P36.1 Бэкенд, задача 1: страница строк не читает BLOB-колонки -
+      SELECT собирает NULL AS <blob> (build_select_sql с параметром
+      quote_columns=False для готовых SQL-выражений), рядом служебный
+      флаг (col IS NULL) AS __blob_isnull__col - отличает NULL BLOB от
+      заполненного без чтения данных; в строках заглушки
+      __blob__/__blob_null__, ответ /rows дополнен полем blob_columns
+      (семейство binary из values.py); полнотекстовый поиск пропускает
+      BLOB-колонки; CSV/XLSX-экспорт ставит <BLOB>; пакет /changes
+      отклоняет заглушки (value_validation)
+- [x] P36.2 Бэкенд, задача 2: точечный доступ к ячейке -
+      POST /api/connections/{id}/blob (чтение base64, роль viewer) и
+      POST .../blob/write (запись base64/NULL, роль editor, одна ячейка -
+      одна транзакция, _key_clause тот же, что в apply_changes;
+      неоднозначный ключ - ambiguous_row); лимит BLOB_MAX_BYTES
+      (config.py, 64 МБ, превышение - 413 blob_too_large); журналирование
+      blob_read/blob_write в operation_log, ошибки - error_log
+      (tables.blob_*)
+- [x] P36.3 Фронтенд, задача 1: BLOB-колонки грида (из blob_columns)
+      нередактируемые, ячейка - кнопка «BLOB · Открыть»/«NULL · Открыть»
+      (BlobCellButton, cellRendererParams.onOpen со строкой грида);
+      заглушки не идут в INSERT/UPDATE пакета (insertValues, save,
+      rowDiffers), новая строка получает NULL-заглушку; blobColumns входит
+      в снапшот вкладки
+- [x] P36.4 Фронтенд, задача 2: BlobEditorDialog - представления BIN
+      (hex-дамп 4 КБ), Текст UTF-8 (редактируемый, лимит 2 МБ), Рисунок
+      (PNG/JPEG/GIF/WebP/BMP/ICO, object URL), Python-скрипт,
+      Java-скрипт (моноширинный текст), PDF (iframe); тип по умолчанию
+      BIN, автоподсказка по магическим числам и маркерам кода; «Загрузить
+      файл…» (любой тип), «Скачать» (расширение по типу), «Сохранить в
+      поле» (base64, кодирование порциями 32 КБ), «Записать NULL»; новая
+      строка - сначала «Сохранить» (нужен ключ в БД); после записи -
+      тихий перечит текущих страниц; api/tables.js readBlobCell/
+      writeBlobCell (timeout 120 с); стили blob-cell-btn,
+      blob-editor-content/image/pdf
+- [x] P36.5 Тесты unit/test_blob_editor.py (9): заглушки и blob_columns,
+      NULL/заполненное, поиск мимо BLOB, заглушка не проходит в /changes,
+      CSV с <BLOB>, чтение base64, запись байтов и NULL, валидация
+      (не-BLOB колонка, нет строки, плохой base64), лимит BLOB_MAX_BYTES
+- [x] P36.6 Документация: docs/blob-editor.md, README (возможности +
+      таблица docs), CHANGELOG (Добавлено), PLAN 7.22; dist пересобран
+
+## 7.23. Этап 36.1. Регресс Этапа 36 в MySQL: TINYBLOB/MEDIUMBLOB/LONGBLOB
+
+Повод: проверка ветки feat/blob-lazy-load-editor на MySQL показала, что
+задание не выполнено - таблицы с BLOB-полями по-прежнему грузятся
+долго, кнопки редактора нет. Причина оказалась не в механике Этапа 36
+(она работала), а в детекции двоичных типов: _BINARY_TYPES в
+values.py сравнивал точное имя "blob", а MySQL-адаптер возвращает
+COLUMN_TYPE - tinyblob/mediumblob/longblob попадали в семейство text,
+читались страницей строк целиком (hex через json_safe) и не попадали в
+blob_columns. Заодно найден критический баг фронтенда: «Сохранить в
+поле» писал нули вместо содержимого (двойное кодирование base64
+btoa(String.fromCharCode(...chunked(...)))). Ветка
+fix/blob-mysql-type-detection, 2026-12-17.
+
+- [x] P36.1.1 Бэкенд: tinyblob, mediumblob, longblob в _BINARY_TYPES +
+      защитное правило «имя типа содержит blob» (SQLite-декларации
+      «long blob», будущие СУБД; текстовые типы не задеты -
+      longtext/mediumtext остаются text). Правит сразу всё: страницу
+      строк, поиск, CSV/XLSX-экспорт, /changes, blob/blob/write
+- [x] P36.1.2 Фронтенд: BlobEditorDialog - исправлено кодирование
+      base64 при сохранении (btoa(chunked(...)) вместо
+      btoa(String.fromCharCode(...chunked(...))) - порча данных
+      нулями), детект ICO (сигнатура 00 00 01 00); комментарий
+      isBlobType в TableEditor синхронизирован с бэкендом
+- [x] P36.1.3 Тесты: test_blob_editor.py 9 -> 13 (таблица media с
+      колонками LONGBLOB/MEDIUMBLOB/TINYBLOB: семейство binary,
+      ленивая загрузка, точечный редактор, поиск/экспорт мимо;
+      family_of для MySQL-имен типов); полный юнит-набор 803 passed
+- [x] P36.1.4 Живая проверка e2e (uvicorn + браузер): таблица с
+      LONGBLOB/MEDIUMBLOB/TINYBLOB - кнопки «BLOB · Открыть»/
+      «NULL · Открыть» в гриде, автодетект PNG/PDF/Python, BIN-дамп,
+      сохранение UTF-8 текста (кириллица/диакритика/CJK) байт-в-байт,
+      загрузка PNG-файла байт-в-байт, запись NULL
+- [x] P36.1.5 Документация: docs/blob-editor.md (раздел «Поддерживаемые
+      типы BLOB», «Известные исправления», 13 тестов), CHANGELOG
+      (Исправлено), PLAN 7.23; dist пересобран

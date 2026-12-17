@@ -21,7 +21,17 @@ FROZEN = bool(getattr(sys, "frozen", False))  # True внутри exe, собр�
 CONFIG_FILENAME = "config.ini"
 
 # Ключи, значения которых трактуются как пути относительно файла config.ini
-_PATH_KEYS = frozenset({"database_path", "schema_path", "static_dir", "staging_dir", "upload_dir"})
+_PATH_KEYS = frozenset(
+    {
+        "database_path",
+        "schema_path",
+        "static_dir",
+        "staging_dir",
+        "upload_dir",
+        "bridge_dir",
+        "downloads_dir",
+    }
+)
 
 
 def _base_dir() -> Path:
@@ -95,6 +105,12 @@ staging_ttl_hours = 24
 staging_cleanup_interval_seconds = 3600
 mdb_max_upload_mb = 200
 mdb_min_free_space_mb = 100
+# Скачивание архивов с серверов приложений HTTP (задача 17): каталог для
+# zip-архивов и распакованных файлов, лимиты размера и свободного места
+downloads_dir = data/downloads
+http_download_max_mb = 200
+http_download_min_free_space_mb = 100
+http_extract_max_mb = 1024
 
 [monitor]
 monitor_enabled = true
@@ -107,7 +123,7 @@ scheduler_resync_seconds = 15
 scheduler_misfire_grace_seconds = 300
 
 [logs]
-# Ротация журналов (Этап 7): записи старте logs_retention_months месяцев
+# Ротация журналов (Этап 7): записи старше logs_retention_months месяцев
 # переносятся в архивные таблицы <table>_YYYYMM, архивы старше
 # logs_archive_retention_months месяцев удаляются.
 logs_enabled = true
@@ -117,6 +133,37 @@ logs_archive_retention_months = 12
 # Ограничение размера служебной БД, МБ (0 - без ограничения):
 # при превышении сначала удаляются самые старые архивы, затем старые записи журналов.
 logs_max_db_size_mb = 500
+
+[alerts]
+# Интеграция с Rocket.Chat (Этап 12): уведомления об ошибках по типам.
+# Настройки можно менять во время работы на странице «Настройки»
+# (раздел «Rocket.Chat»); значения из config.ini - база по умолчанию.
+# Отключается в настройках (alerts_enabled = false) - по умолчанию выключено.
+alerts_enabled = false
+# webhook: Incoming Webhook Rocket.Chat (alerts_url = https://<host>/hooks/<token>)
+# alert_server: alert-сервер RoketBot (alerts_url = http://<host>:8085/alert,
+# alerts_token = ALERT_HTTP_TOKEN из .env бота)
+alerts_mode = webhook
+alerts_url =
+alerts_token =
+alerts_channel =
+alerts_source = sql-web-client
+# Порог уровня: info | warning | error | critical
+alerts_min_level = error
+# Типы ошибок для отправки: 'all' или список через запятую
+# (sync, cross_sync, job, query, connection, system, alerts)
+alerts_categories = all
+# Защита от потока сообщений: дедупликация одинаковых текстов и лимит частоты
+alerts_dedup_seconds = 60
+alerts_rate_limit_per_minute = 30
+alerts_timeout_seconds = 5
+alerts_retries = 2
+
+[resource_monitor]
+# Монитор ресурсов сервера (Этап 12): CPU, память, диск, процесс (как в RoketBot)
+resource_monitor_enabled = true
+resource_monitor_interval_seconds = 5
+resource_monitor_history_points = 300
 """
 
 
@@ -177,7 +224,14 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "Sql-web-client"
-    app_version: str = "1.1.0"
+    # 1.2.6 - Этап 36: BLOB-поля не читаются при загрузке таблиц (SELECT
+    # NULL AS <blob>, флаг __blob_isnull__col, заглушки __blob__/
+    # __blob_null__), редактор одного BLOB-поля по кнопке «Открыть»
+    # (BIN/Текст/Рисунок/Python/JS/PDF, загрузка файла, NULL),
+    # точечные API /blob и /blob/write, настройка BLOB_MAX_BYTES.
+    # Версию видно в GET /api/health - по ней можно проверить,
+    # что сервер перезапущен на исправленном коде.
+    app_version: str = "1.2.6"
     app_env: str = "development"  # development | production
     host: str = "0.0.0.0"
     port: int = 8000
@@ -221,6 +275,11 @@ class Settings(BaseSettings):
     query_default_timeout_ms: int = 30000
     query_max_timeout_ms: int = 120000
 
+    # Редактор BLOB-полей (Этап 36): максимум одного значения BLOB,
+    # которое сервер читает из БД и принимает на запись. Лимит проверяется
+    # по исходным байтам (base64 в JSON раздувается ~4/3).
+    blob_max_bytes: int = 64 * 1024 * 1024
+
     # Файловые источники и staging SQLite (Этап 4)
     staging_dir: Path = BASE_DIR / "data" / "staging"
     staging_ttl_hours: int = 24
@@ -228,6 +287,16 @@ class Settings(BaseSettings):
     upload_dir: Path = BASE_DIR / "data" / "uploads"
     mdb_max_upload_mb: int = 200
     mdb_min_free_space_mb: int = 100
+
+    # Серверы приложений HTTP (задача 17): скачивание zip-архивов файлов
+    # измерений, распаковка и подключение распакованных файлов как источников
+    downloads_dir: Path = BASE_DIR / "data" / "downloads"
+    http_download_max_mb: int = 200
+    http_download_min_free_space_mb: int = 100
+    http_extract_max_mb: int = 1024
+
+    # Мост «файл <-> БД» (Этап 18): каталог файлов, выгруженных из MySQL
+    bridge_dir: Path = BASE_DIR / "data" / "bridge"
 
     # Фоновый мониторинг статусов подключений (P1.8)
     monitor_enabled: bool = True
@@ -245,6 +314,26 @@ class Settings(BaseSettings):
     logs_retention_months: int = 6
     logs_archive_retention_months: int = 12
     logs_max_db_size_mb: int = 500
+
+    # Интеграция с Rocket.Chat (Этап 12): базовые значения, изменяются
+    # во время работы через страницу «Настройки» (таблица app_settings)
+    alerts_enabled: bool = False
+    alerts_mode: str = "webhook"  # webhook | alert_server
+    alerts_url: str = ""
+    alerts_token: str = ""
+    alerts_channel: str = ""
+    alerts_source: str = "sql-web-client"
+    alerts_min_level: str = "error"  # info | warning | error | critical
+    alerts_categories: str = "all"  # типы ошибок: 'all' или список через запятую
+    alerts_dedup_seconds: int = 60
+    alerts_rate_limit_per_minute: int = 30
+    alerts_timeout_seconds: float = 5.0
+    alerts_retries: int = 2
+
+    # Монитор ресурсов сервера (Этап 12, как в RoketBot)
+    resource_monitor_enabled: bool = True
+    resource_monitor_interval_seconds: int = 5
+    resource_monitor_history_points: int = 300
 
     # Плановая перезагрузка воркеров gunicorn (P0.4)
     workers: int = 2

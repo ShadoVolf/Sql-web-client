@@ -10,11 +10,14 @@ from __future__ import annotations
 import pytest
 
 from app.services.sql_dialect import (
+    RawOrder,
     build_count_sql,
     build_filter_clause,
     build_limit,
     build_order_by,
     escape_like,
+    like_escape_clause,
+    numeric_order_expr,
     placeholder,
     qualify_table,
     quote_ident,
@@ -81,6 +84,31 @@ def test_qualify_table_db2_with_schema() -> None:
     assert qualify_table("db2", "parts") == '"parts"'
 
 
+def test_qualify_table_dbf_ignores_pseudo_database() -> None:
+    # Этап 15: "dbf" из list_databases - псевдобаза дерева, в SQL зеркала
+    # ее быть не должно, иначе «no such table: dbf.<имя>» (010211-1a4.MDT)
+    assert qualify_table("dbf", "parts") == '"parts"'
+    assert qualify_table("dbf", "010211-1a4", database="dbf") == '"010211-1a4"'
+    assert qualify_table("dbf", "010211-1a4", database="dbf", schema="dbf") == '"010211-1a4"'
+    assert qualify_table("dbf", 'ta"ble', database="dbf") == '"ta""ble"'
+
+
+@pytest.mark.parametrize("ext", [".mdb", ".accdb", ".qcc", ".run"])
+def test_qualify_table_mdb_single_file_ignores_pseudo_database(ext: str) -> None:
+    # Этап 17: у одиночного файла .mdb list_databases возвращает псевдобазу
+    # "mdb" для дерева; в SQL зеркала без схем ее быть не должно, иначе
+    # «no such table: mdb.<имя>» при чтении таблицы (дефект Этапа 16)
+    assert qualify_table("mdb", "ClarotyTable") == "[ClarotyTable]"
+    assert qualify_table("mdb", "ClarotyTable", database="mdb") == "[ClarotyTable]"
+    assert qualify_table("mdb", "ClarotyTable", database="mdb", schema="mdb") == "[ClarotyTable]"
+    # Режим папки: схема - имя файла Access, префикс обязателен (зеркало ATTACH)
+    assert (
+        qualify_table("mdb", "ClarotyTable", database=f"base{ext}", schema=f"base{ext}")
+        == f"[base{ext}].[ClarotyTable]"
+    )
+    assert qualify_table("mdb", 'ta"ble', database="mdb") == '[ta"ble]'
+
+
 # ---------- приведение к тексту ----------
 
 
@@ -120,7 +148,9 @@ def test_filter_clause_comparison_binds_value_as_parameter(op: str, sql_op: str)
 
 def test_filter_clause_contains_lowercases_and_escapes_like() -> None:
     clause, params = build_filter_clause("mysql", "`title`", "contains", "РК%50")
-    assert clause == "LOWER(CAST(`title` AS CHAR)) LIKE %s ESCAPE '\\'"
+    # MySQL: в строковом литерале бэкслеш экранирует следующий символ,
+    # поэтому escape-символ записывается двумя бэкслешами (like_escape_clause).
+    assert clause == "LOWER(CAST(`title` AS CHAR)) LIKE %s ESCAPE '\\\\'"
     assert params == ["%рк\\%50%"]
 
 
@@ -128,6 +158,35 @@ def test_filter_clause_starts_anchors_prefix() -> None:
     clause, params = build_filter_clause("dbf", '"NAME"', "starts", "Резонатор")
     assert clause == "LOWER(CAST(\"NAME\" AS TEXT)) LIKE ? ESCAPE '\\'"
     assert params == ["резонатор%"]
+
+
+def test_like_escape_clause_mysql_doubles_backslash_others_single() -> None:
+    # Регрессия: одинарный '\' в MySQL экранировал кавычку, строковый литерал
+    # не закрывался и СУБД возвращала синтаксическую ошибку 1064 на всех
+    # LIKE-фильтрах «содержит»/«начинается с» и полнотекстовом поиске.
+    assert like_escape_clause("mysql") == "ESCAPE '\\\\'"
+    for kind in ("sqlite", "mssql", "db2", "mdb", "dbf"):
+        assert like_escape_clause(kind) == "ESCAPE '\\'"
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected_tail"),
+    [
+        ("sqlite", "LIKE ? ESCAPE '\\'"),
+        ("dbf", "LIKE ? ESCAPE '\\'"),
+        ("mssql", "LIKE ? ESCAPE '\\'"),
+        ("db2", "LIKE ? ESCAPE '\\'"),
+        ("mysql", "LIKE %s ESCAPE '\\\\'"),
+    ],
+)
+def test_filter_clause_like_escape_literal_is_closed(kind: str, expected_tail: str) -> None:
+    """Литерал ESCAPE обязан быть корректно закрыт для своего диалекта.
+
+    Для MySQL это два бэкслеша (бэкслеш экранирует сам себя), для остальных -
+    один; иначе строковый литерал не закрывается и СУБД отдает ошибку SQL.
+    """
+    clause, _ = build_filter_clause(kind, quote_ident(kind, "name"), "contains", "ив")
+    assert clause.endswith(expected_tail)
 
 
 def test_filter_clause_unknown_operator_raises() -> None:
@@ -142,6 +201,28 @@ def test_build_order_by_multi_column_with_direction() -> None:
     sql = build_order_by("sqlite", [("id", "desc"), ("name", "asc")])
     assert sql == ' ORDER BY "id" DESC, "name" ASC'
     assert build_order_by("sqlite", []) == ""
+
+
+# ---------- числовая сортировка строковой колонки (задача 7.1) ----------
+
+
+def test_numeric_order_expr_per_dialect() -> None:
+    """Приведение строковой колонки к числу для ORDER BY по диалекту."""
+    assert numeric_order_expr("sqlite", '"File_ID"') == 'CAST("File_ID" AS INTEGER)'
+    assert numeric_order_expr("mysql", "`File_ID`") == "CAST(`File_ID` AS SIGNED)"
+    assert numeric_order_expr("mssql", "[File_ID]") == "TRY_CAST([File_ID] AS BIGINT)"
+    # неподдерживаемые диалекты остаются на сортировке по колонке
+    for kind in ("db2", "dbf", "mdb"):
+        assert numeric_order_expr(kind, '"File_ID"') is None
+
+
+def test_build_order_by_accepts_raw_order_expression() -> None:
+    """RawOrder вставляется как готовое выражение, колонки экранируются."""
+    sql = build_order_by(
+        "sqlite",
+        [(RawOrder('CAST("File_ID" AS INTEGER)'), "desc"), ("File_ID", "desc")],
+    )
+    assert sql == ' ORDER BY CAST("File_ID" AS INTEGER) DESC, "File_ID" DESC'
 
 
 def test_build_limit_sqlite_mysql_uses_limit_offset() -> None:

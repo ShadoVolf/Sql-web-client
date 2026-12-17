@@ -109,20 +109,48 @@ class _FakeAccessConnection:
 def test_platform_autodetect_and_missing_access_driver(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Этап 16: авто-выбор бэкенда - первый доступный из pyodbc -> mdbtools -> python."""
+    from app.db.adapters import mdb_adapter
+
+    monkeypatch.setattr(platform, "system", lambda: "Windows")
+    monkeypatch.setattr(mdb_adapter, "_pyodbc_access_available", lambda: True)
+    monkeypatch.setattr(mdb_adapter, "_mdbtools_available", lambda: True)
+    monkeypatch.setattr(mdb_adapter, "_access_parser_available", lambda: True)
+    assert detect_mdb_backend() == "pyodbc"  # приоритет: полный доступ (Windows)
+
+    monkeypatch.setattr(mdb_adapter, "_pyodbc_access_available", lambda: False)
+    assert detect_mdb_backend() == "mdbtools"  # затем системные mdbtools (Linux)
+
+    monkeypatch.setattr(mdb_adapter, "_mdbtools_available", lambda: False)
+    assert detect_mdb_backend() == "python"  # затем чистый Python (access-parser)
+
+    # Явные предпочтения имеют приоритет независимо от доступности
+    assert detect_mdb_backend("pyodbc") == "pyodbc"
+    assert detect_mdb_backend("mdbtools") == "mdbtools"
+    assert detect_mdb_backend("python") == "python"
+    assert detect_mdb_backend("pure") == "python"
+
+    # Ничего не установлено: платформенный вариант, дающий понятную ошибку установки
+    monkeypatch.setattr(mdb_adapter, "_access_parser_available", lambda: False)
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    assert detect_mdb_backend() == "mdbtools"
     monkeypatch.setattr(platform, "system", lambda: "Windows")
     assert detect_mdb_backend() == "pyodbc"
 
-    monkeypatch.setattr(platform, "system", lambda: "Linux")
-    assert detect_mdb_backend() == "mdbtools"
-    assert detect_mdb_backend("pyodbc") == "pyodbc"
-
+    # pyodbc есть, но ODBC-драйвера Access нет -> понятная ошибка драйвера
     mdb_file = tmp_path / "win.mdb"
     mdb_file.write_bytes(b"Standard Jet DB")
     fake_pyodbc = SimpleNamespace(drivers=lambda: ["SQL Server"])
     monkeypatch.setitem(sys.modules, "pyodbc", fake_pyodbc)
     monkeypatch.setattr(platform, "system", lambda: "Windows")
 
-    adapter = MdbAdapter(ConnectionConfig(kind="mdb", file_path=str(mdb_file)))
+    adapter = MdbAdapter(
+        ConnectionConfig(
+            kind="mdb",
+            file_path=str(mdb_file),
+            params={"mdb_backend": "pyodbc"},
+        )
+    )
     with pytest.raises(UnsupportedDriverError):
         adapter.connect()
 

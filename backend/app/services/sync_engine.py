@@ -40,13 +40,21 @@ from app.services.sql_dialect import (
     qualify_table,
     quote_ident,
 )
+from app.services.sync_control import (
+    SYNC_RUN_REGISTRY,
+    SyncCancelledError,
+    SyncStopOnError,
+)
 from app.services.sync_convert import (
+    NO_DDL_KINDS,
+    build_create_table_sql,
     convert_value,
     family_of,
     map_type_for_create,
     mod_value_changed,
     row_checksum,
 )
+from app.services.sync_live_log import LIVE_LOG_STORE
 from app.services.sync_runs import add_sync_details, finish_sync_run, try_start_sync_run
 from app.services.sync_tasks import KEYED_SYNC_MODES, SyncTaskRecord, get_sync_task
 from app.services.tables import resolve_table
@@ -78,6 +86,10 @@ class ResolvedEndpoint:
     columns: list[ColumnInfo]
     adapter: ConnectionAdapter
     read_only: bool
+    # Таблицы приемника еще нет: в пробном прогоне/сравнении структур вместо
+    # реальных колонок используются предложенные (как будут созданы), а при
+    # боевом прогоне таблица создается до начала переноса (Этап 24)
+    would_create: bool = False
 
     def column(self, name: str) -> ColumnInfo | None:
         folded = name.casefold()
@@ -122,6 +134,119 @@ def _resolve_endpoint(
         adapter=adapter,
         read_only=read_only,
     )
+
+
+def _resolve_target_endpoint(
+    task: SyncTaskRecord,
+    src: ResolvedEndpoint,
+    adapter: ConnectionAdapter,
+    kind: str,
+    connection_name: str,
+    read_only: bool,
+    *,
+    dry_run: bool = False,
+) -> ResolvedEndpoint:
+    """Разрешает таблицу приемника; при опции create_target_table создает ее.
+
+    Этап 24: если таблицы приемника нет и включена опция
+    options.create_target_table, таблица создается по структуре источника
+    (те же колонки с отображением типов и первичный ключ) до начала переноса.
+    Пустое имя таблицы приемника означает «как у источника». В пробном прогоне
+    и сравнении структур таблица не создается: вместо реальных колонок
+    возвращаются предложенные, endpoint помечается would_create=True.
+
+    Возвращает (endpoint, created) - created=True, если таблица была создана
+    этим вызовом в боевом режиме.
+    """
+    spec = dict(task.target)
+    database = spec.get("database") or None
+    requested = str(spec.get("table") or "").strip()
+    table_name = requested or src.table
+    columns: list[ColumnInfo] = []
+    canonical = table_name
+    schema: str | None = None
+    try:
+        canonical, schema = resolve_table(adapter, table_name, database)
+        columns = adapter.list_columns(canonical, database=database)
+    except AppError as exc:
+        if exc.code != "table_not_found":
+            raise
+        # Таблицы нет: разделяем префикс схемы вручную ("dbo.new" -> схема dbo,
+        # имя new), иначе qualify_table экранирует имя с точкой целиком
+        if "." in table_name:
+            schema_hint, bare = table_name.split(".", 1)
+            if schema_hint.strip() and bare.strip():
+                canonical = bare.strip()
+                schema = schema_hint.strip()
+
+    if columns:
+        endpoint = _resolve_endpoint(
+            spec | {"table": canonical}, adapter, kind, connection_name, read_only
+        )
+        return endpoint, False
+
+    if not task.options.get("create_target_table"):
+        raise AppError(
+            code="table_not_found",
+            message=(
+                f"Таблица '{table_name}' не найдена в приемнике или не содержит колонок. "
+                "Включите опцию «Создавать таблицу приемника», чтобы таблица была "
+                "создана автоматически по структуре источника"
+            ),
+            http_status=404,
+        )
+    if kind in NO_DDL_KINDS:
+        raise AppError(
+            code="sync_structure_unsupported",
+            message=f"Формат {kind} не поддерживает создание таблиц",
+            http_status=400,
+        )
+    if read_only:
+        raise ReadOnlyViolationError("Подключение приемника открыто в режиме только для чтения")
+
+    qualified = qualify_table(kind, canonical, database=database, schema=schema)
+    if dry_run:
+        # Пробный прогон и сравнение структур: предлагаем колонки, которые
+        # появятся в приемнике (типы - по правилам отображения для этой СУБД)
+        proposed = [
+            ColumnInfo(
+                name=column.name,
+                data_type=map_type_for_create(column, kind),
+                nullable=column.nullable,
+                primary_key=column.primary_key,
+            )
+            for column in src.columns
+        ]
+        endpoint = ResolvedEndpoint(
+            connection_id=int(spec["connection_id"]),
+            connection_name=connection_name,
+            kind=kind,
+            database=database,
+            table=canonical,
+            schema=schema,
+            qualified=qualified,
+            columns=proposed,
+            adapter=adapter,
+            read_only=read_only,
+            would_create=True,
+        )
+        return endpoint, False
+
+    ddl = build_create_table_sql(kind, qualified, src.columns, src.primary_key)
+    adapter.execute(ddl)
+    try:
+        # После создания перечитываем метаданные штатным резолвером:
+        # resolve_table сам учтет префикс схемы и вернет каноническое имя
+        endpoint = _resolve_endpoint(
+            spec | {"table": table_name}, adapter, kind, connection_name, read_only
+        )
+    except AppError as exc:
+        raise AppError(
+            code="sync_create_table_failed",
+            message=(f"Таблица приемника '{table_name}' создана, но не читается: {exc.message}"),
+            http_status=400,
+        ) from exc
+    return endpoint, True
 
 
 @dataclass(slots=True)
@@ -291,6 +416,8 @@ def _endpoint_view(endpoint: ResolvedEndpoint) -> dict[str, Any]:
         "table": endpoint.table,
         "columns": [_column_view(column) for column in endpoint.columns],
         "primary_key": endpoint.primary_key,
+        # Этап 24: таблицы приемника нет, она будет создана при синхронизации
+        "would_create": endpoint.would_create,
     }
 
 
@@ -344,6 +471,18 @@ def compare_endpoint_structures(
     can_sync = (
         not key_issues and bool(mapping.pairs) and (not missing_in_target or task.auto_add_columns)
     )
+    if dst.would_create and not key_issues and mapping.pairs:
+        # Таблицы приемника нет, но будет создана целиком - синхронизация возможна
+        can_sync = True
+
+    # Этап 26: колонки, тип которых будет автоматически исправлен при
+    # следующем прогоне (бинарный источник в не-бинарную колонку приемника)
+    type_fixes = (
+        column_type_fixes(dst, mapping) if bool(task.options.get("auto_fix_types", True)) else []
+    )
+    would_fix_report = [
+        {key: value for key, value in fix.items() if key != "sql"} for fix in type_fixes
+    ]
 
     return {
         "source": _endpoint_view(src),
@@ -355,10 +494,13 @@ def compare_endpoint_structures(
             for column in mapping.unmapped_target
         ],
         "type_mismatches": type_mismatches,
+        "would_fix_columns": would_fix_report,
+        "auto_fix_types": bool(task.options.get("auto_fix_types", True)),
         "key_issues": key_issues,
         "can_sync": can_sync,
         "auto_add_columns": task.auto_add_columns,
         "columns_to_add": missing_in_target if task.auto_add_columns else [],
+        "create_target_table": bool(task.options.get("create_target_table")),
     }
 
 
@@ -374,6 +516,32 @@ def build_add_column_sql(dst_kind: str, qualified: str, column_name: str, ddl_ty
     if dst_kind == "mssql":
         return f"ALTER TABLE {qualified} ADD {quoted} {ddl_type}"
     return f"ALTER TABLE {qualified} ADD COLUMN {quoted} {ddl_type}"
+
+
+def build_modify_column_sql(
+    dst_kind: str,
+    qualified: str,
+    column_name: str,
+    ddl_type: str,
+    *,
+    not_null: bool = False,
+) -> str | None:
+    """ALTER TABLE ... изменение типа существующей колонки приемника.
+
+    Синтаксис смены типа колонки в диалекте конкретной СУБД. None - СУБД
+    не умеет менять тип через ALTER (SQLite): там аффинити типов мягкие,
+    любые значения хранятся как есть, смена типа не нужна.
+    """
+    quoted = quote_ident(dst_kind, column_name)
+    if dst_kind == "mysql":
+        null_sql = " NOT NULL" if not_null else " NULL"
+        return f"ALTER TABLE {qualified} MODIFY COLUMN {quoted} {ddl_type}{null_sql}"
+    if dst_kind == "mssql":
+        null_sql = " NOT NULL" if not_null else " NULL"
+        return f"ALTER TABLE {qualified} ALTER COLUMN {quoted} {ddl_type}{null_sql}"
+    if dst_kind == "db2":
+        return f"ALTER TABLE {qualified} ALTER COLUMN {quoted} SET DATA TYPE {ddl_type}"
+    return None
 
 
 def auto_add_missing_columns(
@@ -403,6 +571,90 @@ def auto_add_missing_columns(
         pair.to_create = False
         created.append(pair.target.name)
     return created
+
+
+# ---------- Автокоррекция типов колонок (Этап 26) ----------
+
+
+def _incompatible_binary_pairs(mapping: SyncMapping) -> list[ColumnPair]:
+    """Колонки, чьи двоичные данные не помещаются в приемник.
+
+    Источник бинарного семейства (rowversion, varbinary, binary, image) в
+    не-бинарную колонку приемника (дату, текст, число): такие данные
+    невозможно сохранить без потерь - колонку приемника нужно менять.
+    Типичный случай: MSSQL TIMESTAMP (rowversion, 0x00000000036922C3) в
+    MySQL TIMESTAMP/DATETIME/VARCHAR - ошибки 1292/1366.
+    """
+    return [
+        pair
+        for pair in mapping.pairs
+        if not pair.to_create
+        and family_of(pair.source.data_type or "TEXT") == "binary"
+        and family_of(pair.target.data_type or "TEXT") != "binary"
+    ]
+
+
+def column_type_fixes(dst: ResolvedEndpoint, mapping: SyncMapping) -> list[dict[str, str]]:
+    """Плановые исправления типов колонок приемника (без выполнения DDL).
+
+    Для каждой несовместимой пары «бинарный источник -> не-бинарный
+    приемник» вычисляется новый тип по правилам map_type_for_create и
+    ALTER под диалект приемника. SQLite и файловые форматы не участвуют:
+    аффинити SQLite хранит любые значения, файлам DDL недоступен.
+    """
+    if dst.kind in NO_DDL_KINDS or dst.kind == "sqlite":
+        return []
+    fixes: list[dict[str, str]] = []
+    for pair in _incompatible_binary_pairs(mapping):
+        new_type = map_type_for_create(pair.source, dst.kind)
+        sql = build_modify_column_sql(
+            dst.kind,
+            dst.qualified,
+            pair.target.name,
+            new_type,
+            not_null=not pair.target.nullable,
+        )
+        if sql is None:
+            continue
+        fixes.append(
+            {
+                "column": pair.target.name,
+                "source_type": pair.source.data_type or "TEXT",
+                "target_type": pair.target.data_type or "TEXT",
+                "new_type": new_type,
+                "sql": sql,
+            }
+        )
+    return fixes
+
+
+def apply_column_type_fixes(
+    dst: ResolvedEndpoint,
+    mapping: SyncMapping,
+    fixes: list[dict[str, str]],
+) -> list[str]:
+    """Выполняет ALTER-ы автокоррекции и обновляет метаданные карты.
+
+    Типы меняются до начала переноса данных. Метаданные колонки в карте
+    обновляются по месту: объект ColumnInfo один и тот же в паре карты,
+    списке колонок приемника и колонках сканирования, поэтому дальнейшие
+    преобразования convert_value сразу видят новый бинарный тип.
+    Возвращает список имен измененных колонок.
+    """
+    changed: list[str] = []
+    for fix in fixes:
+        dst.adapter.execute(fix["sql"])
+        changed.append(fix["column"])
+    for fix in fixes:
+        for pair in mapping.pairs:
+            if pair.to_create:
+                continue
+            if pair.target.name.casefold() == fix["column"].casefold():
+                pair.target.data_type = fix["new_type"]
+                if pair.source.max_length:
+                    pair.target.max_length = pair.source.max_length
+                break
+    return changed
 
 
 # ---------- Чтение страниц (P6.9) ----------
@@ -531,6 +783,9 @@ class _RunContext:
         dry_run: bool,
         db_path: Any,
         stats: RunStats,
+        *,
+        stop_event: Any = None,
+        stop_on_error: bool = False,
     ) -> None:
         self.task = task
         self.run_id = run_id
@@ -540,6 +795,29 @@ class _RunContext:
         self.details: list[dict[str, Any]] = []
         self.samples = 0
         self.total_rows = 0
+        # Остановка в процессе (Этап 12): событие ставит REST-эндпоинт,
+        # движок проверяет его между пакетами и строками
+        self.stop_event = stop_event
+        # Опция «остановка при ошибке»: первая ошибка записи/преобразования
+        # прерывает прогон со статусом error
+        self.stop_on_error = bool(stop_on_error)
+
+    def check_stop(self) -> None:
+        """Бросает SyncCancelledError, если пользователь запросил остановку."""
+        if self.stop_event is not None and self.stop_event.is_set():
+            raise SyncCancelledError(f"Прогон #{self.run_id} остановлен пользователем")
+
+    def check_error_stop(self) -> None:
+        """Прерывает прогон при включенной опции «остановка при ошибке».
+
+        Вызывается сразу после инкремента stats.failed: первая же ошибка
+        преобразования или записи строк останавливает прогон (Этап 12).
+        """
+        if self.stop_on_error and self.stats.failed > 0:
+            raise SyncStopOnError(
+                f"Прогон #{self.run_id} остановлен по опции «остановка при ошибке»: "
+                f"ошибок строк: {self.stats.failed}"
+            )
 
     def detail(
         self,
@@ -551,6 +829,41 @@ class _RunContext:
     ) -> None:
         self.details.append(
             {"level": level, "row_key": row_key, "action": action, "message": message}
+        )
+
+    def log(
+        self,
+        message: str,
+        *,
+        level: str = "info",
+        phase: str | None = None,
+        status: str | None = None,
+    ) -> None:
+        """Строка живого лога: в память (REST-история) и в ws_events (WebSocket)."""
+        entry = LIVE_LOG_STORE.append(
+            run_id=self.run_id,
+            task_id=self.task.id,
+            task_name=self.task.name,
+            dry_run=self.dry_run,
+            level=level,
+            message=message,
+            phase=phase,
+            status=status,
+            stats=self.stats.as_dict(),
+        )
+        publish_event(
+            {
+                "type": "sync_log",
+                "sync_task_id": self.task.id,
+                "task_name": self.task.name,
+                "sync_run_id": self.run_id,
+                "mode": self.task.mode,
+                "dry_run": self.dry_run,
+                "phase": phase,
+                "status": status,
+                "entry": entry,
+            },
+            self.db_path,
         )
 
     def flush_details(self) -> None:
@@ -688,6 +1001,14 @@ def _apply_ops(ctx: _RunContext, dst: ResolvedEndpoint, ops: list[_Op]) -> None:
                     action=op.action,
                     message=f"Ошибка записи строки: {exc}",
                 )
+                ctx.log(
+                    f"Строка {op.key}: ошибка записи ({op.action}): {exc}",
+                    level="error",
+                    phase="writing",
+                )
+                # «Остановка при ошибке»: прерываем сразу, не пробуя
+                # оставшиеся строки пакета (Этап 12)
+                ctx.check_error_stop()
             else:
                 _count_ok(op)
         return
@@ -723,7 +1044,7 @@ def _run_replace(
     batch_size = int(task.options.get("batch_size", DEFAULT_BATCH_SIZE))
 
     if ctx.dry_run:
-        stats.to_delete = _count_rows(dst)
+        stats.to_delete = 0 if dst.would_create else _count_rows(dst)
         stats.to_insert = _count_rows(src)
         ctx.detail(
             level="info",
@@ -750,10 +1071,16 @@ def _run_replace(
     try:
         delete_result = dst.adapter.execute(f"DELETE FROM {dst.qualified}")
         stats.deleted = max(delete_result.row_count, 0)
+        ctx.log(
+            f"Полная замена: удалено {stats.deleted} строк приемника, начинаю вставку",
+            phase="writing",
+        )
         for page in _iter_pages(
             src.adapter, src.kind, src.qualified, mapping.source_columns, order, batch_size
         ):
+            ctx.check_stop()
             for row in page:
+                ctx.check_stop()
                 stats.processed += 1
                 key_values = _row_key_values(mapping, row)
                 key_display = _key_display(key_values) if key_values else str(stats.processed)
@@ -767,7 +1094,24 @@ def _run_replace(
                         action="insert",
                         message=f"Ошибка преобразования строки: {exc}",
                     )
-                    continue
+                    ctx.log(
+                        f"Строка {key_display}: ошибка преобразования: {exc}",
+                        level="error",
+                        phase="writing",
+                    )
+                    ctx.check_error_stop()
+                    # Замена атомарна (P6.4): если строку не удается привести к
+                    # типам приемника, откатываем все целиком. Иначе DELETE
+                    # зафиксируется, а упавшие вставки пропустятся - приемник
+                    # потеряет данные.
+                    raise AppError(
+                        code="sync_row_conversion_failed",
+                        message=(
+                            f"Полная замена отменена: строка {key_display} не приводится "
+                            f"к типам приемника ({exc}). Приемник не изменен."
+                        ),
+                        http_status=400,
+                    ) from exc
                 dst.adapter.execute(insert_sql, values)
                 stats.inserted += 1
                 ctx.detail(
@@ -778,6 +1122,10 @@ def _run_replace(
                 )
             ctx.flush_details()
             ctx.publish_progress("writing")
+            ctx.log(
+                f"Записано {stats.inserted} из {ctx.total_rows} строк (пакет {batch_size})",
+                phase="writing",
+            )
         dst.adapter.commit()
     except Exception:
         with suppress(Exception):
@@ -793,29 +1141,55 @@ def _scan_target_keys(
     mode: str,
 ) -> dict[tuple[Any, ...], Any]:
     """Индекс ключей приемника: ключ -> контрольная сумма, значение колонки
-    модификации или факт наличия (P6.7)."""
+    модификации или факт наличия (P6.7).
+
+    Значения приемника приводятся к типам колонок тем же convert_value, что
+    и значения источника: иначе одни и те же данные в разных представлениях
+    (bytes из MySQL BIT против bool, int из YEAR против str) дают разные
+    ключи и контрольные суммы, и строки не находят себя в приемнике.
+    """
     index: dict[tuple[Any, ...], Any] = {}
+    if dst.would_create:
+        # Пробный прогон с созданием таблицы (Этап 24): строк в приемнике нет,
+        # читать из несуществующей таблицы не нужно - все строки источника
+        # будут вставлены
+        return index
     key_columns = mapping.target_key_names
     key_folded = {name.casefold() for name in key_columns}
     scan_columns = key_columns + [
         name for name in extra_columns if name.casefold() not in key_folded
     ]
+    scan_column_infos = [dst.column(name) for name in scan_columns]
     order = _order_columns(dst, key_columns)
     batch_size = int(ctx.task.options.get("batch_size", DEFAULT_BATCH_SIZE))
     with_checksum = mode == "checksum"
     with_mod_column = mode == "mod_column"
 
+    def _converted(value: Any, column: ColumnInfo | None) -> Any:
+        if column is None:
+            return value
+        try:
+            return convert_value(value, column, dst.kind)
+        except (ValueError, TypeError, OverflowError, ArithmeticError):
+            return value
+
     for page in _iter_pages(dst.adapter, dst.kind, dst.qualified, scan_columns, order, batch_size):
         for row in page:
             ctx.stats.scanned_target += 1
-            key = tuple(_hashable(value) for value in row[: len(key_columns)])
+            values = [
+                _converted(value, column)
+                for value, column in zip(row, scan_column_infos, strict=False)
+            ]
+            key = tuple(_hashable(value) for value in values[: len(key_columns)])
             if with_checksum:
-                index[key] = row_checksum(list(row))
-            elif with_mod_column:
+                index[key] = row_checksum(values)
+            elif with_mod_column and len(values) > len(key_columns):
+                # сырое значение: колонка модификации сравнивается с сырым значением источника
                 index[key] = row[len(key_columns)]
             else:
                 index[key] = None
         ctx.publish_progress("reading_target")
+    ctx.log(f"Индекс приемника прочитан: {ctx.stats.scanned_target} строк", phase="reading_target")
     return index
 
 
@@ -850,7 +1224,12 @@ def _changed_columns(
     target_row = list(result.rows[0])
     changed: list[str] = []
     for index, pair in enumerate(mapping.pairs):
-        if row_checksum([converted[index]]) != row_checksum([target_row[index]]):
+        target_value = target_row[index]
+        try:
+            target_value = convert_value(target_value, pair.target, dst.kind)
+        except (ValueError, TypeError, OverflowError, ArithmeticError):
+            pass  # сырое значение: контрольная сумма посчитается по нему как есть
+        if row_checksum([converted[index]]) != row_checksum([target_value]):
             changed.append(pair.target.name)
     return changed
 
@@ -891,12 +1270,35 @@ def _run_keyed_mode(
     extra_columns: list[str] = []
     if mode == "track_changes" and detection == "checksum":
         scan_mode = "checksum"
-        extra_columns = [pair.target.name for pair in mapping.pairs]
-    elif mod_pair is not None:
+        key_target_folded = {name.casefold() for name in mapping.target_key_names}
+        # контрольная сумма считается по колонкам, существующим в приемнике:
+        # колонки, которые только предстоит создать автосозданием (пробный
+        # прогон), читать из приемника нельзя
+        extra_columns = [
+            pair.target.name
+            for pair in mapping.pairs
+            if not pair.to_create and pair.target.name.casefold() not in key_target_folded
+        ]
+    elif mod_pair is not None and not mod_pair.to_create:
         scan_mode = "mod_column"
         extra_columns = [mod_pair.target.name]
+    elif mod_pair is not None:
+        # пробный прогон: колонки модификации в приемнике еще нет, у всех
+        # существующих строк она NULL, то есть источник всегда новее
+        scan_mode = "mod_column"
 
     target_index = _scan_target_keys(ctx, dst, mapping, extra_columns, scan_mode)
+
+    # порядок колонок контрольной суммы источника строго совпадает с порядком
+    # сканирования приемника (ключи, затем остальные колонки), иначе суммы
+    # одних и тех же строк не равны, если ключ стоит в карте не первым
+    checksum_source_indexes: list[int] = [
+        index
+        for index in [
+            mapping.index_by_target(name) for name in [*mapping.target_key_names, *extra_columns]
+        ]
+        if index is not None
+    ]
 
     insert_sql = build_insert_sql(
         dst.kind, dst.qualified, [pair.target.name for pair in mapping.pairs]
@@ -913,7 +1315,9 @@ def _run_keyed_mode(
     for page in _iter_pages(
         src.adapter, src.kind, src.qualified, mapping.source_columns, order, batch_size
     ):
+        ctx.check_stop()
         for row in page:
+            ctx.check_stop()
             stats.processed += 1
             raw_key = _row_key_values(mapping, row)
             key_display = _key_display(raw_key) if raw_key else str(stats.processed)
@@ -927,6 +1331,12 @@ def _run_keyed_mode(
                     action="convert",
                     message=f"Ошибка преобразования строки: {exc}",
                 )
+                ctx.log(
+                    f"Строка {key_display}: ошибка преобразования: {exc}",
+                    level="error",
+                    phase="writing",
+                )
+                ctx.check_error_stop()
                 continue
 
             key = _key_of(mapping, converted)
@@ -938,6 +1348,12 @@ def _run_keyed_mode(
                     action="skip",
                     message="Строка пропущена: NULL в ключевой колонке",
                 )
+                ctx.log(
+                    f"Строка {key_display} пропущена: NULL в ключевой колонке",
+                    level="error",
+                    phase="writing",
+                )
+                ctx.check_error_stop()
                 continue
 
             exists_now = key in target_index or key in seen_keys
@@ -1030,7 +1446,10 @@ def _run_keyed_mode(
                 continue
 
             if scan_mode == "checksum":
-                changed = row_checksum(converted) != target_index[key]
+                changed = (
+                    row_checksum([converted[i] for i in checksum_source_indexes])
+                    != target_index[key]
+                )
             elif scan_mode == "mod_column" and mod_source_index is not None:
                 changed = mod_value_changed(row[mod_source_index], target_index[key])
             else:
@@ -1071,6 +1490,11 @@ def _run_keyed_mode(
             ops = []
         ctx.flush_details()
         ctx.publish_progress("writing")
+        ctx.log(
+            f"Обработано {stats.processed} из {ctx.total_rows} строк (пакет {batch_size}):"
+            f" вставлено {stats.inserted}, обновлено {stats.updated}, ошибок {stats.failed}",
+            phase="writing",
+        )
 
     # Строки приемника, которых нет в источнике: журнал изменений (P6.7)
     if mode == "track_changes":
@@ -1098,12 +1522,20 @@ def run_sync(
     run_id: int | None = None,
     dry_run: bool = False,
     user: str = "sync",
+    stop_event: Any = None,
+    stop_on_error: bool | None = None,
 ) -> dict[str, Any]:
     """Выполняет один прогон задачи синхронизации и возвращает статистику.
 
     run_id - уже созданная запись прогона (ручной запуск из API); без нее
     прогон регистрируется здесь. Ошибка прогона записывается в sync_runs
     и error_log, исключение пробрасывается вызывающему коду.
+
+    Остановка в процессе (Этап 12): прогон регистрируется в реестре активных
+    прогонов (sync_control), REST-эндпоинт ставит событие остановки, движок
+    корректно завершает прогон со статусом stopped между пакетами.
+    Опция stop_on_error (Этап 12) прерывает прогон на первой ошибке строки:
+    параметр запуска сильнее опции задачи options.stop_on_error.
     """
     if task.mode not in SYNC_MODES:
         raise AppError(
@@ -1123,9 +1555,41 @@ def run_sync(
 
     started = monotonic()
     stats = RunStats()
-    ctx = _RunContext(task, run_id, dry_run, db_path, stats)
+    # Реестр активных прогонов: дает REST-эндпоинту кнопку «Остановить».
+    # Явно переданное событие (тесты, вызовы внутри приложения) имеет
+    # приоритет над реестром, чтобы поданный сигнал не терялся.
+    stop_event = stop_event or SYNC_RUN_REGISTRY.register(
+        run_id=run_id,
+        sync_task_id=task.id,
+        task_name=task.name,
+        dry_run=dry_run,
+        user=user,
+    )
+    # «Остановка при ошибке»: параметр запуска сильнее опции задачи
+    effective_stop_on_error = (
+        bool(task.options.get("stop_on_error", False))
+        if stop_on_error is None
+        else bool(stop_on_error)
+    )
+    ctx = _RunContext(
+        task,
+        run_id,
+        dry_run,
+        db_path,
+        stats,
+        stop_event=stop_event,
+        stop_on_error=effective_stop_on_error,
+    )
     dst_conn_id = int(task.target["connection_id"])
     src_conn_id = int(task.source["connection_id"])
+
+    run_kind = "пробный" if dry_run else "боевой"
+    ctx.log(
+        f"Прогон #{run_id} задачи «{task.name}» запущен"
+        f" (режим {task.mode}, {run_kind}, пользователь {user})",
+        phase="start",
+        status="running",
+    )
 
     publish_event(
         {
@@ -1155,8 +1619,54 @@ def run_sync(
             src = _resolve_endpoint(
                 task.source, src_adapter, src_stored.kind, src_stored.name, src_stored.read_only
             )
-            dst = _resolve_endpoint(
-                task.target, dst_adapter, dst_stored.kind, dst_stored.name, dst_stored.read_only
+            dst, created_table = _resolve_target_endpoint(
+                task,
+                src,
+                dst_adapter,
+                dst_stored.kind,
+                dst_stored.name,
+                dst_stored.read_only,
+                dry_run=dry_run,
+            )
+            if created_table:
+                # Этап 24: таблицы приемника не было - создали по структуре источника
+                ctx.detail(
+                    level="info",
+                    row_key=None,
+                    action="create_table",
+                    message=(
+                        f"Таблицы приемника не было: создана '{dst.table}' "
+                        f"по структуре источника ({len(dst.columns)} колонок)"
+                    ),
+                )
+                ctx.log(
+                    f"Таблицы приемника не было: создана '{dst.table}' по структуре "
+                    f"источника ({len(dst.columns)} колонок)",
+                    level="warning",
+                    phase="schema",
+                )
+                ctx.flush_details()
+            elif dst.would_create:
+                ctx.detail(
+                    level="info",
+                    row_key=None,
+                    action="would_create_table",
+                    message=(
+                        f"Пробный прогон: таблицы приемника '{dst.table}' нет - "
+                        f"она будет создана ({len(dst.columns)} колонок)"
+                    ),
+                )
+                ctx.log(
+                    f"Пробный прогон: таблицы приемника '{dst.table}' нет - "
+                    f"она будет создана ({len(dst.columns)} колонок)",
+                    level="warning",
+                    phase="schema",
+                )
+                ctx.flush_details()
+            ctx.log(
+                f"Источник: {src.connection_name}.{src.table} ({src.kind});"
+                f" приемник: {dst.connection_name}.{dst.table} ({dst.kind})",
+                phase="prepare",
             )
 
             mapping = build_mapping(task, src, dst)
@@ -1166,8 +1676,18 @@ def run_sync(
                     message="Карта синхронизации некорректна: " + "; ".join(mapping.issues),
                     http_status=400,
                 )
+            ctx.log(
+                f"Карта колонок: {len(mapping.pairs)} колонок; ключ: "
+                f"{', '.join(mapping.target_key_names) or 'нет'};"
+                f" отсутствуют в приемнике: {len(mapping.missing_target)}",
+                phase="prepare",
+            )
 
             ctx.total_rows = _count_rows(src)
+            ctx.log(
+                f"Строк в источнике: {ctx.total_rows} (пакет {int(task.options.get('batch_size', DEFAULT_BATCH_SIZE))})",
+                phase="prepare",
+            )
             added_columns: list[str] = []
             would_add_columns: list[str] = []
             if mapping.missing_target and task.auto_add_columns:
@@ -1183,6 +1703,12 @@ def run_sync(
                         message=f"Пробный прогон: будут созданы колонки приемника: "
                         f"{', '.join(would_add_columns)}",
                     )
+                    ctx.log(
+                        "Пробный прогон: будут созданы колонки приемника: "
+                        + ", ".join(would_add_columns),
+                        level="warning",
+                        phase="schema",
+                    )
                     ctx.flush_details()
                 else:
                     added_columns = auto_add_missing_columns(dst, mapping)
@@ -1192,7 +1718,68 @@ def run_sync(
                         action="add_columns",
                         message=f"Созданы колонки приемника: {', '.join(added_columns)}",
                     )
+                    ctx.log(
+                        "Созданы колонки приемника: " + ", ".join(added_columns),
+                        level="warning",
+                        phase="schema",
+                    )
                     ctx.flush_details()
+
+            # Этап 26: автокоррекция типов колонок приемника при первичной
+            # проверке. Двоичные данные источника (rowversion/varbinary) не
+            # помещаются в текстовые/временные колонки приемника - тип
+            # меняется на VARBINARY/BLOB до начала переноса данных
+            fixed_columns: list[str] = []
+            would_fix_columns: list[dict[str, str]] = []
+            if bool(task.options.get("auto_fix_types", True)) and not dst.would_create:
+                type_fixes = column_type_fixes(dst, mapping)
+                if type_fixes:
+                    if dry_run:
+                        would_fix_columns = type_fixes
+                        ctx.detail(
+                            level="info",
+                            row_key=None,
+                            action="would_fix_columns",
+                            message="Пробный прогон: будут изменены типы колонок "
+                            "приемника: "
+                            + ", ".join(
+                                f"{fix['column']}: {fix['target_type']} -> {fix['new_type']}"
+                                for fix in type_fixes
+                            ),
+                        )
+                        ctx.log(
+                            "Пробный прогон: будут изменены типы колонок приемника: "
+                            + ", ".join(
+                                f"{fix['column']} ({fix['target_type']} -> {fix['new_type']})"
+                                for fix in type_fixes
+                            ),
+                            level="warning",
+                            phase="schema",
+                        )
+                        ctx.flush_details()
+                    else:
+                        fixed_columns = apply_column_type_fixes(dst, mapping, type_fixes)
+                        for fix in type_fixes:
+                            ctx.detail(
+                                level="warning",
+                                row_key=None,
+                                action="fix_column",
+                                message=(
+                                    f"Колонка приемника '{fix['column']}': тип изменен "
+                                    f"{fix['target_type']} -> {fix['new_type']} "
+                                    f"(источник {fix['source_type']}: двоичные данные)"
+                                ),
+                            )
+                        ctx.log(
+                            "Автокоррекция типов колонок приемника: "
+                            + ", ".join(
+                                f"{fix['column']} ({fix['target_type']} -> {fix['new_type']})"
+                                for fix in type_fixes
+                            ),
+                            level="warning",
+                            phase="schema",
+                        )
+                        ctx.flush_details()
 
             if task.mode == "replace":
                 _run_replace(ctx, task, src, dst, mapping)
@@ -1200,9 +1787,18 @@ def run_sync(
                 _run_keyed_mode(ctx, task, src, dst, mapping)
 
         duration_ms = int((monotonic() - started) * 1000)
+        # строки, не поддающиеся записи/преобразованию, - это ошибка прогона:
+        # иначе в журнале «успех», хотя данные перенесены не полностью
+        run_status = "dry_run" if dry_run else ("error" if stats.failed else "ok")
+        ctx.log(
+            f"Прогон #{run_id} завершен за {duration_ms} мс: {_result_message(task.mode, stats, dry_run)}",
+            level="info" if run_status != "error" else "error",
+            phase="finish",
+            status=run_status,
+        )
         result_stats: dict[str, Any] = {
             "kind": "sync",
-            "status": "ok",
+            "status": run_status,
             "run_id": run_id,
             "sync_task_id": task.id,
             "mode": task.mode,
@@ -1210,13 +1806,17 @@ def run_sync(
             "batch_size": int(task.options.get("batch_size", DEFAULT_BATCH_SIZE)),
             "added_columns": added_columns,
             "would_add_columns": would_add_columns,
+            "fixed_columns": fixed_columns,
+            "would_fix_columns": would_fix_columns,
+            "created_table": dst.table if created_table else None,
+            "would_create_table": bool(dst.would_create),
             "total_rows": ctx.total_rows,
             "duration_ms": duration_ms,
             **stats.as_dict(),
         }
         finish_sync_run(
             run_id,
-            status="dry_run" if dry_run else "ok",
+            status=run_status,
             message=_result_message(task.mode, stats, dry_run),
             stats=result_stats,
             db_path=db_path,
@@ -1245,7 +1845,7 @@ def run_sync(
                 "sync_run_id": run_id,
                 "mode": task.mode,
                 "dry_run": dry_run,
-                "status": "ok",
+                "status": run_status,
                 "message": _result_message(task.mode, stats, dry_run),
                 "duration_ms": duration_ms,
                 "inserted": stats.to_insert if dry_run else stats.inserted,
@@ -1256,22 +1856,111 @@ def run_sync(
             db_path,
         )
         return result_stats
-    except Exception as exc:
+    except (SyncCancelledError, SyncStopOnError) as exc:
+        # Корректная остановка (Этап 12): по кнопке «Остановить» или по
+        # опции «остановка при ошибке». Прогон завершается статусом
+        # stopped/error, перенесенные до остановки транзакции остаются.
         duration_ms = int((monotonic() - started) * 1000)
-        finish_sync_run(
-            run_id,
-            status="error",
-            message=str(exc),
-            stats={
-                "kind": "sync",
-                "status": "error",
+        cancelled = isinstance(exc, SyncCancelledError)
+        run_status = "stopped" if cancelled else "error"
+        stop_stats: dict[str, Any] = {
+            "kind": "sync",
+            "status": run_status,
+            "run_id": run_id,
+            "sync_task_id": task.id,
+            "mode": task.mode,
+            "dry_run": dry_run,
+            "total_rows": ctx.total_rows,
+            "duration_ms": duration_ms,
+            "stop_on_error": ctx.stop_on_error,
+            **stats.as_dict(),
+        }
+        message = (
+            f"Остановлено пользователем: обработано {stats.processed} строк, "
+            f"вставлено {stats.inserted}, обновлено {stats.updated}"
+            if cancelled
+            else str(exc)
+        )
+        ctx.log(
+            f"Прогон #{run_id} остановлен за {duration_ms} мс: {message}",
+            level="warning" if cancelled else "error",
+            phase="stopped" if cancelled else "error",
+            status=run_status,
+        )
+        try:
+            finish_sync_run(
+                run_id,
+                status=run_status,
+                message=message,
+                stats=stop_stats,
+                db_path=db_path,
+            )
+        except Exception:
+            logger.exception("Не удалось зафиксировать остановку прогона id=%s", run_id)
+        if not cancelled:
+            log_error(
+                user=user,
+                connection_id=dst_conn_id,
+                source="sync.run",
+                message=str(exc),
+                error_code=getattr(exc, "code", None),
+                exc=exc,
+                context={"sync_task_id": task.id, "sync_run_id": run_id, "mode": task.mode},
+                db_path=db_path,
+            )
+        else:
+            log_operation(
+                user=user,
+                connection_id=dst_conn_id,
+                action="sync_run_stopped",
+                object_name=task.name,
+                details={"sync_task_id": task.id, "sync_run_id": run_id},
+                rows_affected=stats.inserted + stats.updated + stats.deleted,
+                duration_ms=duration_ms,
+                db_path=db_path,
+            )
+        publish_event(
+            {
+                "type": "sync_finished",
+                "sync_task_id": task.id,
+                "task_name": task.name,
+                "sync_run_id": run_id,
                 "mode": task.mode,
                 "dry_run": dry_run,
+                "status": run_status,
+                "message": message,
                 "duration_ms": duration_ms,
-                **stats.as_dict(),
             },
-            db_path=db_path,
+            db_path,
         )
+        return stop_stats
+    except Exception as exc:
+        duration_ms = int((monotonic() - started) * 1000)
+        ctx.log(
+            f"Прогон #{run_id} аварийно завершен за {duration_ms} мс:"
+            f" {type(exc).__name__}: {exc}",
+            level="error",
+            phase="error",
+            status="error",
+        )
+        try:
+            finish_sync_run(
+                run_id,
+                status="error",
+                message=str(exc),
+                stats={
+                    "kind": "sync",
+                    "status": "error",
+                    "mode": task.mode,
+                    "dry_run": dry_run,
+                    "duration_ms": duration_ms,
+                    **stats.as_dict(),
+                },
+                db_path=db_path,
+            )
+        except Exception:
+            # ошибка фиксации не должна затирать исходную причину сбоя прогона
+            logger.exception("Не удалось пометить прогон синхронизации id=%s ошибкой", run_id)
         logger.exception(
             "Прогон синхронизации id=%s (задача '%s') завершился ошибкой", run_id, task.name
         )
@@ -1300,6 +1989,10 @@ def run_sync(
             db_path,
         )
         raise
+    finally:
+        # Прогон снят с учета в любом исходе: кнопка «Остановить» для
+        # завершенных прогонов отвечает 404 (sync_control)
+        SYNC_RUN_REGISTRY.unregister(run_id)
 
 
 def _result_message(mode: str, stats: RunStats, dry_run: bool) -> str:
@@ -1358,7 +2051,15 @@ def compare_sync_task(
         src = _resolve_endpoint(
             task.source, src_adapter, src_stored.kind, src_stored.name, src_stored.read_only
         )
-        dst = _resolve_endpoint(
-            task.target, dst_adapter, dst_stored.kind, dst_stored.name, dst_stored.read_only
+        # Сравнение структур никогда не создает таблицу: при включенной опции
+        # сравнение идет с предложенными колонками и пометкой would_create
+        dst, _ = _resolve_target_endpoint(
+            task,
+            src,
+            dst_adapter,
+            dst_stored.kind,
+            dst_stored.name,
+            dst_stored.read_only,
+            dry_run=True,
         )
         return compare_endpoint_structures(task, src, dst)

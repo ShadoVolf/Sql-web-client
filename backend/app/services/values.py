@@ -36,7 +36,25 @@ _DATETIME_TYPES = {
     "datetimeoffset",
     "timestamptz",
 }
-_BINARY_TYPES = {"blob", "binary", "varbinary", "image", "bytea", "raw"}
+# Семейство binary. Точные имена из СУБД проекта: SQLite/DB2/MSSQL "blob",
+# MySQL - blob, tinyblob, mediumblob, longblob (COLUMN_TYPE приходит как есть,
+# MySQL longblob не содержит слово "blob" отдельным токеном - поэтому все
+# четыре имени явно в наборе; без них LONGBLOB определялся как text,
+# содержимое читалось страницей строк и кнопки «Открыть» не было);
+# MSSQL varbinary/binary/image (+ timestamp, ремапнут в rowversion);
+# PostgreSQL bytea, Oracle raw/long raw - задел на будущее.
+_BINARY_TYPES = {
+    "blob",
+    "tinyblob",
+    "mediumblob",
+    "longblob",
+    "binary",
+    "varbinary",
+    "image",
+    "bytea",
+    "raw",
+    "rowversion",
+}
 
 _LEN_RE = re.compile(r"\((\d+)")
 
@@ -67,7 +85,11 @@ def _family(data_type: str) -> str:
         return "time"
     if name in _DATETIME_TYPES:
         return "datetime"
-    if name in _BINARY_TYPES:
+    raw = (data_type or "").lower()
+    if name in _BINARY_TYPES or "blob" in raw:
+        # "blob" в исходном имени типа - защитная сеть для произвольных
+        # объявленных типов SQLite ("long blob", "mediumblob"...) и будущих
+        # СУБД: текстовых типов со словом "blob" не существует.
         return "binary"
     return "text"
 

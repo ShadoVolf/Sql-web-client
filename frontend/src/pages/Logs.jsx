@@ -2,6 +2,10 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { fetchConnections } from '../api/queries.js';
 import {
+  clearAllLogs,
+  clearErrorLog,
+  clearLoginLog,
+  clearOperationLog,
   errorsCsvUrl,
   fetchErrors,
   fetchLogins,
@@ -32,6 +36,13 @@ const LOGIN_EVENTS = [
   { value: 'login_failed', label: 'Неудачный вход' },
 ];
 
+// Названия журналов для сообщений очистки (Этап 12)
+const JOURNAL_NAMES = {
+  operations: 'журнал операций',
+  errors: 'журнал ошибок',
+  logins: 'журнал входов',
+};
+
 // Отрисовывает длинный текст с переносами; пустое значение - прочерк.
 function LongText({ value, max = 120 }) {
   if (value === null || value === undefined || value === '') return <span className="text-muted">-</span>;
@@ -58,6 +69,8 @@ export default function Logs() {
   const [error, setError] = useState(null);
   const [detail, setDetail] = useState(null);
   const [rotation, setRotation] = useState(null);
+  const [clearBefore, setClearBefore] = useState('');
+  const [clearing, setClearing] = useState(false);
 
   const connectionNames = useMemo(() => {
     const map = {};
@@ -198,6 +211,40 @@ export default function Logs() {
     }
   };
 
+  // Очистка журналов (Этап 12): активный таб целиком или только записи старше даты.
+  const runClear = async (scope) => {
+    const before = clearBefore || null;
+    const scopeText =
+      scope === 'all' ? 'все журналы (операции, ошибки, входы)' : JOURNAL_NAMES[tab];
+    const dateText = before ? ' записи старше ' + before : ' ВСЕ записи';
+    if (!window.confirm('Очистить ' + scopeText + ':' + dateText + '? Действие необратимо.')) {
+      return;
+    }
+    setClearing(true);
+    setRotation(null);
+    try {
+      const result =
+        scope === 'all'
+          ? await clearAllLogs(before)
+          : await (
+              tab === 'operations'
+                ? clearOperationLog
+                : tab === 'errors'
+                  ? clearErrorLog
+                  : clearLoginLog
+            )(before);
+      const removed =
+        scope === 'all' ? result.total_removed + ' всего' : result.removed + ' записей';
+      setRotation('Журнал очищен' + (before ? ' (до ' + before + ')' : '') + ': удалено ' + removed);
+      loadData(tab, applied, 0);
+      setPage(0);
+    } catch (err) {
+      setRotation('Ошибка очистки: ' + ((err && (err.message || err.code)) || 'неизвестно'));
+    } finally {
+      setClearing(false);
+    }
+  };
+
   const total = tab === 'operations' ? operations.total : tab === 'logins' ? logins.total : errors.total;
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const items = tab === 'operations' ? operations.items : tab === 'logins' ? logins.items : errors.items;
@@ -207,7 +254,32 @@ export default function Logs() {
     <div>
       <div className="d-flex justify-content-between align-items-center mb-3">
         <h1 className="h4 mb-0">Журналы</h1>
-        <div>
+        <div className="d-flex align-items-center gap-2 flex-wrap">
+          <input
+            type="date"
+            className="form-control form-control-sm w-auto"
+            title="Очищать только записи старше этой даты (пусто - все записи)"
+            value={clearBefore}
+            onChange={(e) => setClearBefore(e.target.value)}
+          />
+          <button
+            type="button"
+            className="btn btn-outline-danger btn-sm"
+            disabled={clearing}
+            onClick={() => runClear(tab)}
+            title="Очистить активный журнал (опционально только записи старше даты)"
+          >
+            Очистить журнал
+          </button>
+          <button
+            type="button"
+            className="btn btn-outline-danger btn-sm"
+            disabled={clearing}
+            onClick={() => runClear('all')}
+            title="Очистить все журналы (операции, ошибки, входы)"
+          >
+            Очистить все
+          </button>
           <button type="button" className="btn btn-outline-secondary btn-sm me-2" onClick={runRotation}>
             Ротация журналов
           </button>

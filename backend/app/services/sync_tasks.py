@@ -16,6 +16,11 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "batch_size": 500,
     "change_detection": "checksum",
     "mod_column": None,
+    # Создавать отсутствующую таблицу приемника по структуре источника (Этап 24)
+    "create_target_table": False,
+    # Автокоррекция типов несовместимых колонок приемника (Этап 26):
+    # двоичные данные источника переводят колонку приемника в VARBINARY/BLOB
+    "auto_fix_types": True,
 }
 
 
@@ -137,6 +142,20 @@ def _clean_options(raw: Any) -> dict[str, Any]:
             "invalid_sync_options",
             "options.mod_column: колонка модификации обязательна для change_detection=mod_column",
         )
+    create_target_table = options.get("create_target_table", False)
+    if not isinstance(create_target_table, bool):
+        raise _task_error(
+            "invalid_sync_options",
+            "options.create_target_table: ожидается логическое значение (true/false)",
+        )
+    options["create_target_table"] = create_target_table
+    auto_fix_types = options.get("auto_fix_types", True)
+    if not isinstance(auto_fix_types, bool):
+        raise _task_error(
+            "invalid_sync_options",
+            "options.auto_fix_types: ожидается логическое значение (true/false)",
+        )
+    options["auto_fix_types"] = auto_fix_types
     return options
 
 
@@ -155,6 +174,41 @@ def _validate_task_fields(
             "sync_keys_required",
             f"Для режима {mode} укажите ключевые колонки (key_columns)",
         )
+
+
+def resolve_sync_mode(
+    requested_mode: str,
+    primary_key: list[str],
+    keys_in_target: bool = True,
+) -> tuple[str, list[str], str | None, bool]:
+    """Итоговый режим, ключи и замечание по таблице источника.
+
+    Ключевым режимам (upsert, insert_missing, track_changes) нужны ключевые
+    колонки: если у таблицы источника нет первичного ключа, задача создается
+    в режиме replace (замечание, не блокирует). Если ключевые колонки не
+    переносятся в существующую таблицу приемника, таблица помечается проблемой
+    и задача не создается (блокирует).
+
+    Возвращает (mode, key_columns, note, blocked). Используется пакетным
+    созданием задач и синхронизацией баз целиком.
+    """
+    if requested_mode not in KEYED_SYNC_MODES:
+        return requested_mode, [], None, False
+    if not primary_key:
+        return (
+            "replace",
+            [],
+            f"в источнике нет первичного ключа - режим {requested_mode} заменен на replace",
+            False,
+        )
+    if not keys_in_target:
+        return (
+            requested_mode,
+            list(primary_key),
+            "ключевые колонки источника отсутствуют в таблице приемника - задача не создана",
+            True,
+        )
+    return requested_mode, list(primary_key), None, False
 
 
 def _validate_endpoint_connections(

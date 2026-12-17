@@ -12,9 +12,11 @@ from fastapi import APIRouter, Depends, Query, Request, status
 from app.api.deps import current_role, require_admin
 from app.api.ws import ws_manager
 from app.db.adapters import create_adapter
+from app.db.adapters.base import AdapterError
 from app.models.connections import (
     ColumnItemResponse,
     ConnectionCreate,
+    ConnectionDeleteResponse,
     ConnectionResponse,
     ConnectionTestPayload,
     ConnectionTreeResponse,
@@ -264,25 +266,36 @@ async def api_update_connection(
 
 @router.delete(
     "/{connection_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
+    response_model=ConnectionDeleteResponse,
     dependencies=[Depends(require_admin)],
 )
-async def api_delete_connection(connection_id: int, request: Request) -> None:
-    """Удаляет подключение; факт и ошибки пишутся в журналы (P7.1)."""
+async def api_delete_connection(connection_id: int, request: Request) -> ConnectionDeleteResponse:
+    """Удаляет подключение вместе с загруженным на сервер файлом (upload_dir);
+    факт и ошибки пишутся в журналы (P7.1, Этап 17)."""
     actor = resolve_request_user(request)
 
-    def _run() -> StoredConnection:
+    def _run() -> ConnectionDeleteResponse:
         try:
             stored = get_connection(connection_id)
-            delete_connection(connection_id)
+            deleted = delete_connection(connection_id)
+            # Журнал после удаления, но без связи по внешнему ключу:
+            # operation_log.connection_id ссылается на connections, и вставка
+            # события с id уже удаленного подключения нарушала внешний ключ
+            # (событие connection_delete терялось молча). id передаем в details.
             log_operation(
                 user=actor,
-                connection_id=connection_id,
+                connection_id=None,
                 action="connection_delete",
                 object_name=stored.name,
-                details={"kind": stored.kind},
+                details={
+                    "kind": stored.kind,
+                    "connection_id": connection_id,
+                    "file_path": deleted["file_path"],
+                    "file_deleted": deleted["file_deleted"],
+                    "freed_bytes": deleted["freed_bytes"],
+                },
             )
-            return stored
+            return ConnectionDeleteResponse(**deleted)
         except Exception as exc:
             log_error(
                 user=actor,
@@ -294,8 +307,9 @@ async def api_delete_connection(connection_id: int, request: Request) -> None:
             )
             raise
 
-    await asyncio.to_thread(_run)
+    result = await asyncio.to_thread(_run)
     _get_pool_manager(request).invalidate(connection_id)
+    return result
 
 
 @router.post("/{connection_id}/test", response_model=TestConnectionResponse)
@@ -429,7 +443,21 @@ async def api_connection_tree(
                 databases = db.list_databases()
                 db_nodes: list[DatabaseTreeNode] = []
                 for db_name in databases:
-                    tables = db.list_tables(database=db_name)
+                    try:
+                        tables = db.list_tables(database=db_name)
+                    except AdapterError as exc:
+                        # База может быть недоступна текущему логину (например,
+                        # HAS_DBACCESS = 0 либо OFFLINE): дерево показывает
+                        # остальные базы, а недоступную помечает как ошибку,
+                        # вместо падения всего дерева с HTTP 500.
+                        db_nodes.append(
+                            DatabaseTreeNode(
+                                database=db_name,
+                                tables=[],
+                                error=exc.message,
+                            )
+                        )
+                        continue
                     table_nodes: list[TableTreeNode] = []
                     for tbl in tables:
                         cols: list[ColumnItemResponse] = []
@@ -439,10 +467,17 @@ async def api_connection_tree(
                                 if tbl.schema and tbl.schema != db_name
                                 else tbl.name
                             )
-                            cols = [
-                                ColumnItemResponse(**asdict(c))
-                                for c in db.list_columns(full_name, database=db_name)
-                            ]
+                            try:
+                                cols = [
+                                    ColumnItemResponse(**asdict(c))
+                                    for c in db.list_columns(full_name, database=db_name)
+                                ]
+                            except AdapterError:
+                                # Одна «битая» таблица (нет прав на колонки,
+                                # спецтаблица СУБД и т.п.) не должна ронять
+                                # все дерево с HTTP 500 (задача 6.2): таблица
+                                # показывается без колонок, остальные - целиком.
+                                cols = []
                         table_nodes.append(
                             TableTreeNode(
                                 name=tbl.name,
@@ -452,7 +487,10 @@ async def api_connection_tree(
                             )
                         )
                     db_nodes.append(DatabaseTreeNode(database=db_name, tables=table_nodes))
-                return ConnectionTreeResponse(connection_id=connection_id, databases=db_nodes)
+                return ConnectionTreeResponse(
+                    connection_id=connection_id,
+                    databases=db_nodes,
+                )
 
     return await asyncio.to_thread(_run)
 
