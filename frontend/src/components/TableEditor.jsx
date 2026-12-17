@@ -74,8 +74,9 @@ function isBoolType(dataType) {
 }
 
 function isBlobType(dataType) {
-  // Семейство binary как в backend/app/services/values.py (_BINARY_TYPES):
-  // blob, binary, varbinary, image, bytea, raw, rowversion (+ long raw).
+  // Семейство binary как в backend/app/services/values.py (_BINARY_TYPES и
+  // типы, содержащие "blob"): blob/tinyblob/mediumblob/longblob, binary,
+  // varbinary, image, bytea, raw, rowversion.
   return /blob|binary|bytea|raw|image|rowversion/i.test(dataType || '');
 }
 

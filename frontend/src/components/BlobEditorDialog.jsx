@@ -41,7 +41,7 @@ function detectView(bytes) {
   if (startsWith(0xff, 0xd8, 0xff)) return 'image'; // JPEG
   if (startsWith(0x47, 0x49, 0x46, 0x38)) return 'image'; // GIF
   if (startsWith(0x42, 0x4d)) return 'image'; // BMP
-  if (head[0] === 0x00 && head[1] === 0x00 && head[1] === 0x01) return 'image'; // ICO
+  if (head[0] === 0x00 && head[1] === 0x00 && head[2] === 0x01) return 'image'; // ICO (00 00 01 00)
   if (startsWith(0x25, 0x50, 0x44, 0x46)) return 'pdf'; // %PDF
   if (startsWith(0x52, 0x49, 0x46, 0x46)) return 'image'; // WebP (RIFF....WEBP)
   if (head.length >= 12 && head[8] === 0x57 && head[9] === 0x45 && head[10] === 0x42 && head[11] === 0x50) {
@@ -229,9 +229,12 @@ export default function BlobEditorDialog({
     setSaving(true);
     setError(null);
     try {
-      const dataBase64 = currentBytes
-        ? btoa(String.fromCharCode(...chunked(currentBytes)))
-        : '';
+      // chunked() уже возвращает строку с кодами символов 0-255 - её
+      // достаточно передать в btoa. (Ранее строку дополнительно оборачивали
+      // в String.fromCharCode(...строка): спред раскладывал её на отдельные
+      // символы-аргументы, ToUint16 каждого не-числового символа давал 0 -
+      // сохраненное значение превращалось в нули, порча данных.)
+      const dataBase64 = currentBytes ? btoa(chunked(currentBytes)) : '';
       await writeBlobCell(connectionId, {
         database,
         table,
